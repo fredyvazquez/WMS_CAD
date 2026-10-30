@@ -5,12 +5,22 @@ import {
   X, Save, Plus, Trash2, ScanBarcode, Camera, Search, Info, 
   ArrowLeft, Minus, Edit2, Package, CheckCircle2,
   ArrowDown, ArrowUp, ArrowDownUp, RotateCcw, GripVertical,
-  AlertTriangle, Check, StickyNote
+  AlertTriangle, Check, StickyNote, ShieldAlert, Printer,
+  ArrowRightLeft, Tag, Layers, ChevronDown, Clock, Maximize2, Minimize2,
+  ChevronLeft, ChevronRight, MapPin
 } from 'lucide-react';
 import { CameraScanner } from './CameraScanner';
+import { TransferModal } from './TransferModal';
+import { WarehouseMiniMap } from './WarehouseMiniMap';
+import { getCellCssGradient } from '../utils/rackColors';
+import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from '../utils/codeStatus';
+import { printLocationLabels, printRackHeaderLabel } from '../utils/barcodeGenerator';
+import type { CellItem } from '../types';
 
 // Helper to check if an article is unknown (no description / missing)
-export const isArticleUnknown = (_articleId?: string, art?: any) => {
+export const isArticleUnknown = (articleId?: string, art?: any) => {
+  if (!articleId) return true;
+  if (articleId === 'SIN-CODIGO' || articleId.startsWith('SIN-COD')) return false;
   if (!art) return true;
   if (!art.description) return true;
   const desc = String(art.description).trim();
@@ -53,13 +63,25 @@ export const RackFrontalView: React.FC = () => {
     activeBranchId, 
     activeRackId, 
     setActiveRack, 
+    setActiveBranch,
+    setActiveRoom,
     articles, 
     updateCellItems, 
     updateRackProperties,
     searchQuery, 
     currentUserRole, 
-    viewMode 
+    viewMode,
+    openArticle360,
+    targetInspectionArticleId,
+    targetInspectionCell,
+    targetArticleLocations,
+    targetLocationIndex,
+    setTargetLocationIndex,
+    setTargetInspectionCell,
+    clearTargetInspection
   } = useStore();
+  const [showMiniMap, setShowMiniMap] = useState<boolean>(true);
+  const [isMiniMapExpanded, setIsMiniMapExpanded] = useState<boolean>(false);
   const isVentas = currentUserRole === 'VENTAS';
   const inventoryRecords = useAnalyzerStore(state => state.inventoryRecords);
 
@@ -79,13 +101,16 @@ export const RackFrontalView: React.FC = () => {
     return map;
   }, [articles]);
 
-  const [selectedCell, setSelectedCell] = useState<{row: number, col: number, items: {id: string, articleId: string, quantity: number, notes?: string}[]} | null>(null);
+  const [selectedCell, setSelectedCell] = useState<{row: number, col: number, items: CellItem[]} | null>(null);
 
   // For the active edit form of an item inside the selected cell
-  const [editingItem, setEditingItem] = useState<{id?: string, articleId?: string, quantity?: number | string, notes?: string} | null>(null);
-  const [editingModalItem, setEditingModalItem] = useState<{id: string, articleId: string, quantity: number | string, notes?: string} | null>(null);
+  const [editingItem, setEditingItem] = useState<{id?: string, articleId?: string, quantity?: number | string, notes?: string, registeredAt?: string} | null>(null);
+  const [editingModalItem, setEditingModalItem] = useState<{id: string, articleId: string, quantity: number | string, notes?: string, registeredAt?: string} | null>(null);
   const [showRackNotesModal, setShowRackNotesModal] = useState(false);
   const [rackNotesDraft, setRackNotesDraft] = useState('');
+  const [showPrintMenu, setShowPrintMenu] = useState(false);
+  const [isMaximized, setIsMaximized] = useState<boolean>(false);
+  const [rowDensity, setRowDensity] = useState<'compact' | 'normal' | 'expanded'>('normal');
 
   const [showCamera, setShowCamera] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
@@ -97,6 +122,8 @@ export const RackFrontalView: React.FC = () => {
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [moveTargetRow, setMoveTargetRow] = useState<number>(0);
   const [moveTargetCol, setMoveTargetCol] = useState<number>(0);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [transferSourceData, setTransferSourceData] = useState<{ cellId: string; articleId: string; quantity: number } | null>(null);
 
   const [draggedCell, setDraggedCell] = useState<{ row: number; col: number; items: any[] } | null>(null);
   const [dropTarget, setDropTarget] = useState<{ row: number; col: number } | null>(null);
@@ -203,8 +230,10 @@ export const RackFrontalView: React.FC = () => {
     if (!rack) return;
 
     let foundMatch = false;
-    for (let rIndex = 0; rIndex < rack.levels; rIndex++) {
-      for (let cIndex = 0; cIndex < rack.columns; cIndex++) {
+    const totalRows = rack.rows || rack.levels || 1;
+    const totalCols = rack.cols || rack.columns || 1;
+    for (let rIndex = 0; rIndex < totalRows; rIndex++) {
+      for (let cIndex = 0; cIndex < totalCols; cIndex++) {
         const cell = rack.cells?.find((c: any) => c.row === rIndex && c.col === cIndex);
         if (!cell) continue;
         const cellItems = cell.items && cell.items.length > 0 ? cell.items : (cell.articleId ? [{id: Date.now().toString(), articleId: cell.articleId, quantity: cell.quantity || 1}] : []);
@@ -216,6 +245,12 @@ export const RackFrontalView: React.FC = () => {
         if (hasMatch) {
           setSelectedCell({ row: rIndex, col: cIndex, items: cellItems });
           foundMatch = true;
+          setTimeout(() => {
+            const cellEl = gridContainerRef.current?.querySelector(`[data-cell-row="${rIndex}"][data-cell-col="${cIndex}"]`);
+            if (cellEl) {
+              cellEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+          }, 120);
           break;
         }
       }
@@ -223,49 +258,282 @@ export const RackFrontalView: React.FC = () => {
     }
   }, [searchQuery, activeRackId, branches, articles, activeBranchId]);
 
-  if (!activeRackId) return null;
+  // Restablecer scroll al inicio del rack cuando se abre o enfocar celda destino de inspección
+  React.useEffect(() => {
+    if (targetInspectionCell && gridContainerRef.current) {
+      setTimeout(() => {
+        const cellEl = gridContainerRef.current?.querySelector(`[data-cell-row="${targetInspectionCell.row}"][data-cell-col="${targetInspectionCell.col}"]`);
+        if (cellEl) {
+          cellEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 160);
+    } else if (!searchQuery && gridContainerRef.current) {
+      gridContainerRef.current.scrollTop = 0;
+    }
+  }, [activeRackId, searchQuery, targetInspectionCell]);
 
-  const branch = branches.find(b => b.id === activeBranchId);
-  
-  let rack;
-  let foundRoom;
-  if (branch) {
+  // Derivar el rack actual de forma reactiva a partir de las ramas en el store
+  const currentRack = React.useMemo(() => {
+    if (!activeBranchId || !activeRackId) return null;
+    const b = branches.find(br => br.id === activeBranchId);
+    if (!b) return null;
+    for (const r of b.rooms) {
+      for (const area of r.areas) {
+        const rk = area.racks.find(r => r.id === activeRackId);
+        if (rk) return rk;
+      }
+      const rk = r.racks.find(r => r.id === activeRackId);
+      if (rk) return rk;
+    }
+    return null;
+  }, [branches, activeBranchId, activeRackId]);
+
+  // Sincronizar automáticamente selectedCell si otro dispositivo edita la celda en tiempo real (WebSocket)
+  React.useEffect(() => {
+    if (!selectedCell || !currentRack) return;
+    const cellInRack = currentRack.cells?.find((c: any) => c.row === selectedCell.row && c.col === selectedCell.col);
+    if (cellInRack) {
+      const liveItems = cellInRack.items && cellInRack.items.length > 0 
+        ? cellInRack.items 
+        : (cellInRack.articleId ? [{ id: `${Date.now()}`, articleId: cellInRack.articleId, quantity: cellInRack.quantity || 1 }] : []);
+      const prevStr = JSON.stringify(selectedCell.items || []);
+      const liveStr = JSON.stringify(liveItems);
+      if (prevStr !== liveStr) {
+        setSelectedCell(prev => prev ? { ...prev, items: liveItems } : null);
+      }
+    }
+  }, [currentRack, selectedCell]);
+
+  // Adaptar automáticamente la densidad según la cantidad de niveles/filas del rack
+  React.useEffect(() => {
+    if (currentRack && (currentRack.rows || 0) >= 9) {
+      setRowDensity('compact');
+    } else {
+      setRowDensity('normal');
+    }
+  }, [currentRack?.id]);
+
+  const branch = useMemo(() => {
+    if (!activeBranchId) return null;
+    return branches.find(b => b.id === activeBranchId) || null;
+  }, [branches, activeBranchId]);
+
+  const { rack, foundRoom } = useMemo(() => {
+    if (!branch || !activeRackId) {
+      return { rack: null, foundRoom: null };
+    }
+    let foundRk: any = currentRack;
+    let rm: any = null;
     for (const r of branch.rooms) {
       for (const area of r.areas) {
-        rack = area.racks.find(rk => rk.id === activeRackId);
-        if (rack) { foundRoom = r; break; }
+        const rk = area.racks.find(r => r.id === activeRackId);
+        if (rk) { foundRk = rk; rm = r; break; }
       }
-      if (rack) break;
-      rack = r.racks.find(rk => rk.id === activeRackId);
-      if (rack) { foundRoom = r; break; }
+      if (foundRk && rm) break;
+      const rk = r.racks.find(r => r.id === activeRackId);
+      if (rk) { foundRk = rk; rm = r; break; }
     }
-  }
+    return { rack: foundRk || null, foundRoom: rm || null };
+  }, [branch, activeRackId, currentRack]);
 
-  if (!rack) return null;
+  // Datos del artículo inspeccionado y sus ubicaciones en la bodega
+  const targetArticle = useMemo(() => {
+    if (!targetInspectionArticleId) return null;
+    return articleMap.get(targetInspectionArticleId.trim().toUpperCase()) || null;
+  }, [targetInspectionArticleId, articleMap]);
 
-  const processScannedCode = (code: string) => {
+  const activeArticleLocations = useMemo(() => {
+    if (targetArticleLocations && targetArticleLocations.length > 0) {
+      return targetArticleLocations;
+    }
+    if (!targetInspectionArticleId || !branch) return [];
+    const found: Array<{
+      rackId: string;
+      rackName: string;
+      roomName: string;
+      roomId: string;
+      roomLevel: number;
+      branchId: string;
+      cellRow: number;
+      cellCol: number;
+      quantity: number;
+      locationLabel: string;
+    }> = [];
+    const cleanSku = targetInspectionArticleId.trim().toUpperCase();
+
+    branch.rooms.forEach(r => {
+      const allRacks = [...r.racks];
+      r.areas.forEach(a => allRacks.push(...a.racks));
+
+      allRacks.forEach(rk => {
+        rk.cells?.forEach(c => {
+          const items = c.items && c.items.length > 0
+            ? c.items
+            : (c.articleId ? [{ articleId: c.articleId, quantity: c.quantity || 1 }] : []);
+          const match = items.find(i => i.articleId?.trim().toUpperCase() === cleanSku);
+          if (match) {
+            found.push({
+              rackId: rk.id,
+              rackName: rk.name,
+              roomName: r.name,
+              roomId: r.id,
+              roomLevel: r.level || 0,
+              branchId: branch.id,
+              cellRow: c.row,
+              cellCol: c.col,
+              quantity: match.quantity || 1,
+              locationLabel: `${rk.name} - F${c.row + 1} C${c.col + 1}`
+            });
+          }
+        });
+      });
+    });
+    return found;
+  }, [targetArticleLocations, targetInspectionArticleId, branch]);
+
+  // Set de otros racks con ubicaciones de este artículo (para destacar en el mini-mapa)
+  const otherLocationRackIds = useMemo(() => {
+    const set = new Set<string>();
+    activeArticleLocations.forEach(loc => {
+      if (loc.rackId !== rack?.id) {
+        set.add(loc.rackId);
+      }
+    });
+    return set;
+  }, [activeArticleLocations, rack?.id]);
+
+  // Ubicación actual activa en el navegador
+  const currentLocIndex = useMemo(() => {
+    if (!rack || !activeArticleLocations.length) return 0;
+    const idx = activeArticleLocations.findIndex(l => 
+      l.rackId === rack.id && 
+      l.cellRow === (targetInspectionCell?.row ?? -1) && 
+      l.cellCol === (targetInspectionCell?.col ?? -1)
+    );
+    return idx >= 0 ? idx : (targetLocationIndex ?? 0);
+  }, [activeArticleLocations, rack?.id, targetInspectionCell, targetLocationIndex]);
+
+  const goToLocation = (idx: number) => {
+    if (idx < 0 || idx >= activeArticleLocations.length) return;
+    const target = activeArticleLocations[idx];
+    if (target.branchId && target.branchId !== activeBranchId) {
+      setActiveBranch(target.branchId);
+    }
+    if (target.roomId && target.roomId !== foundRoom?.id) {
+      setActiveRoom(target.roomId);
+    }
+    if (target.roomLevel !== undefined) {
+      useStore.getState().setActiveLevel(target.roomLevel);
+    }
+    setTargetLocationIndex(idx);
+    setTargetInspectionCell({ row: target.cellRow, col: target.cellCol });
+
+    if (target.rackId !== rack.id) {
+      setActiveRack(target.rackId);
+    } else {
+      const cellInRack = rack.cells?.find((c: any) => c.row === target.cellRow && c.col === target.cellCol);
+      const cellItems = cellInRack?.items && cellInRack.items.length > 0
+        ? cellInRack.items
+        : (cellInRack?.articleId ? [{ id: Date.now().toString(), articleId: cellInRack.articleId, quantity: cellInRack.quantity || 1 }] : []);
+      setSelectedCell({ row: target.cellRow, col: target.cellCol, items: cellItems });
+      setTimeout(() => {
+        const cellEl = gridContainerRef.current?.querySelector(`[data-cell-row="${target.cellRow}"][data-cell-col="${target.cellCol}"]`);
+        if (cellEl) {
+          cellEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 100);
+    }
+  };
+
+  const handleNextLocation = () => {
+    if (activeArticleLocations.length <= 1) return;
+    const nextIdx = (currentLocIndex + 1) % activeArticleLocations.length;
+    goToLocation(nextIdx);
+  };
+
+  const handlePrevLocation = () => {
+    if (activeArticleLocations.length <= 1) return;
+    const prevIdx = (currentLocIndex - 1 + activeArticleLocations.length) % activeArticleLocations.length;
+    goToLocation(prevIdx);
+  };
+
+  // Selección automática de la celda de inspección al cargar el rack
+  React.useEffect(() => {
+    if (!targetInspectionCell || !rack) return;
+    const { row, col } = targetInspectionCell;
+    const cellInRack = rack.cells?.find((c: any) => c.row === row && c.col === col);
+    if (cellInRack) {
+      const liveItems = cellInRack.items && cellInRack.items.length > 0 
+        ? cellInRack.items 
+        : (cellInRack.articleId ? [{ id: `${Date.now()}`, articleId: cellInRack.articleId, quantity: cellInRack.quantity || 1 }] : []);
+      setSelectedCell({ row, col, items: liveItems });
+    }
+  }, [targetInspectionCell, rack?.id]);
+
+  if (!activeRackId || !rack) return null;
+
+  const processScannedCode = (code: string, qty: number = 1) => {
     if (!selectedCell || !rack) return;
     const cleanCode = code.trim().toUpperCase();
     if (!cleanCode) return;
     
+    const nowIso = new Date().toISOString();
     const newItems = [...selectedCell.items];
     const existingIndex = newItems.findIndex(i => i.articleId.trim().toUpperCase() === cleanCode);
     
     if (existingIndex >= 0) {
       newItems[existingIndex] = {
         ...newItems[existingIndex],
-        quantity: newItems[existingIndex].quantity + 1
+        quantity: newItems[existingIndex].quantity + (qty || 1),
+        registeredAt: nowIso
       };
     } else {
       newItems.push({
         id: Date.now().toString() + Math.random().toString(36).substring(7),
         articleId: cleanCode,
-        quantity: 1
+        quantity: qty || 1,
+        registeredAt: nowIso
       });
     }
     
     updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
     setSelectedCell({...selectedCell, items: newItems});
+    useStore.getState().saveToCloud();
+  };
+
+  const handleUpdateScannedItemQuantity = (code: string, physicalQty: number) => {
+    if (!selectedCell || !rack) return;
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode) return;
+
+    const nowIso = new Date().toISOString();
+    let newItems = [...selectedCell.items];
+    const existingIndex = newItems.findIndex(i => i.articleId.trim().toUpperCase() === cleanCode);
+
+    if (physicalQty <= 0) {
+      if (existingIndex >= 0) {
+        newItems.splice(existingIndex, 1);
+      }
+    } else {
+      if (existingIndex >= 0) {
+        newItems[existingIndex] = {
+          ...newItems[existingIndex],
+          quantity: physicalQty,
+          registeredAt: nowIso
+        };
+      } else {
+        newItems.push({
+          id: Date.now().toString() + Math.random().toString(36).substring(7),
+          articleId: cleanCode,
+          quantity: physicalQty,
+          registeredAt: nowIso
+        });
+      }
+    }
+
+    updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
+    setSelectedCell({ ...selectedCell, items: newItems });
+    useStore.getState().saveToCloud();
   };
 
   const handleRemoveScannedCode = (code: string) => {
@@ -273,19 +541,22 @@ export const RackFrontalView: React.FC = () => {
     const cleanCode = code.trim().toUpperCase();
     if (!cleanCode) return;
 
+    const nowIso = new Date().toISOString();
     const newItems = [...selectedCell.items];
     const existingIndex = newItems.findIndex(i => i.articleId.trim().toUpperCase() === cleanCode);
     if (existingIndex >= 0) {
       if (newItems[existingIndex].quantity > 1) {
         newItems[existingIndex] = {
           ...newItems[existingIndex],
-          quantity: newItems[existingIndex].quantity - 1
+          quantity: newItems[existingIndex].quantity - 1,
+          registeredAt: nowIso
         };
       } else {
         newItems.splice(existingIndex, 1);
       }
       updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
       setSelectedCell({ ...selectedCell, items: newItems });
+      useStore.getState().saveToCloud();
     }
   };
 
@@ -298,27 +569,44 @@ export const RackFrontalView: React.FC = () => {
     const validQuantity = !isNaN(qty) && qty > 0 ? qty : 1;
     const itemId = editingItem.id || (Date.now().toString() + Math.random().toString(36).substring(7));
     
-    const rawNote = editingItem.notes ? editingItem.notes.trim() : '';
+    const isNoCode = cleanCode === 'SIN-CODIGO' || cleanCode.startsWith('SIN-COD');
+    let rawNote = editingItem.notes ? editingItem.notes.trim() : '';
+    if (isNoCode && !rawNote) {
+      rawNote = 'Artículo físico sin código identificador';
+    }
     const itemNote = rawNote.length > 0 ? rawNote : undefined;
 
+    const nowIso = new Date().toISOString();
     let newItems = [...selectedCell.items];
     const existingIndex = newItems.findIndex(i => i.id === itemId);
     if (existingIndex >= 0) {
       const updatedItem: any = {
         id: itemId,
         articleId: cleanCode,
-        quantity: validQuantity
+        quantity: validQuantity,
+        registeredAt: nowIso
       };
       if (itemNote) {
         updatedItem.notes = itemNote;
       }
       newItems[existingIndex] = updatedItem;
     } else {
-      const sameCodeIndex = newItems.findIndex(i => i.articleId.trim().toUpperCase() === cleanCode);
+      // Para códigos estándar de catálogo, sumar cantidad si ya existe
+      // Para SIN-CODIGO, solo agrupar si la nota coincide exactamente; si la nota es distinta, registrar como item separado
+      const sameCodeIndex = newItems.findIndex(i => {
+        const matchesCode = i.articleId.trim().toUpperCase() === cleanCode;
+        if (!matchesCode) return false;
+        if (isNoCode) {
+          return (i.notes || '').trim().toLowerCase() === (itemNote || '').trim().toLowerCase();
+        }
+        return true;
+      });
+
       if (sameCodeIndex >= 0) {
         const updatedItem: any = {
           ...newItems[sameCodeIndex],
-          quantity: newItems[sameCodeIndex].quantity + validQuantity
+          quantity: newItems[sameCodeIndex].quantity + validQuantity,
+          registeredAt: nowIso
         };
         if (itemNote) {
           updatedItem.notes = itemNote;
@@ -330,7 +618,8 @@ export const RackFrontalView: React.FC = () => {
         const newItem: any = {
           id: itemId,
           articleId: cleanCode,
-          quantity: validQuantity
+          quantity: validQuantity,
+          registeredAt: nowIso
         };
         if (itemNote) {
           newItem.notes = itemNote;
@@ -353,15 +642,21 @@ export const RackFrontalView: React.FC = () => {
 
     const qty = Number(editingModalItem.quantity);
     const validQuantity = !isNaN(qty) && qty > 0 ? qty : 1;
-    const rawNote = editingModalItem.notes ? editingModalItem.notes.trim() : '';
+    const isNoCode = cleanCode === 'SIN-CODIGO' || cleanCode.startsWith('SIN-COD');
+    let rawNote = editingModalItem.notes ? editingModalItem.notes.trim() : '';
+    if (isNoCode && !rawNote) {
+      rawNote = 'Artículo físico sin código identificador';
+    }
     const itemNote = rawNote.length > 0 ? rawNote : undefined;
 
+    const nowIso = new Date().toISOString();
     const newItems = selectedCell.items.map(item => {
       if (item.id === editingModalItem.id) {
         const updated: any = {
           ...item,
           articleId: cleanCode,
-          quantity: validQuantity
+          quantity: validQuantity,
+          registeredAt: nowIso
         };
         if (itemNote) {
           updated.notes = itemNote;
@@ -417,14 +712,96 @@ export const RackFrontalView: React.FC = () => {
     const index = newItems.findIndex(i => i.id === itemId);
     if (index === -1) return;
 
+    const nowIso = new Date().toISOString();
     const newQty = newItems[index].quantity + delta;
     if (newQty <= 0) {
       newItems.splice(index, 1);
     } else {
-      newItems[index] = { ...newItems[index], quantity: newQty };
+      newItems[index] = { ...newItems[index], quantity: newQty, registeredAt: nowIso };
     }
     updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
     setSelectedCell({ ...selectedCell, items: newItems });
+    useStore.getState().saveToCloud();
+  };
+
+  const handlePrintAllRackLabels = () => {
+    if (!rack || !branch) return;
+    const labels = [];
+    for (let r = 0; r < rack.rows; r++) {
+      for (let c = 0; c < rack.cols; c++) {
+        const foundCell = rack.cells?.find((cell: any) => cell.row === r && cell.col === c);
+        const barcode = (foundCell as any)?.barcode_location || `LOC-${branch.id}-${rack.name}-R${r + 1}-C${c + 1}`;
+        const firstItem = foundCell?.items?.[0];
+        const artId = firstItem ? firstItem.articleId : foundCell?.articleId;
+        const art = artId ? articleMap.get(artId.trim().toUpperCase()) : null;
+
+        labels.push({
+          barcodeLocation: barcode,
+          branchName: branch.name,
+          rackName: rack.name,
+          row: r + 1,
+          col: c + 1,
+          articleId: artId || null,
+          articleDescription: art?.description || null,
+        });
+      }
+    }
+    printLocationLabels(labels);
+  };
+
+  const handlePrintHeaderLabel = () => {
+    if (!rack || !branch) return;
+    printRackHeaderLabel(rack.name, branch.name, foundRoom?.name);
+  };
+
+  const handlePrintFilledRackLabels = () => {
+    if (!rack || !branch) return;
+    const labels = [];
+    for (let r = 0; r < rack.rows; r++) {
+      for (let c = 0; c < rack.cols; c++) {
+        const foundCell = rack.cells?.find((cell: any) => cell.row === r && cell.col === c);
+        const firstItem = foundCell?.items?.[0];
+        const artId = firstItem ? firstItem.articleId : foundCell?.articleId;
+        if (!artId && (!foundCell?.items || foundCell.items.length === 0)) continue;
+
+        const barcode = (foundCell as any)?.barcode_location || `LOC-${branch.id}-${rack.name}-R${r + 1}-C${c + 1}`;
+        const art = artId ? articleMap.get(artId.trim().toUpperCase()) : null;
+
+        labels.push({
+          barcodeLocation: barcode,
+          branchName: branch.name,
+          rackName: rack.name,
+          row: r + 1,
+          col: c + 1,
+          articleId: artId || null,
+          articleDescription: art?.description || null,
+        });
+      }
+    }
+    if (labels.length === 0) {
+      showToastNotification("No hay celdas con artículos asignados en este rack.");
+      return;
+    }
+    printLocationLabels(labels);
+  };
+
+  const handlePrintSingleCellLabel = () => {
+    if (!rack || !branch || !selectedCell) return;
+    const foundCell = rack.cells?.find((cell: any) => cell.row === selectedCell.row && cell.col === selectedCell.col);
+    const barcode = (foundCell as any)?.barcode_location || `LOC-${branch.id}-${rack.name}-R${selectedCell.row + 1}-C${selectedCell.col + 1}`;
+    const firstItem = selectedCell.items?.[0];
+    const artId = firstItem ? firstItem.articleId : (foundCell as any)?.articleId;
+    const art = artId ? articleMap.get(artId.trim().toUpperCase()) : null;
+
+    printLocationLabels([{
+      barcodeLocation: barcode,
+      branchName: branch.name,
+      rackName: rack.name,
+      row: selectedCell.row + 1,
+      col: selectedCell.col + 1,
+      articleId: artId || null,
+      articleDescription: art?.description || null,
+    }]);
   };
 
   const showToastNotification = (msg: string) => {
@@ -674,10 +1051,16 @@ export const RackFrontalView: React.FC = () => {
 
   // Render a grid based on rack rows and cols
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[70] p-4">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl h-[85vh] flex flex-col">
+    <div className={`fixed inset-0 bg-black/60 flex items-center justify-center z-[70] transition-all duration-200 ${
+      isMaximized ? 'p-0' : 'p-2 sm:p-3 md:p-4'
+    }`}>
+      <div className={`bg-white shadow-2xl flex flex-col transition-all duration-200 ${
+        isMaximized 
+          ? 'w-full h-full rounded-none' 
+          : 'w-full max-w-7xl h-[95vh] md:h-[94vh] rounded-2xl border border-slate-200'
+      }`}>
         {/* Header */}
-        <div className="p-3 md:p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl gap-2 flex-wrap">
+        <div className="p-3 md:p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl gap-2 flex-wrap shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg md:text-xl font-bold text-slate-800 truncate">Vista Frontal: {rack.name}</h2>
@@ -697,18 +1080,106 @@ export const RackFrontalView: React.FC = () => {
                 <StickyNote size={13} className={rack.notes ? 'text-amber-700' : 'text-slate-500'} />
                 <span>{rack.notes ? 'Nota del Rack' : '+ Nota del Rack'}</span>
               </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowPrintMenu(prev => !prev)}
+                  className="text-xs px-2.5 py-1 rounded-lg border bg-white hover:bg-slate-100 border-slate-300 text-slate-700 font-bold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+                  title="Opciones de impresión de etiquetas con estilo Edison Maquinaria"
+                >
+                  <Printer size={13} className="text-slate-600" />
+                  <span>Imprimir Etiquetas</span>
+                  <ChevronDown size={12} className="text-slate-400" />
+                </button>
+
+                {showPrintMenu && (
+                  <div className="absolute top-full right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-2xl p-1.5 z-50 flex flex-col gap-1 backdrop-blur animate-in fade-in slide-in-from-top-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPrintMenu(false);
+                        handlePrintHeaderLabel();
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <Tag size={15} className="text-blue-600 flex-shrink-0" />
+                      <div>
+                        <div className="font-bold text-slate-900">Cabecera del Rack</div>
+                        <div className="text-[10px] text-slate-500 font-normal">Etiqueta frontal para {rack.name}</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPrintMenu(false);
+                        handlePrintFilledRackLabels();
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-800 hover:bg-emerald-50 hover:text-emerald-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <Package size={15} className="text-emerald-600 flex-shrink-0" />
+                      <div>
+                        <div className="font-bold text-slate-900">Celdas con Mercancía</div>
+                        <div className="text-[10px] text-slate-500 font-normal">Solo celdas ocupadas con código y descripción</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPrintMenu(false);
+                        handlePrintAllRackLabels();
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-800 hover:bg-slate-100 flex items-center gap-2.5 transition-colors cursor-pointer border-t border-slate-100 mt-0.5 pt-1.5"
+                    >
+                      <Layers size={15} className="text-slate-600 flex-shrink-0" />
+                      <div>
+                        <div className="font-bold text-slate-900">Todas las Celdas</div>
+                        <div className="text-[10px] text-slate-500 font-normal">Matriz completa ({rack.rows * rack.cols} ubicaciones)</div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
             <p className="text-xs md:text-sm text-slate-500 truncate mt-0.5">
               {branch?.name} &gt; {foundRoom?.name} &gt; {rack.width}x{rack.height}x{rack.depth} cm
             </p>
           </div>
-          <button 
-            onClick={() => setActiveRack(null)}
-            className="p-2 hover:bg-slate-200 rounded-full shrink-0"
-            title="Cerrar vista frontal"
-          >
-            <X size={22} className="text-slate-500" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {/* Botón para alternar Mini-mapa 2D de la bodega */}
+            <button
+              type="button"
+              onClick={() => setShowMiniMap(prev => !prev)}
+              className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer ${
+                showMiniMap 
+                  ? 'bg-orange-50 text-orange-800 border-orange-300 shadow-2xs ring-1 ring-orange-300' 
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+              title="Ver/Ocultar mapa de ubicación del rack en la bodega"
+            >
+              <MapPin size={14} className={showMiniMap ? 'text-orange-600' : 'text-slate-500'} />
+              <span className="hidden sm:inline">Mapa 2D</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsMaximized(prev => !prev)}
+              className="p-2 hover:bg-slate-200 active:scale-95 rounded-full text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+              title={isMaximized ? "Restaurar tamaño (Salir de pantalla completa)" : "Pantalla Completa / Maximizar"}
+            >
+              {isMaximized ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+            </button>
+            <button 
+              type="button"
+              onClick={() => {
+                setActiveRack(null);
+                clearTargetInspection();
+              }}
+              className="p-2 hover:bg-slate-200 active:scale-95 rounded-full text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+              title="Cerrar vista frontal"
+            >
+              <X size={22} />
+            </button>
+          </div>
         </div>
 
         {/* Visible Rack Note Banner if exists */}
@@ -732,44 +1203,207 @@ export const RackFrontalView: React.FC = () => {
           </div>
         )}
 
+        {/* Barra Navegadora de Ubicaciones del Artículo Inspeccionado - Optimizada y Ultra Compacta */}
+        {targetInspectionArticleId && (
+          <div className="w-full bg-slate-900 border-b border-slate-800 text-white px-2.5 sm:px-4 py-1.5 flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 shrink-0 shadow-md select-none">
+            {/* Fila Principal de Información del Artículo */}
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span className="font-mono font-black text-[11px] md:text-xs text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-400/30 shrink-0">
+                  {targetInspectionArticleId}
+                </span>
+                {targetArticle?.description && (
+                  <span className="text-[11px] md:text-xs text-slate-300 font-medium truncate max-w-[130px] xs:max-w-[200px] sm:max-w-xs md:max-w-sm" title={targetArticle.description}>
+                    {targetArticle.description}
+                  </span>
+                )}
+                <span className="text-[10px] text-slate-400 font-semibold shrink-0">
+                  • {activeArticleLocations.length} {activeArticleLocations.length === 1 ? 'ubic' : 'ubics'}
+                </span>
+                <span className="font-mono text-[10px] text-amber-200/90 bg-slate-800/90 px-1.5 py-0.5 rounded border border-slate-700 shrink-0">
+                  {activeArticleLocations[currentLocIndex]?.locationLabel 
+                    ? activeArticleLocations[currentLocIndex].locationLabel.replace('RACK-', '')
+                    : `${rack.name.replace('RACK-', '')} F${(targetInspectionCell?.row ?? 0) + 1} C${(targetInspectionCell?.col ?? 0) + 1}`}
+                  {activeArticleLocations[currentLocIndex]?.quantity !== undefined && (
+                    <span className="ml-1 text-amber-300 font-bold">
+                      ({activeArticleLocations[currentLocIndex].quantity} pz)
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              {/* Botón Cerrar en móvil */}
+              <button
+                type="button"
+                onClick={() => clearTargetInspection()}
+                className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer md:hidden shrink-0"
+                title="Quitar resaltado del artículo"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {/* Controles de Navegación y Píldoras Directas */}
+            {activeArticleLocations.length > 1 ? (
+              <div className="flex items-center gap-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={handlePrevLocation}
+                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 flex items-center justify-center border border-slate-700 cursor-pointer shrink-0 transition-all"
+                  title="Ubicación anterior"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+
+                {/* Píldoras de cada ubicación con scroll horizontal */}
+                <div className="flex items-center gap-1 overflow-x-auto py-0.5 flex-1 md:flex-initial max-w-full md:max-w-md scrollbar-none">
+                  {activeArticleLocations.map((loc, idx) => {
+                    const isCurrentLoc = (
+                      loc.rackId === rack.id && 
+                      loc.cellRow === (targetInspectionCell?.row ?? -1) && 
+                      loc.cellCol === (targetInspectionCell?.col ?? -1)
+                    );
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => goToLocation(idx)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1 ${
+                          isCurrentLoc
+                            ? 'bg-amber-400 text-slate-950 shadow-xs ring-1 ring-amber-300 font-black'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
+                        }`}
+                        title={`Ir a ${loc.rackName} F${loc.cellRow + 1} C${loc.cellCol + 1}`}
+                      >
+                        <span>{loc.rackName ? loc.rackName.replace('RACK-', '') : `U${idx+1}`}</span>
+                        <span className={`text-[9px] px-1 py-0.2 rounded ${
+                          isCurrentLoc ? 'bg-amber-500/40 text-slate-950 font-bold' : 'bg-slate-900 text-slate-400'
+                        }`}>
+                          F{loc.cellRow + 1} C{loc.cellCol + 1} ({loc.quantity} pz)
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleNextLocation}
+                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-slate-200 flex items-center justify-center border border-slate-700 cursor-pointer shrink-0 transition-all"
+                  title="Siguiente ubicación"
+                >
+                  <ChevronRight size={14} />
+                </button>
+
+                {/* Botón Cerrar en desktop */}
+                <button
+                  type="button"
+                  onClick={() => clearTargetInspection()}
+                  className="hidden md:flex p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer shrink-0 ml-1"
+                  title="Quitar resaltado del artículo"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => clearTargetInspection()}
+                className="hidden md:flex p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors cursor-pointer shrink-0 ml-1"
+                title="Quitar resaltado del artículo"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
-          {/* Content (Grid) */}
-          <div 
-            ref={gridContainerRef}
-            className={`flex-1 p-3 md:p-6 bg-slate-100 flex flex-col items-center justify-start md:justify-center ${
-              draggedCell ? 'overflow-hidden touch-none' : 'overflow-auto'
-            } ${selectedCell ? 'hidden md:flex' : 'flex'}`}
-          >
-            <div className="w-full max-w-4xl flex flex-col items-center m-auto">
-              {/* Top Toolbar / Corner Controls */}
-              {!isVentas && (
-                <div className="w-full flex items-center justify-between gap-2 p-2 mb-2 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200 shrink-0">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleAddRowTop}
-                      className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 transition-all"
-                      title="Insertar un renglón al inicio del rack (desplaza todas las filas abajo)"
-                    >
-                      <Plus size={14} /> <ArrowUp size={14} />
-                      <span>Renglón Arriba</span>
-                    </button>
-                    {rack.rows > 1 && !hasItemsInRow(0) && (
+          {/* Column for Grid with floating MiniMap */}
+          <div className={`flex-1 relative overflow-hidden flex flex-col ${selectedCell ? 'hidden md:flex' : 'flex'}`}>
+            {/* Content (Grid) */}
+            <div 
+              ref={gridContainerRef}
+              className={`flex-1 p-2 sm:p-3 md:p-4 bg-slate-100 flex flex-col items-center justify-start ${
+                draggedCell ? 'overflow-hidden touch-none' : 'overflow-auto'
+              } w-full`}
+            >
+            <div className="w-full max-w-5xl flex flex-col items-center mx-auto my-0">
+              {/* Top Toolbar / Density & Controls */}
+              <div className="w-full flex items-center justify-between gap-2 p-2 mb-2 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200 shrink-0 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  {!isVentas && (
+                    <>
                       <button
                         type="button"
-                        onClick={handleDeleteRowTop}
-                        className="bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600 text-xs px-2 py-1.5 rounded-lg border border-slate-200 transition-colors"
-                        title="Quitar Fila 1 (vacía)"
+                        onClick={handleAddRowTop}
+                        className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 transition-all"
+                        title="Insertar un renglón al inicio del rack (desplaza todas las filas abajo)"
                       >
-                        <Minus size={13} />
+                        <Plus size={14} /> <ArrowUp size={14} />
+                        <span>Renglón Arriba</span>
                       </button>
-                    )}
-                  </div>
+                      {rack.rows > 1 && !hasItemsInRow(0) && (
+                        <button
+                          type="button"
+                          onClick={handleDeleteRowTop}
+                          className="bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600 text-xs px-2 py-1.5 rounded-lg border border-slate-200 transition-colors"
+                          title="Quitar Fila 1 (vacía)"
+                        >
+                          <Minus size={13} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <span className="text-xs font-bold text-slate-600 px-1 hidden sm:inline">
+                    {rack.rows} Filas × {rack.cols} Cols
+                  </span>
+                </div>
 
-                  <div className="hidden sm:flex items-center gap-1 text-xs font-bold text-slate-600">
-                    <span>{rack.rows} Filas × {rack.cols} Columnas</span>
+                {/* Density / View Fit selector */}
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-semibold text-slate-500 hidden md:inline">Vista:</span>
+                  <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setRowDensity('compact')}
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                        rowDensity === 'compact'
+                          ? 'bg-white text-blue-700 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      title="Vista compacta: ajusta la altura para visualizar todas las filas en pantalla"
+                    >
+                      Compacto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRowDensity('normal')}
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                        rowDensity === 'normal'
+                          ? 'bg-white text-blue-700 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      title="Vista normal: tamaño intermedio"
+                    >
+                      Normal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRowDensity('expanded')}
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                        rowDensity === 'expanded'
+                          ? 'bg-white text-blue-700 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      title="Vista amplia: celdas grandes"
+                    >
+                      Amplio
+                    </button>
                   </div>
+                </div>
 
+                {!isVentas && (
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -785,8 +1419,8 @@ export const RackFrontalView: React.FC = () => {
                       <span>{reorderMode ? 'Reordenando...' : 'Modo Reordenar'}</span>
                     </button>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Reorder Mode Helper Banner & Tap-to-Move Guidance */}
               {(reorderMode || reorderSourceCell) && (
@@ -843,9 +1477,11 @@ export const RackFrontalView: React.FC = () => {
               <div 
                 className="grid gap-2 p-2 md:p-4 bg-orange-600 rounded-lg shadow-lg border-4 md:border-8 border-orange-700 relative w-full overflow-x-auto"
                 style={{ 
-                  gridTemplateColumns: `repeat(${rack.cols}, minmax(80px, 1fr))`,
-                  gridTemplateRows: `repeat(${rack.rows}, minmax(60px, 1fr))`,
-                  minHeight: '55vh'
+                  gridTemplateColumns: `repeat(${rack.cols}, minmax(88px, 1fr))`,
+                  gridTemplateRows: `repeat(${rack.rows}, minmax(${
+                    rowDensity === 'compact' ? '54px' : rowDensity === 'expanded' ? '82px' : rack.rows >= 10 ? '58px' : rack.rows >= 6 ? '66px' : '74px'
+                  }, 1fr))`,
+                  minHeight: rack.rows <= 3 ? '35vh' : undefined
                 }}
               >
               {Array.from({ length: rack.rows }).map((_, rIndex) => (
@@ -936,14 +1572,31 @@ export const RackFrontalView: React.FC = () => {
                   const isSource = draggedCell?.row === rIndex && draggedCell?.col === cIndex;
                   const isTarget = dropTarget?.row === rIndex && dropTarget?.col === cIndex && !isSource;
                   const isSelectedForMove = reorderSourceCell?.row === rIndex && reorderSourceCell?.col === cIndex;
+                  const cellGradientStyle = getCellCssGradient(cellItems, viewMode, articleMap, inventoryRecords, maxExits, searchQuery);
+
+                  const isTargetCell = targetInspectionCell ? targetInspectionCell.row === rIndex && targetInspectionCell.col === cIndex : false;
+                  const targetItemMatch = targetInspectionArticleId
+                    ? cellItems.find((i: any) => i.articleId?.trim().toUpperCase() === targetInspectionArticleId.trim().toUpperCase())
+                    : null;
+                  const containsTargetArticle = Boolean(targetItemMatch);
+                  const isHighlightedTarget = isTargetCell || containsTargetArticle;
 
                   return (
                     <div 
                       key={cellId} 
                       data-cell-row={rIndex}
                       data-cell-col={cIndex}
-                      style={{ touchAction: reorderMode || isDraggingRef.current || reorderSourceCell ? 'none' : 'auto' }}
-                      className={`${cellColor} rounded shadow-inner border flex flex-col items-center justify-center relative select-none transition-all ${
+                      style={{ 
+                        touchAction: reorderMode || isDraggingRef.current || reorderSourceCell ? 'none' : 'auto',
+                        ...cellGradientStyle
+                      }}
+                      className={`${
+                        isHighlightedTarget
+                          ? 'bg-amber-100/95 border-amber-500 ring-4 ring-amber-400 ring-offset-2 ring-offset-slate-900 shadow-2xl scale-[1.03] z-20'
+                          : cellGradientStyle.background 
+                            ? 'border' 
+                            : cellColor
+                      } rounded-lg shadow-inner border flex flex-col justify-between p-1 relative select-none transition-all ${
                         isSource ? 'opacity-30 border-dashed border-2 border-blue-500 scale-95' : ''
                       } ${
                         isTarget ? 'ring-4 ring-blue-500 border-blue-600 bg-blue-100/90 scale-105 z-20 shadow-xl' : ''
@@ -956,7 +1609,7 @@ export const RackFrontalView: React.FC = () => {
                       } ${
                         reorderMode && cellItems.length > 0 
                           ? 'cursor-grab active:cursor-grabbing hover:scale-[1.02] touch-none' 
-                          : 'cursor-pointer hover:opacity-85'
+                          : 'cursor-pointer hover:opacity-90'
                       }`}
                       onPointerDown={(e) => {
                         if (isVentas || e.button !== 0) return;
@@ -1040,31 +1693,57 @@ export const RackFrontalView: React.FC = () => {
                         </div>
                       )}
 
-                      <span className="text-black/40 text-[10px] font-mono absolute bottom-1 right-1 pointer-events-none">
-                        F{rIndex+1}-C{cIndex+1}
-                      </span>
-                      {/* Cell Note Indicator */}
-                      {cellItems.some((i: any) => i.notes) && (
-                        <span 
-                          className="absolute top-1 right-1 text-amber-800 bg-amber-200/95 rounded-full p-0.5 shadow-sm border border-amber-400 pointer-events-none z-10" 
-                          title="Tiene notas / observaciones registradas"
-                        >
-                          <StickyNote size={10} />
+                      {/* Target Inspection Glowing Pin Badge */}
+                      {isHighlightedTarget && (
+                        <span className="absolute -top-3.5 -right-2 z-30 flex items-center gap-1 bg-amber-400 text-slate-950 font-black text-[9px] px-2 py-0.5 rounded-full shadow-lg border border-amber-300 animate-bounce pointer-events-none">
+                          <MapPin size={10} className="fill-slate-950 shrink-0" />
+                          <span>AQUÍ ESTÁ</span>
                         </span>
                       )}
-                      <div className="text-xs font-bold text-slate-700 text-center px-1 truncate w-full pointer-events-none">
-                        {text}
+
+                      {/* FILA SUPERIOR: Número de Celda destacado y Notas */}
+                      <div className="flex items-center justify-between w-full pointer-events-none leading-none z-10">
+                        <span className="text-[10px] md:text-[11px] font-mono font-black text-slate-800 bg-white/90 px-1 py-0.5 rounded shadow-2xs border border-slate-300/60">
+                          F{rIndex + 1}-C{cIndex + 1}
+                        </span>
+                        {cellItems.some((i: any) => i.notes) && (
+                          <span 
+                            className="text-amber-800 bg-amber-200/95 rounded-full p-0.5 shadow-xs border border-amber-400 pointer-events-none" 
+                            title="Tiene notas / observaciones registradas"
+                          >
+                            <StickyNote size={10} />
+                          </span>
+                        )}
                       </div>
-                      {cellItems.length > 1 && viewMode === 'UNKNOWN' && unknownCount > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-cyan-900 bg-cyan-300/90 px-1 py-0.2 rounded border border-cyan-500/40 pointer-events-none mt-0.5">
-                          ⚠️ {unknownCount} sin desc.
-                        </span>
-                      )}
-                      {cellItems.length > 0 && (
-                        <div className="text-[10px] text-slate-600 mt-0.5 pointer-events-none flex items-center gap-1 justify-center flex-wrap">
-                          <span>Total: {cellItems.reduce((acc: number, item: any) => acc + item.quantity, 0)}</span>
+
+                      {/* ZONA CENTRAL: Código de Artículo / Múltiples / Vacío */}
+                      <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none">
+                        <div className={`text-xs md:text-sm font-extrabold truncate w-full ${
+                          cellItems.length === 0 ? 'text-slate-400 font-semibold' : 'text-slate-900'
+                        }`}>
+                          {text}
+                        </div>
+                        {cellItems.length > 1 && containsTargetArticle && (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-amber-950 bg-amber-300/95 px-1 py-0.2 rounded border border-amber-500/50 pointer-events-none mt-0.5 shadow-2xs">
+                            <MapPin size={8} className="fill-amber-950 shrink-0" />
+                            <span className="truncate max-w-[85px]">{targetInspectionArticleId}: {targetItemMatch?.quantity || 0} pz</span>
+                          </span>
+                        )}
+                        {cellItems.length > 1 && viewMode === 'UNKNOWN' && unknownCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-cyan-900 bg-cyan-300/90 px-1 py-0.2 rounded border border-cyan-500/40 pointer-events-none mt-0.5">
+                            ⚠️ {unknownCount} sin desc.
+                          </span>
+                        )}
+                      </div>
+
+                      {/* FILA INFERIOR: Conteo Total e Indicadores de Color */}
+                      {cellItems.length > 0 ? (
+                        <div className="flex items-center justify-between w-full text-[10px] md:text-[11px] text-slate-700 font-bold px-0.5 pointer-events-none leading-none mt-0.5">
+                          <span className="bg-white/60 px-1 py-0.2 rounded">
+                            Tot: {cellItems.reduce((acc: number, item: any) => acc + item.quantity, 0)}
+                          </span>
                           {cellItems.length > 1 && (
-                            <span className="flex items-center gap-0.5 ml-0.5">
+                            <span className="flex items-center gap-0.5 ml-1 bg-white/60 px-1 py-0.5 rounded">
                               {cellItems.slice(0, 5).map((ci: any, idx: number) => {
                                 const ca = articleMap.get(ci.articleId?.trim().toUpperCase());
                                 const cu = isArticleUnknown(ci.articleId, ca);
@@ -1073,15 +1752,17 @@ export const RackFrontalView: React.FC = () => {
                                 else if (ca?.status === 'SCRAP' || ca?.status === 'DAMAGED') dotColor = 'bg-red-500';
                                 else if (ca?.status === 'SLOW' || ca?.status === 'OFFLINE') dotColor = 'bg-amber-500';
                                 return (
-                                  <span key={idx} className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
+                                  <span key={idx} className={`w-1.5 h-1.5 rounded-full ${dotColor} shrink-0`} />
                                 );
                               })}
                               {cellItems.length > 5 && (
-                                <span className="text-[8px] text-slate-500 font-bold leading-none">+{cellItems.length - 5}</span>
+                                <span className="text-[8px] text-slate-600 font-black leading-none">+{cellItems.length - 5}</span>
                               )}
                             </span>
                           )}
                         </div>
+                      ) : (
+                        <div className="h-1.5 pointer-events-none"></div>
                       )}
                     </div>
                   );
@@ -1122,6 +1803,70 @@ export const RackFrontalView: React.FC = () => {
           </div>
         </div>
 
+            {/* Floating MiniMap Widget on Bottom-Right of the Rack Grid */}
+            {foundRoom && showMiniMap && (
+              <div className="absolute bottom-3 right-3 z-30 select-none">
+                <div className={`transition-all duration-200 shadow-2xl rounded-2xl border border-slate-700 bg-slate-950/95 backdrop-blur-md overflow-hidden ${
+                  isMiniMapExpanded ? 'w-88 sm:w-[460px]' : 'w-72 sm:w-80'
+                }`}>
+                  {/* MiniMap Header */}
+                  <div className="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-orange-500 animate-ping shrink-0" />
+                      <span className="text-xs font-bold text-white truncate">
+                        Plano: {foundRoom.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsMiniMapExpanded(prev => !prev)}
+                        className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors"
+                        title={isMiniMapExpanded ? "Reducir tamaño" : "Ampliar mapa"}
+                      >
+                        {isMiniMapExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowMiniMap(false)}
+                        className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors"
+                        title="Minimizar mapa"
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* MiniMap Component */}
+                  <WarehouseMiniMap
+                    room={foundRoom}
+                    activeRackId={rack.id}
+                    otherLocationRackIds={otherLocationRackIds}
+                    onSelectRack={(newRackId) => {
+                      if (newRackId !== rack.id) {
+                        setActiveRack(newRackId);
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Floating button to restore MiniMap if minimized */}
+            {foundRoom && !showMiniMap && (
+              <button
+                type="button"
+                onClick={() => setShowMiniMap(true)}
+                className="absolute bottom-3 right-3 z-30 flex items-center gap-2 px-3.5 py-2 bg-slate-900/95 hover:bg-slate-800 text-white rounded-xl shadow-2xl border border-slate-700 text-xs font-bold cursor-pointer group active:scale-95 transition-all"
+                title="Abrir mapa de ubicación del rack"
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-500 animate-ping" />
+                <MapPin size={14} className="text-orange-400 group-hover:scale-110 transition-transform" />
+                <span>Ver {rack.name} en Plano</span>
+              </button>
+            )}
+          </div>
+
           {/* Side Panel for Subdivisions */}
           {selectedCell && (
             <div className="w-full md:w-96 border-t md:border-t-0 md:border-l border-slate-200 bg-white flex flex-col h-full overflow-hidden">
@@ -1154,6 +1899,15 @@ export const RackFrontalView: React.FC = () => {
                           <span>Mover Celda</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={handlePrintSingleCellLabel}
+                        className="flex items-center gap-1 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 active:scale-95 px-2 py-0.5 rounded-lg border border-slate-300 transition-all shadow-sm"
+                        title="Imprimir sticker con código de barras para esta ubicación"
+                      >
+                        <Printer size={13} className="text-slate-600" />
+                        <span>Etiqueta</span>
+                      </button>
                       {viewMode === 'UNKNOWN' && (
                         (() => {
                           const unkInCell = selectedCell.items.filter(i => {
@@ -1242,9 +1996,36 @@ export const RackFrontalView: React.FC = () => {
 
                     <div className="space-y-2">
                       <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                            <Package size={12} className="text-blue-600" />
+                            Código / Clave de Catálogo:
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingItem({
+                                id: editingItem?.id || Date.now().toString(),
+                                articleId: 'SIN-CODIGO',
+                                quantity: editingItem?.quantity ?? 1,
+                                notes: editingItem?.notes || ''
+                              });
+                              setTimeout(() => document.getElementById('item-notes-input')?.focus(), 50);
+                            }}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-all flex items-center gap-1 ${
+                              editingItem?.articleId === 'SIN-CODIGO'
+                                ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
+                                : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 active:scale-95'
+                            }`}
+                            title="Haz clic si el artículo está físicamente en el rack pero no tiene código ni etiqueta"
+                          >
+                            <Tag size={11} />
+                            <span>🏷️ Físico Sin Código</span>
+                          </button>
+                        </div>
                         <input 
                           type="text"
-                          placeholder="Escribe o escanea el código..."
+                          placeholder="Escribe o escanea código (o toca 'Físico Sin Código')..."
                           className="w-full p-2.5 bg-white border border-slate-300 rounded-lg text-sm font-mono font-bold uppercase tracking-wider focus:ring-2 focus:ring-blue-500 focus:outline-none shadow-inner"
                           value={editingItem?.articleId || ''}
                           autoComplete="off"
@@ -1268,6 +2049,19 @@ export const RackFrontalView: React.FC = () => {
                         {editingItem?.articleId?.trim() ? (
                           (() => {
                             const cleanCode = editingItem.articleId.trim().toUpperCase();
+                            if (cleanCode === 'SIN-CODIGO' || cleanCode.startsWith('SIN-COD')) {
+                              return (
+                                <div className="mt-1.5 text-xs text-amber-950 bg-amber-50 p-2.5 rounded-lg border border-amber-300 flex items-start gap-2 shadow-sm">
+                                  <Tag size={16} className="shrink-0 text-amber-600 mt-0.5" />
+                                  <div className="min-w-0">
+                                    <span className="font-bold block text-amber-900">Artículo Físico Sin Código</span>
+                                    <span className="text-[11px] text-amber-800 leading-tight">
+                                      Escribe abajo en <strong>"Nota u Observación"</strong> la descripción física (ej: motor, caja de baleros, manguera, etc.) para identificarlo.
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            }
                             const matched = articleMap.get(cleanCode);
                             if (matched) {
                               return (
@@ -1288,7 +2082,7 @@ export const RackFrontalView: React.FC = () => {
                           })()
                         ) : (
                           <p className="text-[10px] text-slate-500 mt-1 leading-tight">
-                            Escribe con el teclado o apunta con una pistola escáner láser / Bluetooth.
+                            Escribe con el teclado, apunta con pistola escáner o toca <strong>"Físico Sin Código"</strong> si no tiene etiqueta.
                           </p>
                         )}
                       </div>
@@ -1298,7 +2092,7 @@ export const RackFrontalView: React.FC = () => {
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1">
                             <StickyNote size={12} className="text-amber-600" />
-                            Nota u Observación (ej. Sin etiqueta, ubicación auxiliar):
+                            Nota u Observación (ej. Sin etiqueta, descripción física):
                           </label>
                           {editingItem?.notes && (
                             <button
@@ -1342,9 +2136,14 @@ export const RackFrontalView: React.FC = () => {
                         </div>
 
                         <input 
+                          id="item-notes-input"
                           type="text"
-                          placeholder="Escribe una nota personalizada o toca una etiqueta arriba..."
-                          className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-800 placeholder-slate-400 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                          placeholder={editingItem?.articleId === 'SIN-CODIGO' ? 'Describe el producto físico (ej: Motor trifásico 2HP sin placa, tornillería...)' : 'Escribe una nota personalizada o toca una etiqueta arriba...'}
+                          className={`w-full p-2 bg-white border rounded-lg text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none transition-all ${
+                            editingItem?.articleId === 'SIN-CODIGO' 
+                              ? 'border-amber-400 ring-2 ring-amber-400/40 bg-amber-50/30' 
+                              : 'border-slate-300 focus:ring-2 focus:ring-amber-500'
+                          }`}
                           value={editingItem?.notes || ''}
                           onChange={(e) => setEditingItem({
                             ...editingItem,
@@ -1543,7 +2342,14 @@ export const RackFrontalView: React.FC = () => {
                           );
                         } else {
                           // DEFAULT MODE: Status colors
-                          if (isUnk) {
+                          if (item.articleId === 'SIN-CODIGO' || item.articleId.startsWith('SIN-COD')) {
+                            cardStyle += "bg-amber-50/90 border-amber-400 ring-1 ring-amber-300";
+                            badgeElement = (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                                <Tag size={10} className="text-amber-700" /> Físico
+                              </span>
+                            );
+                          } else if (isUnk) {
                             cardStyle += "bg-cyan-50/90 border-cyan-400 ring-1 ring-cyan-300";
                             badgeElement = (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-800 border border-cyan-300">
@@ -1574,19 +2380,89 @@ export const RackFrontalView: React.FC = () => {
                           }
                         }
 
+                        const isTargetItemInSidePanel = Boolean(
+                          targetInspectionArticleId && 
+                          item.articleId?.trim().toUpperCase() === targetInspectionArticleId.trim().toUpperCase()
+                        );
+
+                        if (isTargetItemInSidePanel) {
+                          cardStyle = "p-3 rounded-xl border relative shadow-md transition-all border-amber-400 bg-amber-50/95 ring-2 ring-amber-400 ";
+                          badgeElement = (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 border border-amber-500 shadow-xs animate-pulse">
+                              <MapPin size={11} className="fill-slate-950 shrink-0" /> ARTÍCULO EN BÚSQUEDA
+                            </span>
+                          );
+                        }
+
+                        const codeStatusDef = art?.codeStatus ? CODE_STATUS_DEFINITIONS[art.codeStatus] : null;
+                        const whType = art?.warehouseType || (art?.almacenCode === 'C' ? 'REFACCIONES' : art?.almacenCode === 'B' ? 'BODEGA' : art?.almacenCode === 'A' ? 'FERRETERIA' : undefined);
+                        const whMeta = whType ? WAREHOUSE_TYPE_LABELS[whType as keyof typeof WAREHOUSE_TYPE_LABELS] : null;
+
                         return (
                           <div key={item.id} className={cardStyle}>
                             <div className="flex justify-between items-start gap-2">
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 flex-wrap mb-1">
-                                  <span className="font-mono font-bold text-sm text-slate-800 tracking-wide block truncate">
-                                    {item.articleId}
-                                  </span>
-                                  {badgeElement}
-                                </div>
-                                <span className={`text-xs line-clamp-2 leading-snug ${isUnk ? 'text-cyan-900 font-medium italic' : 'text-slate-500'}`}>
-                                  {art?.description || 'Artículo sin descripción en catálogo'}
-                                </span>
+                                {item.articleId === 'SIN-CODIGO' || item.articleId.startsWith('SIN-COD') ? (
+                                  <div className="mb-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                                      <span className="bg-amber-100 text-amber-900 border border-amber-400 font-extrabold text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
+                                        <Tag size={10} className="text-amber-700" /> FÍSICO SIN CÓDIGO
+                                      </span>
+                                      <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
+                                        {item.articleId}
+                                      </span>
+                                    </div>
+                                    <span className="text-xs font-bold text-slate-900 block leading-tight">
+                                      {item.notes || 'Artículo físico sin descripción anotada'}
+                                    </span>
+                                    <span className="text-[10px] text-amber-800 italic block mt-0.5">
+                                      Presente en anaquel físico (pendiente de asignar código)
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => openArticle360(item.articleId)}
+                                        className="font-mono font-bold text-sm text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 cursor-pointer transition-colors"
+                                        title="Abrir Ficha Conectada 360°"
+                                      >
+                                        <span>{item.articleId}</span>
+                                        <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200 shadow-2xs">
+                                          360°
+                                        </span>
+                                      </button>
+                                      {codeStatusDef && (
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${codeStatusDef.badgeBg} ${codeStatusDef.badgeBorder}`}
+                                          title={`${codeStatusDef.label}\nObservaciones: ${codeStatusDef.observations}`}
+                                        >
+                                          [{art.codeStatus}] {codeStatusDef.label.split(' ')[0]}
+                                        </span>
+                                      )}
+                                      {whMeta && (
+                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${whMeta.badgeClass}`}>
+                                          {whMeta.icon} {whMeta.label.split(' ')[0]}
+                                        </span>
+                                      )}
+                                      {badgeElement}
+                                    </div>
+                                    <span className={`text-xs line-clamp-2 leading-snug ${isUnk ? 'text-cyan-900 font-medium italic' : 'text-slate-500'}`}>
+                                      {art?.description || 'Artículo sin descripción en catálogo'}
+                                    </span>
+                                  </>
+                                )}
+                                {codeStatusDef?.observations && (
+                                  <div className={`mt-1.5 text-[10px] px-2 py-1 rounded border flex items-center gap-1.5 ${
+                                    art?.codeStatus === '@' ? 'bg-rose-50 text-rose-900 border-rose-300 font-bold' :
+                                    art?.codeStatus === '*' ? 'bg-orange-50 text-orange-900 border-orange-300 font-semibold' :
+                                    'bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}>
+                                    <ShieldAlert size={12} className="shrink-0" />
+                                    <span className="leading-tight">{codeStatusDef.observations}</span>
+                                  </div>
+                                )}
                                 {item.notes ? (
                                   <div 
                                     className="mt-1.5 flex items-start justify-between gap-1.5 bg-amber-50/95 border border-amber-300 text-amber-950 text-xs px-2.5 py-1.5 rounded-lg shadow-sm cursor-pointer hover:bg-amber-100/80 transition-colors"
@@ -1643,6 +2519,23 @@ export const RackFrontalView: React.FC = () => {
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button 
                                     type="button"
+                                    onClick={() => {
+                                      const cell = rack.cells?.find((c: any) => c.row === selectedCell.row && c.col === selectedCell.col);
+                                      const cellId = cell?.id || `${rack.id}-r${selectedCell.row}-c${selectedCell.col}`;
+                                      setTransferSourceData({
+                                        cellId,
+                                        articleId: item.articleId,
+                                        quantity: item.quantity
+                                      });
+                                      setShowTransferModal(true);
+                                    }}
+                                    className="p-1.5 text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
+                                    title="Transferir / Reubicar a otra celda o rack"
+                                  >
+                                    <ArrowRightLeft size={14} />
+                                  </button>
+                                  <button 
+                                    type="button"
                                     onClick={() => setEditingModalItem({
                                       id: item.id,
                                       articleId: item.articleId,
@@ -1653,6 +2546,26 @@ export const RackFrontalView: React.FC = () => {
                                     title="Editar artículo en ventana emergente"
                                   >
                                     <Edit2 size={14} />
+                                  </button>
+                                  <button 
+                                    type="button"
+                                    onClick={() => {
+                                      if (!branch || !rack || !selectedCell) return;
+                                      const barcode = `LOC-${branch.id}-${rack.name}-R${selectedCell.row+1}-C${selectedCell.col+1}`;
+                                      printLocationLabels([{
+                                        barcodeLocation: barcode,
+                                        branchName: branch.name,
+                                        rackName: rack.name,
+                                        row: selectedCell.row + 1,
+                                        col: selectedCell.col + 1,
+                                        articleId: item.articleId,
+                                        articleDescription: item.notes || (art?.description || 'ARTÍCULO FÍSICO')
+                                      }]);
+                                    }}
+                                    className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
+                                    title="Imprimir etiqueta con formato Edison Maquinaria"
+                                  >
+                                    <Printer size={14} />
                                   </button>
                                   <button 
                                     type="button"
@@ -1668,7 +2581,33 @@ export const RackFrontalView: React.FC = () => {
 
                             {/* Quick Quantity Counter on Card */}
                             <div className="flex justify-between items-center pt-2 border-t border-slate-100/80">
-                              <span className="text-xs font-semibold text-slate-500">Cantidad:</span>
+                              <div className="flex flex-col">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-semibold text-slate-500">Físico:</span>
+                                  {(() => {
+                                    const bName = branch?.name?.toUpperCase() || '';
+                                    let theo = 0;
+                                    if (art?.stock) {
+                                      if (bName.includes('CELAYA') && art.stock['CELAYA'] !== undefined) theo = art.stock['CELAYA'];
+                                      else if (bName.includes('LEON') && (art.stock['BODEGA LEON'] !== undefined || art.stock['LEON'] !== undefined)) theo = art.stock['BODEGA LEON'] ?? art.stock['LEON'];
+                                      else if ((bName.includes('QUERETARO') || bName.includes('QRO')) && (art.stock['BODEGA QRO'] !== undefined || art.stock['QRO'] !== undefined)) theo = art.stock['BODEGA QRO'] ?? art.stock['QRO'];
+                                      else if (branch && art.stock[branch.name] !== undefined) theo = art.stock[branch.name];
+                                      else if (art.stock['EXISTENCIA'] !== undefined) theo = art.stock['EXISTENCIA'];
+                                    }
+                                    return (
+                                      <span className="text-[10px] text-blue-600 font-mono font-semibold" title="Saldo teórico del sistema (Kardex/ERP)">
+                                        (Teórico: {theo})
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
+                                {item.registeredAt && (
+                                  <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5" title={`Registrado: ${new Date(item.registeredAt).toLocaleString()}`}>
+                                    <Clock size={10} className="text-slate-400 shrink-0" />
+                                    {new Date(item.registeredAt).toLocaleDateString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                )}
+                              </div>
                               <div className="flex items-center gap-1.5">
                                 {!isVentas && (
                                   <button 
@@ -1727,9 +2666,15 @@ export const RackFrontalView: React.FC = () => {
       {showCamera && (
         <CameraScanner 
           title={`Escanear en ${rack.name} (F${(selectedCell?.row ?? 0) + 1}-C${(selectedCell?.col ?? 0) + 1})`}
-          onScan={processScannedCode} 
+          onScan={(code, qty) => processScannedCode(code, qty || 1)} 
+          onUpdateQuantity={handleUpdateScannedItemQuantity}
           onRemoveCode={handleRemoveScannedCode}
           onClose={() => setShowCamera(false)} 
+          initialItems={(selectedCell?.items || []).map(it => ({
+            code: it.articleId,
+            quantity: it.quantity,
+            time: it.registeredAt ? new Date(it.registeredAt).getTime() : undefined
+          }))}
         />
       )}
 
@@ -2017,15 +2962,37 @@ export const RackFrontalView: React.FC = () => {
                     <ScanBarcode size={14} className="text-blue-600" />
                     Código / Clave del Artículo:
                   </label>
-                  {articles.length > 0 && (
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => { setCatalogSearchText(''); setShowCatalogModal(true); }}
-                      className="text-[11px] text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1"
+                      onClick={() => {
+                        setEditingModalItem({
+                          ...editingModalItem,
+                          articleId: 'SIN-CODIGO',
+                          notes: editingModalItem.notes || ''
+                        });
+                        setTimeout(() => document.getElementById('modal-item-notes-input')?.focus(), 50);
+                      }}
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-all flex items-center gap-1 ${
+                        editingModalItem.articleId === 'SIN-CODIGO'
+                          ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
+                          : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                      }`}
+                      title="Registrar como artículo físico sin código"
                     >
-                      <Search size={12} /> Buscar en Catálogo
+                      <Tag size={11} />
+                      <span>🏷️ Físico Sin Código</span>
                     </button>
-                  )}
+                    {articles.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => { setCatalogSearchText(''); setShowCatalogModal(true); }}
+                        className="text-[11px] text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1"
+                      >
+                        <Search size={12} /> Catálogo
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <input 
                   type="text"
@@ -2049,6 +3016,19 @@ export const RackFrontalView: React.FC = () => {
                 {editingModalItem.articleId.trim() ? (
                   (() => {
                     const clean = editingModalItem.articleId.trim().toUpperCase();
+                    if (clean === 'SIN-CODIGO' || clean.startsWith('SIN-COD')) {
+                      return (
+                        <div className="mt-1.5 text-xs text-amber-950 bg-amber-50 p-2.5 rounded-lg border border-amber-300 flex items-start gap-2 shadow-sm">
+                          <Tag size={16} className="shrink-0 text-amber-600 mt-0.5" />
+                          <div className="min-w-0">
+                            <span className="font-bold block text-amber-900">Artículo Físico Sin Código</span>
+                            <span className="text-[11px] text-amber-800 leading-tight">
+                              Escribe abajo en "Nota u Observación" la descripción física para identificarlo.
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }
                     const matched = articleMap.get(clean);
                     if (matched) {
                       return (
@@ -2172,9 +3152,14 @@ export const RackFrontalView: React.FC = () => {
                 </div>
 
                 <textarea
+                  id="modal-item-notes-input"
                   rows={2}
-                  placeholder="Escribe una observación personalizada o toca una etiqueta arriba..."
-                  className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  placeholder={editingModalItem.articleId === 'SIN-CODIGO' ? 'Describe el producto físico (ej: Motor trifásico 2HP sin placa, balero suelto...)' : 'Escribe una observación personalizada o toca una etiqueta arriba...'}
+                  className={`w-full p-2.5 bg-white border rounded-xl text-xs font-medium text-slate-800 focus:outline-none transition-all ${
+                    editingModalItem.articleId === 'SIN-CODIGO' 
+                      ? 'border-amber-400 ring-2 ring-amber-400/40 bg-amber-50/30' 
+                      : 'border-slate-300 focus:ring-2 focus:ring-amber-500'
+                  }`}
                   value={editingModalItem.notes || ''}
                   onChange={(e) => setEditingModalItem({
                     ...editingModalItem,
@@ -2358,6 +3343,36 @@ export const RackFrontalView: React.FC = () => {
             <X size={14} />
           </button>
         </div>
+      )}
+
+      {/* Transfer / Relocation Modal */}
+      {showTransferModal && transferSourceData && (
+        <TransferModal
+          isOpen={showTransferModal}
+          onClose={() => {
+            setShowTransferModal(false);
+            setTransferSourceData(null);
+            if (selectedCell) {
+              const currentBranches = useStore.getState().branches;
+              for (const b of currentBranches) {
+                for (const r of b.rooms) {
+                  const scanRk = [...r.racks, ...r.areas.flatMap(a => a.racks)];
+                  const rk = scanRk.find(k => k.id === rack.id);
+                  if (rk) {
+                    const c = rk.cells?.find((cl: any) => cl.row === selectedCell.row && cl.col === selectedCell.col);
+                    if (c) {
+                      const items = c.items && c.items.length > 0 ? c.items : (c.articleId ? [{ id: Date.now().toString(), articleId: c.articleId, quantity: c.quantity || 0 }] : []);
+                      setSelectedCell({ row: c.row, col: c.col, items });
+                    }
+                  }
+                }
+              }
+            }
+          }}
+          initialSourceCellId={transferSourceData.cellId}
+          initialArticleId={transferSourceData.articleId}
+          initialQuantity={transferSourceData.quantity}
+        />
       )}
     </div>
   );

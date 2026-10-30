@@ -23,7 +23,512 @@
                 "cols": 4,
                 "name": "RACK-F29",
                 "rows": 8,
-                "cells": [],
+                "cells": [
+                  {
+                    "id": "rack-1-7-3",
+                    "col": 3,
+                    "row": 7,
+                    "items": [
+                      {
+                        "id": "1792189780768",
+                        "quantity": 1,
+                        "articleId": "049S030830"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "049S030830"
+                  },
+                  {
+                    "id": "rack-1-6-3",
+                    "col": 3,
+                    "row": 6,
+                    "items": [
+                      {
+                        "id": "1792189897573",
+                        "quantity": 1,
+                        "articleId": "768D301970"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D301970"
+                  },
+                  {
+                    "id": "rack-1-5-3",
+                    "col": 3,
+                    "row": 5,
+                    "items": [
+                      {
+                        "id": "1792189932704",
+                        "quantity": 1,
+                        "articleId": "652M031332"
+                      },
+                      {
+                        "id": "1792189944344",
+                        "quantity": 1,
+                        "articleId": "652M030284"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "652M031332"
+                  },
+                  {
+                    "id": "rack-1-4-3",
+                    "col": 3,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1792190001639",
+                        "quantity": 1,
+                        "articleId": "768D306040"
+                      },
+                      {
+                        "id": "1792190015321",
+                        "quantity": 1,
+                        "articleId": "768D050805"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D306040"
+                  },
+                  {
+                    "id": "rack-1-3-3",
+                    "col": 3,
+                    "row": 3,
+                    "items": [
+                      {
+                        "id": "1792190040095",
+                        "quantity": 1,
+                        "articleId": "768D300680"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D300680"
+                  },
+                  {
+                    "id": "rack-1-2-3",
+                    "col": 3,
+                    "row": 2,
+                    "items": [
+                      {
+                        "id": "1792190062121",
+                        "quantity": 1,
+                        "articleId": "768D300780"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D300780"
+                  },
+                  {
+                    "id": "rack-1-1-3",
+                    "col": 3,
+                    "row": 1,
+                    "items": [
+                      {
+                        "id": "1792190080473",
+                        "quantity": 1,
+                        "articleId": "455B452065"
+                      },
+                      {
+                        "id": "1792190098330",
+                        "quantity": 1,
+                        "articleId": "768D270494"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B452065"
+                  },
+                  {
+                    "id": "rack-1-0-3",
+                    "col": 3,
+                    "row": 0,
+                    "items": [
+                      {
+                        "id": "1792190117224",
+                        "quantity": 1,
+                        "articleId": "768D300730"
+                      },
+                      {
+                        "id": "1792190133581",
+                        "quantity": 1,
+                        "articleId": "768D300320"
+                      },
+                      {
+                        "id": "1792190151503",
+                        "quantity": 1,
+                        "articleId": "768D306155"
+                      },
+                      {
+                        "id": "1792190169099",
+                        "quantity": 1,
+                        "articleId": "768D380750"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D300730"
+                  },
+                  {
+                    "id": "rack-1-6-2",
+                    "col": 2,
+                    "row": 6,
+                    "items": [
+                      {
+                        "id": "1792190217197",
+                        "quantity": 1,
+                        "articleId": "455B453355"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B453355"
+                  },
+                  {
+                    "id": "rack-1-5-2",
+                    "col": 2,
+                    "row": 5,
+                    "items": [
+                      {
+                        "id": "1792190319548",
+                        "quantity": 1,
+                        "articleId": "455B453255"
+                      },
+                      {
+                        "id": "1792190357671",
+                        "quantity": 1,
+                        "articleId": "455B120080"
+                      },
+                      {
+                        "id": "1792190378331",
+                        "quantity": 1,
+                        "articleId": "455B120235B"
+                      },
+                      {
+                        "id": "1792190397789",
+                        "quantity": 1,
+                        "articleId": "455B120170"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B453255"
+                  },
+                  {
+                    "id": "rack-1-4-2",
+                    "col": 2,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1792190549905",
+                        "quantity": 1,
+                        "articleId": "455B453270"
+                      },
+                      {
+                        "id": "1792190571431",
+                        "quantity": 1,
+                        "articleId": "455B453385"
+                      },
+                      {
+                        "id": "1792190604259",
+                        "quantity": 1,
+                        "articleId": "455B453395"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B453270"
+                  },
+                  {
+                    "id": "rack-1-3-2",
+                    "col": 2,
+                    "row": 3,
+                    "items": [
+                      {
+                        "id": "1792190705566",
+                        "quantity": 1,
+                        "articleId": "455B453345"
+                      },
+                      {
+                        "id": "1792190717700",
+                        "quantity": 1,
+                        "articleId": "455B456925"
+                      },
+                      {
+                        "id": "1792190737492",
+                        "quantity": 1,
+                        "articleId": "455B051000"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B453345"
+                  },
+                  {
+                    "id": "rack-1-2-2",
+                    "col": 2,
+                    "row": 2,
+                    "items": [
+                      {
+                        "id": "1792190759959",
+                        "quantity": 1,
+                        "articleId": "455B450200"
+                      },
+                      {
+                        "id": "1792190780315",
+                        "quantity": 1,
+                        "articleId": "455B450220"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B450200"
+                  },
+                  {
+                    "id": "rack-1-1-2",
+                    "col": 2,
+                    "row": 1,
+                    "items": [
+                      {
+                        "id": "1792190824376",
+                        "quantity": 1,
+                        "articleId": "455B452066"
+                      },
+                      {
+                        "id": "1792190838556",
+                        "quantity": 1,
+                        "articleId": "455B452085"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B452066"
+                  },
+                  {
+                    "id": "rack-1-0-2",
+                    "col": 2,
+                    "row": 0,
+                    "items": [
+                      {
+                        "id": "1792190884119",
+                        "quantity": 1,
+                        "articleId": "455B180540"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B180540"
+                  },
+                  {
+                    "id": "rack-1-6-1",
+                    "col": 1,
+                    "row": 6,
+                    "items": [
+                      {
+                        "id": "1792191045952",
+                        "quantity": 1,
+                        "articleId": "455B453370"
+                      },
+                      {
+                        "id": "1792191090482",
+                        "quantity": 1,
+                        "articleId": "455B121530"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B453370"
+                  },
+                  {
+                    "id": "rack-1-5-1",
+                    "col": 1,
+                    "row": 5,
+                    "items": [
+                      {
+                        "id": "1792191178087",
+                        "notes": "🏷️ Sin etiqueta",
+                        "quantity": 1,
+                        "articleId": "ART SIN ETIQUETA"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "ART SIN ETIQUETA"
+                  },
+                  {
+                    "id": "rack-1-4-1",
+                    "col": 1,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1792191216894",
+                        "quantity": 1,
+                        "articleId": "455B121470"
+                      },
+                      {
+                        "id": "1792191228852",
+                        "quantity": 1,
+                        "articleId": "455B453390"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B121470"
+                  },
+                  {
+                    "id": "rack-1-3-1",
+                    "col": 1,
+                    "row": 3,
+                    "items": [
+                      {
+                        "id": "1792191281609",
+                        "quantity": 1,
+                        "articleId": "455B453365"
+                      },
+                      {
+                        "id": "1792191291358",
+                        "quantity": 1,
+                        "articleId": "455B453355"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B453365"
+                  },
+                  {
+                    "id": "rack-1-2-1",
+                    "col": 1,
+                    "row": 2,
+                    "items": [
+                      {
+                        "id": "1792191311805",
+                        "quantity": 1,
+                        "articleId": "455B124470"
+                      },
+                      {
+                        "id": "1792191325572",
+                        "quantity": 1,
+                        "articleId": "455B121780"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B124470"
+                  },
+                  {
+                    "id": "rack-1-1-1",
+                    "col": 1,
+                    "row": 1,
+                    "items": [
+                      {
+                        "id": "1792191340446",
+                        "quantity": 1,
+                        "articleId": "455B124650"
+                      },
+                      {
+                        "id": "1792191354425",
+                        "quantity": 1,
+                        "articleId": "455B123370"
+                      },
+                      {
+                        "id": "1792191366612",
+                        "quantity": 1,
+                        "articleId": "455B050840"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B124650"
+                  },
+                  {
+                    "id": "rack-1-0-1",
+                    "col": 1,
+                    "row": 0,
+                    "items": [
+                      {
+                        "id": "1792191409058",
+                        "quantity": 1,
+                        "articleId": "455B121360"
+                      },
+                      {
+                        "id": "1792191537816",
+                        "quantity": 1,
+                        "articleId": "455B121370"
+                      },
+                      {
+                        "id": "1792191585375",
+                        "quantity": 1,
+                        "articleId": "455B121490"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B121360"
+                  },
+                  {
+                    "id": "rack-1-3-0",
+                    "col": 0,
+                    "row": 3,
+                    "items": [
+                      {
+                        "id": "1792191493297",
+                        "quantity": 1,
+                        "articleId": "824V030210"
+                      },
+                      {
+                        "id": "1792191629759",
+                        "quantity": 1,
+                        "articleId": "455B124560"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "824V030210"
+                  },
+                  {
+                    "id": "rack-1-4-0",
+                    "col": 0,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1792191600113",
+                        "quantity": 1,
+                        "articleId": "455B120750"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B120750"
+                  },
+                  {
+                    "id": "rack-1-2-0",
+                    "col": 0,
+                    "row": 2,
+                    "items": [
+                      {
+                        "id": "1792191655804",
+                        "quantity": 1,
+                        "articleId": "455B124490"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B124490"
+                  },
+                  {
+                    "id": "rack-1-1-0",
+                    "col": 0,
+                    "row": 1,
+                    "items": [
+                      {
+                        "id": "1792191674254",
+                        "quantity": 1,
+                        "articleId": "455B121920"
+                      },
+                      {
+                        "id": "1792191705895",
+                        "quantity": 1,
+                        "articleId": "455B121600"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B121920"
+                  },
+                  {
+                    "id": "rack-1-0-0",
+                    "col": 0,
+                    "row": 0,
+                    "items": [
+                      {
+                        "id": "1792191741863",
+                        "quantity": 1,
+                        "articleId": "455B121350"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B121350"
+                  }
+                ],
                 "depth": 61,
                 "width": 200,
                 "height": 250,
@@ -39,594 +544,102 @@
                 "rows": 9,
                 "cells": [
                   {
-                    "id": "rack-1791496897283-7-3",
-                    "col": 3,
-                    "row": 7,
-                    "items": [
-                      {
-                        "id": "1791849865409g0oxbe",
-                        "quantity": 1,
-                        "articleId": "768D231020"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D231020"
-                  },
-                  {
-                    "id": "rack-1791496897283-6-3",
-                    "col": 3,
-                    "row": 6,
-                    "items": [
-                      {
-                        "id": "1791849887575q2m2o5",
-                        "quantity": 2,
-                        "articleId": "768D231024"
-                      }
-                    ],
-                    "quantity": 2,
-                    "articleId": "768D231024"
-                  },
-                  {
-                    "id": "rack-1791496897283-5-3",
-                    "col": 3,
-                    "row": 5,
-                    "items": [
-                      {
-                        "id": "17918499325335lyoq",
-                        "quantity": 1,
-                        "articleId": "768D231015"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D231015"
-                  },
-                  {
-                    "id": "rack-1791496897283-4-3",
-                    "col": 3,
-                    "row": 4,
-                    "items": [
-                      {
-                        "id": "1791849966742evse5l",
-                        "quantity": 1,
-                        "articleId": "768D050850"
-                      },
-                      {
-                        "id": "1791849982925zls4jr",
-                        "quantity": 1,
-                        "articleId": "768D050760"
-                      },
-                      {
-                        "id": "1791849993121x4evxg",
-                        "quantity": 1,
-                        "articleId": "768D231285"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D050850"
-                  },
-                  {
-                    "id": "rack-1791496897283-3-3",
-                    "col": 3,
-                    "row": 3,
-                    "items": [
-                      {
-                        "id": "1791850100841nr4ev7",
-                        "quantity": 1,
-                        "articleId": "768D231300"
-                      },
-                      {
-                        "id": "1791850123355onfrjw",
-                        "quantity": 1,
-                        "articleId": "768D230270"
-                      },
-                      {
-                        "id": "17918501411085x8hu7",
-                        "quantity": 1,
-                        "articleId": "768D230285"
-                      },
-                      {
-                        "id": "17918501540070w8zum",
-                        "quantity": 1,
-                        "articleId": "768D231022F"
-                      },
-                      {
-                        "id": "1791850166853xpbwwa",
-                        "quantity": 1,
-                        "articleId": "768D230290"
-                      },
-                      {
-                        "id": "179185017631031f2d",
-                        "quantity": 1,
-                        "articleId": "768D231200"
-                      },
-                      {
-                        "id": "17918502021715gqcsd",
-                        "quantity": 1,
-                        "articleId": "768D231190"
-                      },
-                      {
-                        "id": "17918502149084ekpi",
-                        "quantity": 1,
-                        "articleId": "768D230275"
-                      },
-                      {
-                        "id": "1791850223618d384bd",
-                        "quantity": 1,
-                        "articleId": "768D230257"
-                      },
-                      {
-                        "id": "179185023199778887c",
-                        "quantity": 1,
-                        "articleId": "768D231250"
-                      },
-                      {
-                        "id": "1791850239650f13he",
-                        "quantity": 1,
-                        "articleId": "768D230255"
-                      },
-                      {
-                        "id": "1791850249058sx86h",
-                        "quantity": 1,
-                        "articleId": "768D230199"
-                      },
-                      {
-                        "id": "17918502676221ghc2f",
-                        "quantity": 1,
-                        "articleId": "768D305960"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D231300"
-                  },
-                  {
-                    "id": "rack-1791496897283-2-3",
-                    "col": 3,
-                    "row": 2,
-                    "items": [
-                      {
-                        "id": "1791850301548rypclk",
-                        "quantity": 1,
-                        "articleId": "768D231022A7"
-                      },
-                      {
-                        "id": "1791850329279v57fds",
-                        "quantity": 1,
-                        "articleId": "768D235010"
-                      },
-                      {
-                        "id": "1791850337955ofp65n",
-                        "quantity": 1,
-                        "articleId": "768D238260"
-                      },
-                      {
-                        "id": "1791850347513scwqnd",
-                        "quantity": 1,
-                        "articleId": "768D230296"
-                      },
-                      {
-                        "id": "17918503569407e65r4",
-                        "quantity": 1,
-                        "articleId": "768D230258"
-                      },
-                      {
-                        "id": "1791850364155dizpz4",
-                        "quantity": 1,
-                        "articleId": "768D231410"
-                      },
-                      {
-                        "id": "1791850375770yyyozv",
-                        "quantity": 1,
-                        "articleId": "768D231022B"
-                      },
-                      {
-                        "id": "17918504061414bvq2",
-                        "quantity": 1,
-                        "articleId": "768D231195"
-                      },
-                      {
-                        "id": "1791850413707mde0fs",
-                        "quantity": 1,
-                        "articleId": "768D231022"
-                      },
-                      {
-                        "id": "17918504230761a09el",
-                        "quantity": 1,
-                        "articleId": "768D238010"
-                      },
-                      {
-                        "id": "1791850435094wy33aa",
-                        "quantity": 1,
-                        "articleId": "768D231138"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D231022A7"
-                  },
-                  {
-                    "id": "rack-1791496897283-1-3",
-                    "col": 3,
-                    "row": 1,
-                    "items": [
-                      {
-                        "id": "1791850453419odp1gn",
-                        "quantity": 1,
-                        "articleId": "768D050864A"
-                      },
-                      {
-                        "id": "1791850468583k802w6",
-                        "quantity": 1,
-                        "articleId": "768D050820"
-                      },
-                      {
-                        "id": "17918504878633yih",
-                        "quantity": 1,
-                        "articleId": "768D050785"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D050864A"
-                  },
-                  {
-                    "id": "rack-1791496897283-0-3",
-                    "col": 3,
+                    "id": "rack-1791496897283-0-0",
+                    "col": 0,
                     "row": 0,
                     "items": [
                       {
-                        "id": "1791904696448j6pedo",
+                        "id": "1792102521549",
                         "quantity": 1,
-                        "articleId": "768D050762"
+                        "articleId": "652M030690"
                       },
                       {
-                        "id": "1791904721821ld31qu",
+                        "id": "1792102530504",
                         "quantity": 1,
-                        "articleId": "768D050072"
+                        "articleId": "652M030480"
                       },
                       {
-                        "id": "1791904728847zd3bfp",
-                        "quantity": 2,
-                        "articleId": "768D050808"
-                      },
-                      {
-                        "id": "1791904737758bnwbr",
+                        "id": "1792102540713",
                         "quantity": 1,
-                        "articleId": "768D050795"
+                        "articleId": "768D230820"
                       },
                       {
-                        "id": "1791904798547p8t5at",
+                        "id": "1792102557939",
                         "quantity": 1,
-                        "articleId": "768D050870"
+                        "articleId": "768D238020"
                       },
                       {
-                        "id": "1791904808569jkd5p",
-                        "quantity": 2,
-                        "articleId": "768D050865"
-                      },
-                      {
-                        "id": "1791904826102hmaqt",
+                        "id": "1792102570942",
                         "quantity": 1,
-                        "articleId": "768D050900C"
+                        "articleId": "652M030320"
                       },
                       {
-                        "id": "1791904836556o91u9p",
+                        "id": "1792102581171",
                         "quantity": 1,
-                        "articleId": "768D050876"
+                        "articleId": "652M031450"
                       },
                       {
-                        "id": "1791904844424gshfqu",
+                        "id": "1792102609751",
                         "quantity": 1,
-                        "articleId": "768D050895"
+                        "articleId": "652M031395"
                       },
                       {
-                        "id": "1791904857161ib524",
+                        "id": "1792102626881",
                         "quantity": 1,
-                        "articleId": "768D050900A"
+                        "articleId": "652M030227"
                       },
                       {
-                        "id": "1791904866071e2envr",
+                        "id": "1792102644497",
                         "quantity": 1,
-                        "articleId": "768D050725"
+                        "articleId": "652M030650"
                       },
                       {
-                        "id": "179190489038428807r8",
+                        "id": "1792102658104",
                         "quantity": 1,
-                        "articleId": "768D050860"
-                      },
-                      {
-                        "id": "1791904901386c56bd5",
-                        "quantity": 1,
-                        "articleId": "768D050128"
-                      },
-                      {
-                        "id": "1791904919148vo7i9",
-                        "quantity": 1,
-                        "articleId": "768D050797"
-                      },
-                      {
-                        "id": "1791904927818cmffgb",
-                        "quantity": 1,
-                        "articleId": "768D050822"
-                      },
-                      {
-                        "id": "1791904935347vgf4x7",
-                        "quantity": 1,
-                        "articleId": "768D050798"
-                      },
-                      {
-                        "id": "1791904943599xq4bvh",
-                        "quantity": 1,
-                        "articleId": "768D050900B"
-                      },
-                      {
-                        "id": "1791904953669g6zami",
-                        "quantity": 1,
-                        "articleId": "768D051675"
-                      },
-                      {
-                        "id": "17919049741273uh8fu",
-                        "quantity": 1,
-                        "articleId": "768D050799"
+                        "articleId": "652M030030"
                       }
                     ],
                     "quantity": 1,
-                    "articleId": "768D050762"
+                    "articleId": "652M030690"
                   },
                   {
-                    "id": "rack-1791496897283-7-2",
-                    "col": 2,
-                    "row": 7,
+                    "id": "rack-1791496897283-0-1",
+                    "col": 1,
+                    "row": 0,
                     "items": [
                       {
-                        "id": "1791905020140m1d8ks",
+                        "id": "1791906886125esgq8w",
                         "quantity": 1,
-                        "articleId": "768D050791"
+                        "articleId": "768D309089"
                       },
                       {
-                        "id": "1791905031650fyic0a",
+                        "id": "1791906889748lj2f8p",
                         "quantity": 1,
-                        "articleId": "768QFGQGF5"
+                        "articleId": "768D309085"
                       },
                       {
-                        "id": "1791905037509rtxvya",
+                        "id": "179190689730806zb9",
                         "quantity": 1,
-                        "articleId": "768D306035"
+                        "articleId": "768D309087"
+                      },
+                      {
+                        "id": "1791906916565a6hoqk",
+                        "quantity": 1,
+                        "articleId": "768D301100"
+                      },
+                      {
+                        "id": "1791906931458ctoov7",
+                        "quantity": 1,
+                        "articleId": "768D030162"
+                      },
+                      {
+                        "id": "17919069416986d84uf",
+                        "quantity": 1,
+                        "articleId": "652M030168N"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "768D050791"
-                  },
-                  {
-                    "id": "rack-1791496897283-6-2",
-                    "col": 2,
-                    "row": 6,
-                    "items": [
-                      {
-                        "id": "1791905073995if16z",
-                        "quantity": 3,
-                        "articleId": "768D231022M"
-                      },
-                      {
-                        "id": "1791905091080sf4y7p",
-                        "quantity": 1,
-                        "articleId": "901E212210"
-                      }
-                    ],
-                    "quantity": 3,
-                    "articleId": "768D231022M"
-                  },
-                  {
-                    "id": "rack-1791496897283-5-2",
-                    "col": 2,
-                    "row": 5,
-                    "items": [
-                      {
-                        "id": "1791905132547p2ln24",
-                        "quantity": 1,
-                        "articleId": "768D313230"
-                      },
-                      {
-                        "id": "1791905151825d6vka3",
-                        "quantity": 1,
-                        "articleId": "768D310128"
-                      },
-                      {
-                        "id": "1791905196107x6ma2",
-                        "quantity": 1,
-                        "articleId": "768D310127"
-                      },
-                      {
-                        "id": "1791905217712zau7b",
-                        "quantity": 1,
-                        "articleId": "768D060128"
-                      },
-                      {
-                        "id": "1791905237612hh7p4a",
-                        "quantity": 1,
-                        "articleId": "768D279248"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D313230"
-                  },
-                  {
-                    "id": "rack-1791496897283-4-2",
-                    "col": 2,
-                    "row": 4,
-                    "items": [
-                      {
-                        "id": "1791905262798vlaweb",
-                        "quantity": 1,
-                        "articleId": "768D050185"
-                      },
-                      {
-                        "id": "1791905268961dhe6wg",
-                        "quantity": 1,
-                        "articleId": "768D313340"
-                      },
-                      {
-                        "id": "1791905273855qg7zs3",
-                        "quantity": 1,
-                        "articleId": "768D305845"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D050185"
-                  },
-                  {
-                    "id": "rack-1791496897283-3-2",
-                    "col": 2,
-                    "row": 3,
-                    "items": [
-                      {
-                        "id": "1791905296727gthfmr",
-                        "quantity": 1,
-                        "articleId": "768D066960"
-                      },
-                      {
-                        "id": "1791905319219uizcva",
-                        "quantity": 1,
-                        "articleId": "768D306390"
-                      },
-                      {
-                        "id": "1791905324328ow7e4v",
-                        "quantity": 1,
-                        "articleId": "798D220045"
-                      },
-                      {
-                        "id": "1791905329046t6cwe2",
-                        "quantity": 1,
-                        "articleId": "768D306820"
-                      },
-                      {
-                        "id": "1791905344140szq03",
-                        "quantity": 1,
-                        "articleId": "768D250270"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D066960"
-                  },
-                  {
-                    "id": "rack-1791496897283-2-2",
-                    "col": 2,
-                    "row": 2,
-                    "items": [
-                      {
-                        "id": "1791905367910n1troj",
-                        "quantity": 1,
-                        "articleId": "768D050858"
-                      },
-                      {
-                        "id": "17919053774426h5u6t",
-                        "quantity": 1,
-                        "articleId": "768D239150"
-                      },
-                      {
-                        "id": "1791905394736ukpmio",
-                        "quantity": 1,
-                        "articleId": "768D300645"
-                      },
-                      {
-                        "id": "1791905439999o2x6h",
-                        "quantity": 1,
-                        "articleId": "768D306070"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D050858"
-                  },
-                  {
-                    "id": "rack-1791496897283-1-2",
-                    "col": 2,
-                    "row": 1,
-                    "items": [
-                      {
-                        "id": "17919054649229aomu6",
-                        "quantity": 1,
-                        "articleId": "768D060310"
-                      },
-                      {
-                        "id": "1791905487845afsqf8",
-                        "quantity": 1,
-                        "articleId": "768D300690"
-                      },
-                      {
-                        "id": "1791905507289vehp4q",
-                        "quantity": 1,
-                        "articleId": "768D060263"
-                      },
-                      {
-                        "id": "1791905529800062aca",
-                        "quantity": 1,
-                        "articleId": "768D306220"
-                      },
-                      {
-                        "id": "1791905541186a29s1t",
-                        "quantity": 1,
-                        "articleId": "768D302040"
-                      },
-                      {
-                        "id": "1791905551477v87mr2",
-                        "quantity": 1,
-                        "articleId": "768D250420"
-                      },
-                      {
-                        "id": "1791905559556dxpu9d",
-                        "quantity": 1,
-                        "articleId": "768D300600"
-                      },
-                      {
-                        "id": "179190557295699z9i",
-                        "quantity": 1,
-                        "articleId": "768D306180"
-                      },
-                      {
-                        "id": "1791905586229zi050p",
-                        "quantity": 1,
-                        "articleId": "768D301830"
-                      },
-                      {
-                        "id": "1791905593679s76e12",
-                        "quantity": 1,
-                        "articleId": "768D300880"
-                      },
-                      {
-                        "id": "1791905602225erpik",
-                        "quantity": 1,
-                        "articleId": "768D300589"
-                      },
-                      {
-                        "id": "17919056135929mtq8h",
-                        "quantity": 1,
-                        "articleId": "768D306060"
-                      },
-                      {
-                        "id": "1791905624191zvs5np",
-                        "quantity": 1,
-                        "articleId": "768D319360"
-                      },
-                      {
-                        "id": "1791905655457pdcmj8",
-                        "quantity": 1,
-                        "articleId": "768D319380"
-                      },
-                      {
-                        "id": "17919056643551s0wts",
-                        "quantity": 1,
-                        "articleId": "768D060200A"
-                      },
-                      {
-                        "id": "1791905672680kk3ota",
-                        "quantity": 1,
-                        "articleId": "768D060410"
-                      },
-                      {
-                        "id": "17919056817183qa28",
-                        "quantity": 1,
-                        "articleId": "768D301280"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "768D060310"
+                    "quantity": 6,
+                    "articleId": "768D309089"
                   },
                   {
                     "id": "rack-1791496897283-0-2",
@@ -761,7 +774,7 @@
                       {
                         "id": "1791905994062251x89",
                         "quantity": 1,
-                        "articleId": "768D3009910"
+                        "articleId": "768D300910"
                       },
                       {
                         "id": "1791906001187y888ro",
@@ -776,7 +789,7 @@
                       {
                         "id": "1791906019012knoeac",
                         "quantity": 1,
-                        "articleId": "768D030720"
+                        "articleId": "768D300720"
                       },
                       {
                         "id": "17919060270472guyli",
@@ -789,128 +802,388 @@
                         "articleId": "768D300160"
                       }
                     ],
-                    "quantity": 2,
+                    "quantity": 32,
                     "articleId": "652M030770"
                   },
                   {
-                    "id": "rack-1791496897283-6-1",
-                    "col": 1,
-                    "row": 6,
+                    "id": "rack-1791496897283-0-3",
+                    "col": 3,
+                    "row": 0,
                     "items": [
                       {
-                        "id": "1791906400458rnde1b",
+                        "id": "1791904696448j6pedo",
                         "quantity": 1,
-                        "articleId": "652M031332"
+                        "articleId": "768D050762"
                       },
                       {
-                        "id": "1791906410068q7fj1v",
+                        "id": "1791904721821ld31qu",
                         "quantity": 1,
-                        "articleId": "768D050900"
+                        "articleId": "768D050072"
+                      },
+                      {
+                        "id": "1791904728847zd3bfp",
+                        "quantity": 2,
+                        "articleId": "768D050808"
+                      },
+                      {
+                        "id": "1791904737758bnwbr",
+                        "quantity": 1,
+                        "articleId": "768D050795"
+                      },
+                      {
+                        "id": "1791904798547p8t5at",
+                        "quantity": 1,
+                        "articleId": "768D050870"
+                      },
+                      {
+                        "id": "1791904808569jkd5p",
+                        "quantity": 2,
+                        "articleId": "768D050865"
+                      },
+                      {
+                        "id": "1791904826102hmaqt",
+                        "quantity": 1,
+                        "articleId": "768D050900C"
+                      },
+                      {
+                        "id": "1791904836556o91u9p",
+                        "quantity": 1,
+                        "articleId": "768D050876"
+                      },
+                      {
+                        "id": "1791904844424gshfqu",
+                        "quantity": 1,
+                        "articleId": "768D050895"
+                      },
+                      {
+                        "id": "1791904857161ib524",
+                        "quantity": 1,
+                        "articleId": "768D050900A"
+                      },
+                      {
+                        "id": "1791904866071e2envr",
+                        "quantity": 1,
+                        "articleId": "768D050725"
+                      },
+                      {
+                        "id": "179190489038428807r8",
+                        "quantity": 1,
+                        "articleId": "768D050860"
+                      },
+                      {
+                        "id": "1791904901386c56bd5",
+                        "quantity": 1,
+                        "articleId": "768D050128"
+                      },
+                      {
+                        "id": "1791904919148vo7i9",
+                        "quantity": 1,
+                        "articleId": "768D050797"
+                      },
+                      {
+                        "id": "1791904927818cmffgb",
+                        "quantity": 1,
+                        "articleId": "768D050822"
+                      },
+                      {
+                        "id": "1791904935347vgf4x7",
+                        "quantity": 1,
+                        "articleId": "768D050798"
+                      },
+                      {
+                        "id": "1791904943599xq4bvh",
+                        "quantity": 1,
+                        "articleId": "768D050900B"
+                      },
+                      {
+                        "id": "1791904953669g6zami",
+                        "quantity": 1,
+                        "articleId": "768D051675"
+                      },
+                      {
+                        "id": "17919049741273uh8fu",
+                        "quantity": 1,
+                        "articleId": "768D050799"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "652M031332"
+                    "quantity": 21,
+                    "articleId": "768D050762"
                   },
                   {
-                    "id": "rack-1791496897283-7-1",
-                    "col": 1,
-                    "row": 7,
+                    "id": "rack-1791496897283-1-0",
+                    "col": 0,
+                    "row": 1,
                     "items": [
                       {
-                        "id": "17919064271022tf6fp",
+                        "id": "1792102016551",
                         "quantity": 1,
-                        "articleId": "652M038520"
+                        "articleId": "652M031366"
+                      },
+                      {
+                        "id": "1792102027893",
+                        "quantity": 1,
+                        "articleId": "652M031310"
+                      },
+                      {
+                        "id": "1792102042267",
+                        "quantity": 1,
+                        "articleId": "652M030818"
+                      },
+                      {
+                        "id": "1792102053583",
+                        "quantity": 1,
+                        "articleId": "652M030819"
+                      },
+                      {
+                        "id": "1792102068462",
+                        "quantity": 1,
+                        "articleId": "652M030819H"
+                      },
+                      {
+                        "id": "1792102089079",
+                        "quantity": 1,
+                        "articleId": "652M031044"
+                      },
+                      {
+                        "id": "1792102123430",
+                        "quantity": 1,
+                        "articleId": "652M031030"
+                      },
+                      {
+                        "id": "1792102137689",
+                        "quantity": 1,
+                        "articleId": "652M031049R"
+                      },
+                      {
+                        "id": "1792102154990",
+                        "quantity": 1,
+                        "articleId": "652M031362"
+                      },
+                      {
+                        "id": "1792102170997",
+                        "quantity": 1,
+                        "articleId": "652M031369D"
+                      },
+                      {
+                        "id": "1792102196997",
+                        "quantity": 1,
+                        "articleId": "652M031440"
+                      },
+                      {
+                        "id": "1792102210123",
+                        "quantity": 1,
+                        "articleId": "652M030238"
+                      },
+                      {
+                        "id": "1792102222898",
+                        "quantity": 1,
+                        "articleId": "652M031020"
+                      },
+                      {
+                        "id": "1792102233924",
+                        "quantity": 1,
+                        "articleId": "652M030150"
+                      },
+                      {
+                        "id": "1792102364775",
+                        "notes": "Sin existencias ni en físico ni en sistema",
+                        "quantity": 1,
+                        "articleId": "652M031048"
                       }
                     ],
                     "quantity": 1,
-                    "articleId": "652M038520"
+                    "articleId": "652M031366"
                   },
                   {
-                    "id": "rack-1791496897283-5-1",
+                    "id": "rack-1791496897283-1-1",
                     "col": 1,
-                    "row": 5,
+                    "row": 1,
                     "items": [
                       {
-                        "id": "1791906440134r8h0k",
+                        "id": "1791906788827so3qzm",
                         "quantity": 1,
-                        "articleId": "652M041060"
+                        "articleId": "652M031040"
                       },
                       {
-                        "id": "1791906449558199b1v",
+                        "id": "1791906820749ojtd4y",
                         "quantity": 1,
-                        "articleId": "652M032170"
+                        "articleId": "652M030160"
                       },
                       {
-                        "id": "17919064629557lev7y",
+                        "id": "17919068306853ib8x",
                         "quantity": 1,
-                        "articleId": "652M030085"
+                        "articleId": "652M032130"
                       },
                       {
-                        "id": "1791906475096hzbedg",
+                        "id": "1791906872434lzoqqq",
                         "quantity": 1,
-                        "articleId": "652M030882"
+                        "articleId": "652M031043"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "652M041060"
+                    "quantity": 4,
+                    "articleId": "652M031040"
                   },
                   {
-                    "id": "rack-1791496897283-4-1",
-                    "col": 1,
-                    "row": 4,
+                    "id": "rack-1791496897283-1-2",
+                    "col": 2,
+                    "row": 1,
                     "items": [
                       {
-                        "id": "1791906512392gkt3ka",
+                        "id": "17919054649229aomu6",
                         "quantity": 1,
-                        "articleId": "652M030880"
+                        "articleId": "768D060310"
                       },
                       {
-                        "id": "17919065563176c8ji8",
+                        "id": "1791905487845afsqf8",
                         "quantity": 1,
-                        "articleId": "652M030882"
+                        "articleId": "768D300690"
                       },
                       {
-                        "id": "1791906595428ap0w4",
+                        "id": "1791905507289vehp4q",
                         "quantity": 1,
-                        "articleId": "652M030883"
+                        "articleId": "768D060263"
                       },
                       {
-                        "id": "1791906606873fh1pv",
+                        "id": "1791905529800062aca",
                         "quantity": 1,
-                        "articleId": "652M041060"
+                        "articleId": "768D306220"
+                      },
+                      {
+                        "id": "1791905541186a29s1t",
+                        "quantity": 1,
+                        "articleId": "768D302040"
+                      },
+                      {
+                        "id": "1791905551477v87mr2",
+                        "quantity": 1,
+                        "articleId": "768D250420"
+                      },
+                      {
+                        "id": "1791905559556dxpu9d",
+                        "quantity": 1,
+                        "articleId": "768D300600"
+                      },
+                      {
+                        "id": "179190557295699z9i",
+                        "quantity": 1,
+                        "articleId": "768D306180"
+                      },
+                      {
+                        "id": "1791905586229zi050p",
+                        "quantity": 1,
+                        "articleId": "768D301830"
+                      },
+                      {
+                        "id": "1791905593679s76e12",
+                        "quantity": 1,
+                        "articleId": "768D300880"
+                      },
+                      {
+                        "id": "1791905602225erpik",
+                        "quantity": 1,
+                        "articleId": "768D300589"
+                      },
+                      {
+                        "id": "17919056135929mtq8h",
+                        "quantity": 1,
+                        "articleId": "768D306060"
+                      },
+                      {
+                        "id": "1791905624191zvs5np",
+                        "quantity": 1,
+                        "articleId": "768D319360"
+                      },
+                      {
+                        "id": "1791905655457pdcmj8",
+                        "quantity": 1,
+                        "articleId": "768D319380"
+                      },
+                      {
+                        "id": "17919056643551s0wts",
+                        "quantity": 1,
+                        "articleId": "768D060200A"
+                      },
+                      {
+                        "id": "1791905672680kk3ota",
+                        "quantity": 1,
+                        "articleId": "768D060410"
+                      },
+                      {
+                        "id": "17919056817183qa28",
+                        "quantity": 1,
+                        "articleId": "768D301280"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "652M030880"
+                    "quantity": 17,
+                    "articleId": "768D060310"
                   },
                   {
-                    "id": "rack-1791496897283-3-1",
-                    "col": 1,
-                    "row": 3,
+                    "id": "rack-1791496897283-1-3",
+                    "col": 3,
+                    "row": 1,
                     "items": [
                       {
-                        "id": "1791906631119",
+                        "id": "1791850453419odp1gn",
                         "quantity": 1,
-                        "articleId": "652M031012"
+                        "articleId": "768D050864A"
                       },
                       {
-                        "id": "1791906649391",
+                        "id": "1791850468583k802w6",
                         "quantity": 1,
-                        "articleId": "652M031013"
+                        "articleId": "768D050820"
                       },
                       {
-                        "id": "1791906664091",
+                        "id": "17918504878633yih",
                         "quantity": 1,
-                        "articleId": "652M030142"
+                        "articleId": "768D050785"
+                      }
+                    ],
+                    "quantity": 3,
+                    "articleId": "768D050864A"
+                  },
+                  {
+                    "id": "rack-1791496897283-2-0",
+                    "col": 0,
+                    "row": 2,
+                    "items": [
+                      {
+                        "id": "1792101633287",
+                        "quantity": 1,
+                        "articleId": "652M030158"
                       },
                       {
-                        "id": "1791906685212",
+                        "id": "1792101649790",
+                        "quantity": 2,
+                        "articleId": "652M031380"
+                      },
+                      {
+                        "id": "1792101668418",
                         "quantity": 1,
-                        "articleId": "652M039310"
+                        "articleId": "652M030330"
+                      },
+                      {
+                        "id": "1792101703892",
+                        "quantity": 1,
+                        "articleId": "768D060468"
+                      },
+                      {
+                        "id": "1792101718452",
+                        "quantity": 1,
+                        "articleId": "768D319920"
+                      },
+                      {
+                        "id": "1792101886525",
+                        "quantity": 1,
+                        "articleId": "652M030140"
+                      },
+                      {
+                        "id": "1792101899378",
+                        "quantity": 1,
+                        "articleId": "652M039991P"
                       }
                     ],
                     "quantity": 1,
-                    "articleId": "652M031012"
+                    "articleId": "652M030158"
                   },
                   {
                     "id": "rack-1791496897283-2-1",
@@ -938,114 +1211,380 @@
                         "articleId": "652M041910"
                       }
                     ],
-                    "quantity": 1,
+                    "quantity": 4,
                     "articleId": "652M032160"
                   },
                   {
-                    "id": "rack-1791496897283-1-1",
-                    "col": 1,
-                    "row": 1,
+                    "id": "rack-1791496897283-2-2",
+                    "col": 2,
+                    "row": 2,
                     "items": [
                       {
-                        "id": "1791906788827so3qzm",
+                        "id": "1792098746199",
                         "quantity": 1,
-                        "articleId": "652M031040"
+                        "articleId": "768D050858"
                       },
                       {
-                        "id": "1791906820749ojtd4y",
+                        "id": "1792098809774",
                         "quantity": 1,
-                        "articleId": "652M090160"
-                      },
-                      {
-                        "id": "17919068306853ib8x",
-                        "quantity": 1,
-                        "articleId": "652M032130"
-                      },
-                      {
-                        "id": "1791906872434lzoqqq",
-                        "quantity": 1,
-                        "articleId": "652M031043"
+                        "articleId": "768D239150"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "652M031040"
+                    "quantity": 2,
+                    "articleId": "768D050858"
                   },
                   {
-                    "id": "rack-1791496897283-0-1",
-                    "col": 1,
-                    "row": 0,
+                    "id": "rack-1791496897283-2-3",
+                    "col": 3,
+                    "row": 2,
                     "items": [
                       {
-                        "id": "1791906886125esgq8w",
+                        "id": "1791850301548rypclk",
                         "quantity": 1,
-                        "articleId": "768D309089"
+                        "articleId": "768D231022A7"
                       },
                       {
-                        "id": "1791906889748lj2f8p",
+                        "id": "1791850329279v57fds",
                         "quantity": 1,
-                        "articleId": "768D309085"
+                        "articleId": "768D235010"
                       },
                       {
-                        "id": "179190689730806zb9",
+                        "id": "1791850337955ofp65n",
                         "quantity": 1,
-                        "articleId": "768D309087"
+                        "articleId": "768D230260"
                       },
                       {
-                        "id": "1791906916565a6hoqk",
+                        "id": "1791850347513scwqnd",
                         "quantity": 1,
-                        "articleId": "768D301100"
+                        "articleId": "768D230296"
                       },
                       {
-                        "id": "1791906931458ctoov7",
+                        "id": "17918503569407e65r4",
                         "quantity": 1,
-                        "articleId": "768D030162"
+                        "articleId": "768D230258"
                       },
                       {
-                        "id": "17919069416986d84uf",
+                        "id": "1791850364155dizpz4",
                         "quantity": 1,
-                        "articleId": "652M030168N"
+                        "articleId": "768D231410"
+                      },
+                      {
+                        "id": "1791850375770yyyozv",
+                        "quantity": 1,
+                        "articleId": "768D231022B"
+                      },
+                      {
+                        "id": "17918504061414bvq2",
+                        "quantity": 1,
+                        "articleId": "768D231195"
+                      },
+                      {
+                        "id": "1791850413707mde0fs",
+                        "quantity": 1,
+                        "articleId": "768D231022"
+                      },
+                      {
+                        "id": "17918504230761a09el",
+                        "quantity": 1,
+                        "articleId": "768D238010"
+                      },
+                      {
+                        "id": "1791850435094wy33aa",
+                        "quantity": 1,
+                        "articleId": "768D231138"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "768D309089"
+                    "quantity": 11,
+                    "articleId": "768D231022A7"
                   },
                   {
-                    "id": "rack-1791496897283-7-0",
+                    "id": "rack-1791496897283-3-0",
                     "col": 0,
-                    "row": 7,
+                    "row": 3,
                     "items": [
                       {
-                        "id": "17919069750923rc41j",
+                        "id": "1792099922663",
                         "quantity": 1,
-                        "articleId": "652M038520"
+                        "articleId": "652M030158"
                       },
                       {
-                        "id": "17919069919062fitr4",
+                        "id": "1792099932230",
+                        "quantity": 2,
+                        "articleId": "652M031380"
+                      },
+                      {
+                        "id": "1792099952366",
+                        "notes": "Etiqueta ubicación incorrecta",
                         "quantity": 1,
-                        "articleId": "652M439991G"
+                        "articleId": "652M030330"
+                      },
+                      {
+                        "id": "1792100030817",
+                        "quantity": 1,
+                        "articleId": "768D060468"
+                      },
+                      {
+                        "id": "1792100056309",
+                        "notes": "Etiqueta ubicación incorrecta",
+                        "quantity": 1,
+                        "articleId": "768D319920"
+                      },
+                      {
+                        "id": "1792100101153",
+                        "quantity": 1,
+                        "articleId": "652M030140"
                       }
                     ],
                     "quantity": 1,
-                    "articleId": "652M038520"
+                    "articleId": "652M030158"
                   },
                   {
-                    "id": "rack-1791496897283-6-0",
-                    "col": 0,
-                    "row": 6,
+                    "id": "rack-1791496897283-3-1",
+                    "col": 1,
+                    "row": 3,
                     "items": [
                       {
-                        "id": "1791907008760yaayv",
+                        "id": "1791906631119",
                         "quantity": 1,
-                        "articleId": "652300209"
+                        "articleId": "652M031012"
                       },
                       {
-                        "id": "1791907013819uw2qgi",
+                        "id": "1791906649391",
                         "quantity": 1,
-                        "articleId": "652M030209"
+                        "articleId": "652M031013"
+                      },
+                      {
+                        "id": "1791906664091",
+                        "quantity": 1,
+                        "articleId": "652M031042"
+                      },
+                      {
+                        "id": "1791906685212",
+                        "quantity": 1,
+                        "articleId": "652M039310"
                       }
                     ],
-                    "quantity": 1,
-                    "articleId": "652M030209"
+                    "quantity": 4,
+                    "articleId": "652M031012"
+                  },
+                  {
+                    "id": "rack-1791496897283-3-2",
+                    "col": 2,
+                    "row": 3,
+                    "items": [
+                      {
+                        "id": "1791905296727gthfmr",
+                        "quantity": 1,
+                        "articleId": "768D066960"
+                      },
+                      {
+                        "id": "1791905319219uizcva",
+                        "quantity": 1,
+                        "articleId": "768D306390"
+                      },
+                      {
+                        "id": "1791905324328ow7e4v",
+                        "quantity": 1,
+                        "articleId": "768D220045"
+                      },
+                      {
+                        "id": "1791905329046t6cwe2",
+                        "quantity": 1,
+                        "articleId": "768D306820"
+                      },
+                      {
+                        "id": "1791905344140szq03",
+                        "quantity": 1,
+                        "articleId": "768D250270"
+                      }
+                    ],
+                    "quantity": 5,
+                    "articleId": "768D066960"
+                  },
+                  {
+                    "id": "rack-1791496897283-3-3",
+                    "col": 3,
+                    "row": 3,
+                    "items": [
+                      {
+                        "id": "1791850100841nr4ev7",
+                        "quantity": 1,
+                        "articleId": "768D231300"
+                      },
+                      {
+                        "id": "1791850123355onfrjw",
+                        "quantity": 1,
+                        "articleId": "768D230270"
+                      },
+                      {
+                        "id": "17918501411085x8hu7",
+                        "quantity": 1,
+                        "articleId": "768D230285"
+                      },
+                      {
+                        "id": "17918501540070w8zum",
+                        "quantity": 1,
+                        "articleId": "768D231022F"
+                      },
+                      {
+                        "id": "1791850166853xpbwwa",
+                        "quantity": 1,
+                        "articleId": "768D230290"
+                      },
+                      {
+                        "id": "179185017631031f2d",
+                        "quantity": 1,
+                        "articleId": "768D231200"
+                      },
+                      {
+                        "id": "17918502021715gqcsd",
+                        "quantity": 1,
+                        "articleId": "768D231190"
+                      },
+                      {
+                        "id": "17918502149084ekpi",
+                        "quantity": 1,
+                        "articleId": "768D230275"
+                      },
+                      {
+                        "id": "1791850223618d384bd",
+                        "quantity": 1,
+                        "articleId": "768D230257"
+                      },
+                      {
+                        "id": "179185023199778887c",
+                        "quantity": 1,
+                        "articleId": "768D231250"
+                      },
+                      {
+                        "id": "1791850239650f13he",
+                        "quantity": 1,
+                        "articleId": "768D230255"
+                      },
+                      {
+                        "id": "1791850249058sx86h",
+                        "quantity": 1,
+                        "articleId": "768D230199"
+                      },
+                      {
+                        "id": "17918502676221ghc2f",
+                        "quantity": 1,
+                        "articleId": "768D305960"
+                      }
+                    ],
+                    "quantity": 13,
+                    "articleId": "768D231300"
+                  },
+                  {
+                    "id": "rack-1791496897283-4-0",
+                    "col": 0,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "179190735873199rlze",
+                        "quantity": 1,
+                        "articleId": "652M030295"
+                      },
+                      {
+                        "id": "1791907378210yk8xe",
+                        "quantity": 1,
+                        "articleId": "652M031362"
+                      },
+                      {
+                        "id": "1791907389069pdzi28",
+                        "quantity": 1,
+                        "articleId": "652M032110"
+                      },
+                      {
+                        "id": "179190740429998j637",
+                        "quantity": 1,
+                        "articleId": "652M039250"
+                      },
+                      {
+                        "id": "1791907416807ov77mb",
+                        "quantity": 1,
+                        "articleId": "652M030900"
+                      }
+                    ],
+                    "quantity": 5,
+                    "articleId": "652M030295"
+                  },
+                  {
+                    "id": "rack-1791496897283-4-1",
+                    "col": 1,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1791906512392gkt3ka",
+                        "quantity": 1,
+                        "articleId": "652M030880"
+                      },
+                      {
+                        "id": "17919065563176c8ji8",
+                        "quantity": 1,
+                        "articleId": "652M030882"
+                      },
+                      {
+                        "id": "1791906595428ap0w4",
+                        "quantity": 1,
+                        "articleId": "652M030883"
+                      },
+                      {
+                        "id": "1791906606873fh1pv",
+                        "quantity": 1,
+                        "articleId": "652M041060"
+                      }
+                    ],
+                    "quantity": 4,
+                    "articleId": "652M030880"
+                  },
+                  {
+                    "id": "rack-1791496897283-4-2",
+                    "col": 2,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1792098429117",
+                        "quantity": 1,
+                        "articleId": "768D050185"
+                      },
+                      {
+                        "id": "1792098466641d50ou",
+                        "quantity": 1,
+                        "articleId": "768D313340"
+                      },
+                      {
+                        "id": "1792098480932",
+                        "quantity": 1,
+                        "articleId": "768D305845"
+                      }
+                    ],
+                    "quantity": 3,
+                    "articleId": "768D050185"
+                  },
+                  {
+                    "id": "rack-1791496897283-4-3",
+                    "col": 3,
+                    "row": 4,
+                    "items": [
+                      {
+                        "id": "1791849966742evse5l",
+                        "quantity": 1,
+                        "articleId": "768D050850"
+                      },
+                      {
+                        "id": "1791849982925zls4jr",
+                        "quantity": 1,
+                        "articleId": "768D050760"
+                      },
+                      {
+                        "id": "1791849993121x4evxg",
+                        "quantity": 1,
+                        "articleId": "768D231285"
+                      }
+                    ],
+                    "quantity": 3,
+                    "articleId": "768D050850"
                   },
                   {
                     "id": "rack-1791496897283-5-0",
@@ -1078,278 +1617,247 @@
                         "articleId": "901E202380"
                       }
                     ],
-                    "quantity": 1,
+                    "quantity": 5,
                     "articleId": "652M030310"
                   },
                   {
-                    "id": "rack-1791496897283-4-0",
-                    "col": 0,
-                    "row": 4,
+                    "id": "rack-1791496897283-5-1",
+                    "col": 1,
+                    "row": 5,
                     "items": [
                       {
-                        "id": "1791907196422nqvxal8",
+                        "id": "1791906440134r8h0k",
+                        "quantity": 1,
+                        "articleId": "652M041060"
+                      },
+                      {
+                        "id": "1791906449558199b1v",
+                        "quantity": 1,
+                        "articleId": "652M032170"
+                      },
+                      {
+                        "id": "17919064629557lev7y",
+                        "quantity": 1,
+                        "articleId": "652M030085"
+                      },
+                      {
+                        "id": "1791906475096hzbedg",
+                        "quantity": 1,
+                        "articleId": "652M030882"
+                      }
+                    ],
+                    "quantity": 4,
+                    "articleId": "652M041060"
+                  },
+                  {
+                    "id": "rack-1791496897283-5-2",
+                    "col": 2,
+                    "row": 5,
+                    "items": [
+                      {
+                        "id": "1791905262798vlaweb",
+                        "quantity": 1,
+                        "articleId": "768D050185"
+                      },
+                      {
+                        "id": "1791905268961dhe6wg",
+                        "quantity": 1,
+                        "articleId": "768D313340"
+                      },
+                      {
+                        "id": "1791905273855qg7zs3",
+                        "quantity": 1,
+                        "articleId": "768D305845"
+                      }
+                    ],
+                    "quantity": 3,
+                    "articleId": "768D050185"
+                  },
+                  {
+                    "id": "rack-1791496897283-5-3",
+                    "col": 3,
+                    "row": 5,
+                    "items": [
+                      {
+                        "id": "17918499325335lyoq",
+                        "quantity": 1,
+                        "articleId": "768D231015"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D231015"
+                  },
+                  {
+                    "id": "rack-1791496897283-6-0",
+                    "col": 0,
+                    "row": 6,
+                    "items": [
+                      {
+                        "id": "1792099397872",
                         "quantity": 1,
                         "articleId": "652M030740"
                       },
                       {
-                        "id": "17919072140427qe2rl",
-                        "quantity": 1,
-                        "articleId": "652M039560"
-                      },
-                      {
-                        "id": "179190723315025a07s",
+                        "id": "1792099415470",
                         "quantity": 1,
                         "articleId": "652M039550"
                       },
                       {
-                        "id": "1791907290393b0cmge",
+                        "id": "1792099447832",
                         "quantity": 1,
-                        "articleId": "652M031325"
+                        "articleId": "652M039560"
                       },
                       {
-                        "id": "1791907306631dho7f",
+                        "id": "1792099461797",
                         "quantity": 1,
                         "articleId": "652M039555"
                       },
                       {
-                        "id": "17919073351759ajljr",
+                        "id": "1792099478054",
+                        "quantity": 1,
+                        "articleId": "652M031325"
+                      },
+                      {
+                        "id": "1792099491447",
                         "quantity": 1,
                         "articleId": "652M030250"
                       }
                     ],
-                    "quantity": 1,
+                    "quantity": 6,
                     "articleId": "652M030740"
                   },
                   {
-                    "id": "rack-1791496897283-3-0",
-                    "col": 0,
-                    "row": 3,
+                    "id": "rack-1791496897283-6-1",
+                    "col": 1,
+                    "row": 6,
                     "items": [
                       {
-                        "id": "179190735873199rlze",
+                        "id": "1791906400458rnde1b",
                         "quantity": 1,
-                        "articleId": "652M030295"
+                        "articleId": "652M031332"
                       },
                       {
-                        "id": "1791907366360o0pmb9",
+                        "id": "1791906410068q7fj1v",
                         "quantity": 1,
-                        "articleId": "652M030218"
-                      },
-                      {
-                        "id": "1791907378210yk8xe",
-                        "quantity": 1,
-                        "articleId": "652M031362"
-                      },
-                      {
-                        "id": "1791907389069pdzi28",
-                        "quantity": 1,
-                        "articleId": "652M032110"
-                      },
-                      {
-                        "id": "179190740429998j637",
-                        "quantity": 1,
-                        "articleId": "652M039250"
-                      },
-                      {
-                        "id": "1791907416807ov77mb",
-                        "quantity": 1,
-                        "articleId": "652M030900"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "652M030295"
-                  },
-                  {
-                    "id": "rack-1791496897283-2-0",
-                    "col": 0,
-                    "row": 2,
-                    "items": [
-                      {
-                        "id": "17919075873441urlee",
-                        "quantity": 1,
-                        "articleId": "652M030040"
-                      },
-                      {
-                        "id": "1791907596543gew145",
-                        "quantity": 1,
-                        "articleId": "652M030088"
-                      },
-                      {
-                        "id": "1791907608671f3v1tj",
-                        "quantity": 1,
-                        "articleId": "652M039995"
-                      },
-                      {
-                        "id": "1791907654072a2qors",
-                        "quantity": 1,
-                        "articleId": "652M031375"
-                      },
-                      {
-                        "id": "17919076656438ebswc",
-                        "quantity": 1,
-                        "articleId": "652M030152"
-                      },
-                      {
-                        "id": "17919076770366oxtx9",
-                        "quantity": 1,
-                        "articleId": "190V054150"
-                      },
-                      {
-                        "id": "1791907687125wgo62s",
-                        "quantity": 1,
-                        "articleId": "652M030087A"
-                      },
-                      {
-                        "id": "1791907696626yxaf7m",
-                        "quantity": 1,
-                        "articleId": "768D305840"
-                      },
-                      {
-                        "id": "1791907796980c8eljz",
-                        "quantity": 1,
-                        "articleId": "768D300790"
-                      },
-                      {
-                        "id": "1791907804946nz9ytg",
-                        "quantity": 1,
-                        "articleId": "768D300820"
-                      },
-                      {
-                        "id": "1791907813572nd6lnq",
-                        "quantity": 1,
-                        "articleId": "768D070580"
-                      },
-                      {
-                        "id": "17919078312021ibdxs",
-                        "quantity": 1,
-                        "articleId": "768D250040"
-                      },
-                      {
-                        "id": "1791907852585cr52i",
-                        "quantity": 1,
-                        "articleId": "652M039991E"
-                      },
-                      {
-                        "id": "1791907862154bg2vbf",
-                        "quantity": 1,
-                        "articleId": "768D300900"
-                      },
-                      {
-                        "id": "1791907869263h4sb8j",
-                        "quantity": 1,
-                        "articleId": "768D300710"
-                      },
-                      {
-                        "id": "17919078787443rigbf",
-                        "quantity": 1,
-                        "articleId": "768D060466"
-                      }
-                    ],
-                    "quantity": 1,
-                    "articleId": "652M030040"
-                  },
-                  {
-                    "id": "rack-1791496897283-1-0",
-                    "col": 0,
-                    "row": 1,
-                    "items": [
-                      {
-                        "id": "1791907915822avimr",
-                        "quantity": 2,
-                        "articleId": "652M031380"
-                      },
-                      {
-                        "id": "17919079556669ihhpq",
-                        "quantity": 1,
-                        "articleId": "652M030158"
-                      },
-                      {
-                        "id": "17919080036363095m",
-                        "quantity": 1,
-                        "articleId": "768D030330"
+                        "articleId": "768D050900"
                       }
                     ],
                     "quantity": 2,
-                    "articleId": "652M031380"
+                    "articleId": "652M031332"
                   },
                   {
-                    "id": "rack-1791496897283-0-0",
-                    "col": 0,
-                    "row": 0,
+                    "id": "rack-1791496897283-6-2",
+                    "col": 2,
+                    "row": 6,
                     "items": [
                       {
-                        "id": "1791908103319caow5a",
+                        "id": "1791905132547p2ln24",
                         "quantity": 1,
-                        "articleId": "652M031366"
+                        "articleId": "768D313230"
                       },
                       {
-                        "id": "1791908125120nbii7",
+                        "id": "1791905151825d6vka3",
                         "quantity": 1,
-                        "articleId": "652M031310"
+                        "articleId": "768D310128"
                       },
                       {
-                        "id": "1791908136141nrykdh",
+                        "id": "1791905196107x6ma2",
                         "quantity": 1,
-                        "articleId": "652M030818"
+                        "articleId": "768D310127"
                       },
                       {
-                        "id": "1791908145450dsde8p",
+                        "id": "1791905217712zau7b",
                         "quantity": 1,
-                        "articleId": "652M030819"
+                        "articleId": "768D060128"
                       },
                       {
-                        "id": "1791908159751azi8zg",
+                        "id": "1791905237612hh7p4a",
                         "quantity": 1,
-                        "articleId": "652M030819H"
+                        "articleId": "768D279248"
+                      }
+                    ],
+                    "quantity": 5,
+                    "articleId": "768D313230"
+                  },
+                  {
+                    "id": "rack-1791496897283-6-3",
+                    "col": 3,
+                    "row": 6,
+                    "items": [
+                      {
+                        "id": "1791849887575q2m2o5",
+                        "quantity": 2,
+                        "articleId": "768D231024"
+                      }
+                    ],
+                    "quantity": 2,
+                    "articleId": "768D231024"
+                  },
+                  {
+                    "id": "rack-1791496897283-7-0",
+                    "col": 0,
+                    "row": 7,
+                    "items": [
+                      {
+                        "id": "17919069750923rc41j",
+                        "quantity": 1,
+                        "articleId": "652M038520"
                       },
                       {
-                        "id": "1791908169549p2rzef",
+                        "id": "17919069919062fitr4",
                         "quantity": 1,
-                        "articleId": "652M031044"
-                      },
+                        "articleId": "652M030209"
+                      }
+                    ],
+                    "quantity": 2,
+                    "articleId": "652M038520"
+                  },
+                  {
+                    "id": "rack-1791496897283-7-1",
+                    "col": 1,
+                    "row": 7,
+                    "items": [
                       {
-                        "id": "17919092407839vzzd",
+                        "id": "17919064271022tf6fp",
                         "quantity": 1,
-                        "articleId": "652M031030"
-                      },
-                      {
-                        "id": "1791909251189lgw687",
-                        "quantity": 1,
-                        "articleId": "652M031049R"
-                      },
-                      {
-                        "id": "1791909272204p1o9sm",
-                        "quantity": 1,
-                        "articleId": "652M03362"
-                      },
-                      {
-                        "id": "1791909284154bwl8r4",
-                        "quantity": 1,
-                        "articleId": "652M031369D"
-                      },
-                      {
-                        "id": "1791909293461hni9dt",
-                        "quantity": 1,
-                        "articleId": "652M031440"
-                      },
-                      {
-                        "id": "17919093040331w69g",
-                        "quantity": 1,
-                        "articleId": "652M030238"
-                      },
-                      {
-                        "id": "1791909314572rnws1t",
-                        "quantity": 1,
-                        "articleId": "652M031020"
-                      },
-                      {
-                        "id": "1791909324322j4366o",
-                        "quantity": 1,
-                        "articleId": "652M030150"
+                        "articleId": "652M038520"
                       }
                     ],
                     "quantity": 1,
-                    "articleId": "652M031366"
+                    "articleId": "652M038520"
+                  },
+                  {
+                    "id": "rack-1791496897283-7-2",
+                    "col": 2,
+                    "row": 7,
+                    "items": [
+                      {
+                        "id": "1791905073995if16z",
+                        "quantity": 3,
+                        "articleId": "768D231022M"
+                      },
+                      {
+                        "id": "1791905091080sf4y7p",
+                        "quantity": 1,
+                        "articleId": "901E212210"
+                      }
+                    ],
+                    "quantity": 4,
+                    "articleId": "768D231022M"
+                  },
+                  {
+                    "id": "rack-1791496897283-7-3",
+                    "col": 3,
+                    "row": 7,
+                    "items": [
+                      {
+                        "id": "1791849865409g0oxbe",
+                        "quantity": 1,
+                        "articleId": "768D231020"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "768D231020"
                   },
                   {
                     "id": "rack-1791496897283-8-0",
@@ -1357,58 +1865,48 @@
                     "row": 8,
                     "items": [
                       {
-                        "id": "1791916252812",
+                        "id": "1792099357605",
                         "quantity": 1,
-                        "articleId": "652M030690"
-                      },
-                      {
-                        "id": "1791916273787",
-                        "quantity": 1,
-                        "articleId": "652M030480"
-                      },
-                      {
-                        "id": "1791916287023",
-                        "quantity": 1,
-                        "articleId": "768D230820"
-                      },
-                      {
-                        "id": "1791916297586",
-                        "quantity": 1,
-                        "articleId": "768D238020"
-                      },
-                      {
-                        "id": "1791916307786",
-                        "quantity": 1,
-                        "articleId": "652M030320"
-                      },
-                      {
-                        "id": "1791916332865",
-                        "quantity": 1,
-                        "articleId": "652M031450"
-                      },
-                      {
-                        "id": "1791916364820",
-                        "quantity": 1,
-                        "articleId": "652M031395"
-                      },
-                      {
-                        "id": "1791916380812",
-                        "quantity": 1,
-                        "articleId": "652M030227"
-                      },
-                      {
-                        "id": "1791916401126",
-                        "quantity": 1,
-                        "articleId": "652M030650"
-                      },
-                      {
-                        "id": "1791916425680",
-                        "quantity": 1,
-                        "articleId": "652M030030"
+                        "articleId": "652M038520"
                       }
                     ],
                     "quantity": 1,
-                    "articleId": "652M030690"
+                    "articleId": "652M038520"
+                  },
+                  {
+                    "id": "rack-1791496897283-8-1",
+                    "col": 1,
+                    "row": 8,
+                    "items": [],
+                    "quantity": 0,
+                    "articleId": null
+                  },
+                  {
+                    "id": "rack-1791496897283-8-2",
+                    "col": 2,
+                    "row": 8,
+                    "items": [
+                      {
+                        "id": "1791905020140m1d8ks",
+                        "quantity": 1,
+                        "articleId": "768D050791"
+                      },
+                      {
+                        "id": "1791905037509rtxvya",
+                        "quantity": 1,
+                        "articleId": "768D306035"
+                      }
+                    ],
+                    "quantity": 2,
+                    "articleId": "768D050791"
+                  },
+                  {
+                    "id": "rack-1791496897283-8-3",
+                    "col": 3,
+                    "row": 8,
+                    "items": [],
+                    "quantity": 0,
+                    "articleId": null
                   }
                 ],
                 "depth": 60,
@@ -1423,8 +1921,340 @@
                 "id": "rack-1791821264156",
                 "cols": 4,
                 "name": "RACK-F30",
-                "rows": 8,
-                "cells": [],
+                "rows": 15,
+                "cells": [
+                  {
+                    "id": "rack-1791821264156-14-3",
+                    "col": 3,
+                    "row": 14,
+                    "items": [
+                      {
+                        "id": "1792536627385",
+                        "quantity": 1,
+                        "articleId": "455B122140"
+                      },
+                      {
+                        "id": "1792536680013",
+                        "quantity": 1,
+                        "articleId": "455B121070"
+                      },
+                      {
+                        "id": "1792536700869",
+                        "quantity": 1,
+                        "articleId": "455B458525"
+                      },
+                      {
+                        "id": "1792536717269",
+                        "quantity": 1,
+                        "articleId": "455B458535"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B122140"
+                  },
+                  {
+                    "id": "rack-1791821264156-13-3",
+                    "col": 3,
+                    "row": 13,
+                    "items": [
+                      {
+                        "id": "1792536753422",
+                        "quantity": 1,
+                        "articleId": "455B458355"
+                      },
+                      {
+                        "id": "1792536771711",
+                        "quantity": 1,
+                        "articleId": "455B458345"
+                      },
+                      {
+                        "id": "1792536790252",
+                        "quantity": 1,
+                        "articleId": "455B458350"
+                      },
+                      {
+                        "id": "1792536806834",
+                        "quantity": 1,
+                        "articleId": "455B458340"
+                      },
+                      {
+                        "id": "1792536821587",
+                        "quantity": 1,
+                        "articleId": "455B458360"
+                      },
+                      {
+                        "id": "1792536838654",
+                        "quantity": 1,
+                        "articleId": "455B458320"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B458355"
+                  },
+                  {
+                    "id": "rack-1791821264156-12-3",
+                    "col": 3,
+                    "row": 12,
+                    "items": [
+                      {
+                        "id": "1792536860856",
+                        "quantity": 1,
+                        "articleId": "455B124803"
+                      },
+                      {
+                        "id": "1792536876832",
+                        "quantity": 1,
+                        "articleId": "455B124918O"
+                      },
+                      {
+                        "id": "1792536899996",
+                        "quantity": 1,
+                        "articleId": "455B124912"
+                      },
+                      {
+                        "id": "1792536914695",
+                        "quantity": 2,
+                        "articleId": "455B124860"
+                      },
+                      {
+                        "id": "1792536926106",
+                        "quantity": 1,
+                        "articleId": "455B458310"
+                      },
+                      {
+                        "id": "1792536969559",
+                        "quantity": 1,
+                        "articleId": "455B458315"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B124803"
+                  },
+                  {
+                    "id": "rack-1791821264156-11-3",
+                    "col": 3,
+                    "row": 11,
+                    "items": [
+                      {
+                        "id": "1792536985997",
+                        "quantity": 1,
+                        "articleId": "455B456980"
+                      },
+                      {
+                        "id": "1792536995213",
+                        "quantity": 1,
+                        "articleId": "455B458125"
+                      },
+                      {
+                        "id": "1792537007073",
+                        "quantity": 1,
+                        "articleId": "455B457145"
+                      },
+                      {
+                        "id": "1792537022962",
+                        "quantity": 1,
+                        "articleId": "455B124675"
+                      },
+                      {
+                        "id": "1792537032829",
+                        "quantity": 1,
+                        "articleId": "455B458165"
+                      },
+                      {
+                        "id": "1792537047074",
+                        "quantity": 1,
+                        "articleId": "455B457980"
+                      },
+                      {
+                        "id": "1792537063635",
+                        "quantity": 1,
+                        "articleId": "455B458120"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B456980"
+                  },
+                  {
+                    "id": "rack-1791821264156-10-3",
+                    "col": 3,
+                    "row": 10,
+                    "items": [
+                      {
+                        "id": "1792537079765",
+                        "quantity": 1,
+                        "articleId": "455B456585"
+                      },
+                      {
+                        "id": "1792537101181",
+                        "quantity": 1,
+                        "articleId": "455B456590"
+                      },
+                      {
+                        "id": "1792537143666",
+                        "quantity": 1,
+                        "articleId": "455B457230"
+                      },
+                      {
+                        "id": "1792537162970",
+                        "quantity": 1,
+                        "articleId": "455B124430"
+                      },
+                      {
+                        "id": "1792537179717",
+                        "quantity": 1,
+                        "articleId": "455B124540"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B456585"
+                  },
+                  {
+                    "id": "rack-1791821264156-9-3",
+                    "col": 3,
+                    "row": 9,
+                    "items": [
+                      {
+                        "id": "1792537204326",
+                        "quantity": 1,
+                        "articleId": "455B456530"
+                      },
+                      {
+                        "id": "1792537224199",
+                        "quantity": 1,
+                        "articleId": "455B456535"
+                      },
+                      {
+                        "id": "1792537237523",
+                        "quantity": 1,
+                        "articleId": "455B456540"
+                      },
+                      {
+                        "id": "1792537253388",
+                        "quantity": 1,
+                        "articleId": "455B456545"
+                      },
+                      {
+                        "id": "1792537272971",
+                        "quantity": 1,
+                        "articleId": "455B456550"
+                      },
+                      {
+                        "id": "1792537284914",
+                        "quantity": 1,
+                        "articleId": "455B452710"
+                      },
+                      {
+                        "id": "1792537301312",
+                        "quantity": 1,
+                        "articleId": "455B456565"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B456530"
+                  },
+                  {
+                    "id": "rack-1791821264156-8-3",
+                    "col": 3,
+                    "row": 8,
+                    "items": [
+                      {
+                        "id": "1792537330596",
+                        "quantity": 1,
+                        "articleId": "455B456495"
+                      },
+                      {
+                        "id": "1792537347501",
+                        "quantity": 1,
+                        "articleId": "455B456500"
+                      },
+                      {
+                        "id": "1792537359250",
+                        "quantity": 1,
+                        "articleId": "455B456505"
+                      },
+                      {
+                        "id": "1792537372898",
+                        "quantity": 1,
+                        "articleId": "455B124284"
+                      },
+                      {
+                        "id": "1792537383465",
+                        "quantity": 1,
+                        "articleId": "455B456515"
+                      },
+                      {
+                        "id": "1792537395965",
+                        "quantity": 1,
+                        "articleId": "455B456520"
+                      },
+                      {
+                        "id": "1792537408992",
+                        "quantity": 1,
+                        "articleId": "455B456525"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B456495"
+                  },
+                  {
+                    "id": "rack-1791821264156-7-3",
+                    "col": 3,
+                    "row": 7,
+                    "items": [
+                      {
+                        "id": "1792537437430",
+                        "quantity": 1,
+                        "articleId": "455B123730"
+                      },
+                      {
+                        "id": "1792537455496",
+                        "quantity": 1,
+                        "articleId": "804I204200"
+                      },
+                      {
+                        "id": "1792537475054",
+                        "quantity": 1,
+                        "articleId": "804I204210"
+                      },
+                      {
+                        "id": "1792537493690",
+                        "quantity": 1,
+                        "articleId": "455B456660"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B123730"
+                  },
+                  {
+                    "id": "rack-1791821264156-6-3",
+                    "col": 3,
+                    "row": 6,
+                    "items": [
+                      {
+                        "id": "1792537522349",
+                        "quantity": 1,
+                        "articleId": "455B110300"
+                      },
+                      {
+                        "id": "1792537535143",
+                        "quantity": 2,
+                        "articleId": "455B110310"
+                      },
+                      {
+                        "id": "1792537590316",
+                        "quantity": 1,
+                        "articleId": "455B110510"
+                      },
+                      {
+                        "id": "1792537624531",
+                        "quantity": 1,
+                        "articleId": "455B124278A"
+                      }
+                    ],
+                    "quantity": 1,
+                    "articleId": "455B110300"
+                  }
+                ],
                 "depth": 61,
                 "width": 280,
                 "height": 250,
@@ -1609,7 +2439,7 @@
                   {
                     "id": "1791497932629",
                     "quantity": 1,
-                    "articleId": "798L010830"
+                    "articleId": "798L010030"
                   },
                   {
                     "id": "1791497968275",
@@ -1624,7 +2454,7 @@
                   {
                     "id": "1791498028489",
                     "quantity": 1,
-                    "articleId": "190C060140"
+                    "articleId": "190V060140"
                   }
                 ],
                 "quantity": 1,
@@ -3056,7 +3886,12 @@
                   {
                     "id": "1791493458355urxp2o",
                     "quantity": 1,
-                    "articleId": "D890D010645"
+                    "articleId": "890D010745"
+                  },
+                  {
+                    "id": "179199918249545ats",
+                    "quantity": 2,
+                    "articleId": "890D010765"
                   }
                 ],
                 "quantity": 1,
@@ -3690,7 +4525,7 @@
                   {
                     "id": "1791319968489",
                     "quantity": 1,
-                    "articleId": "890D030318"
+                    "articleId": "890D030316"
                   },
                   {
                     "id": "1791319979769",
@@ -3714,7 +4549,7 @@
                   {
                     "id": "1791319624063",
                     "quantity": 1,
-                    "articleId": "91M010440"
+                    "articleId": "917M010440"
                   }
                 ],
                 "quantity": 1,
@@ -5040,7 +5875,7 @@
                   {
                     "id": "17916576624013ijsb",
                     "quantity": 1,
-                    "articleId": "889D419680"
+                    "articleId": "890D419680"
                   },
                   {
                     "id": "1791657676771tika",
@@ -5289,7 +6124,7 @@
                   {
                     "id": "1791910078645sal2od",
                     "quantity": 1,
-                    "articleId": "SY4072610"
+                    "articleId": "049S072610"
                   },
                   {
                     "id": "1791910083471ft8h09",
@@ -5351,7 +6186,7 @@
                   {
                     "id": "1791910176964t4zyj",
                     "quantity": 1,
-                    "articleId": "0494072927"
+                    "articleId": "049S072927"
                   },
                   {
                     "id": "17919101837581dzhr8",
@@ -5370,7 +6205,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "0494072927"
+                "articleId": "049S072927"
               },
               {
                 "id": "rack-1791235367252-2-2",
@@ -5390,7 +6225,7 @@
                   {
                     "id": "1791910249136phclim",
                     "quantity": 1,
-                    "articleId": "S072730"
+                    "articleId": "049S072730"
                   }
                 ],
                 "quantity": 1,
@@ -5439,11 +6274,6 @@
                     "id": "1791910303916zfjtgk",
                     "quantity": 1,
                     "articleId": "049S072214"
-                  },
-                  {
-                    "id": "1791910308109lkwhl",
-                    "quantity": 1,
-                    "articleId": "049SG72325"
                   }
                 ],
                 "quantity": 1,
@@ -6692,8 +7522,9 @@
                 "items": [
                   {
                     "id": "1791583319122y377m",
+                    "notes": "Etiqueta de lugar incorrecta",
                     "quantity": 1,
-                    "articleId": "890D156647"
+                    "articleId": "890D156547"
                   },
                   {
                     "id": "17915833283681a34dl",
@@ -6722,12 +7553,13 @@
                   },
                   {
                     "id": "17915833937334g7bel",
+                    "notes": "Etiqueta de lugar incorrecta",
                     "quantity": 1,
-                    "articleId": "890D051176"
+                    "articleId": "890D081176"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "890D156647"
+                "articleId": "890D156547"
               },
               {
                 "id": "rack-1791312182857-9-0",
@@ -7049,7 +7881,7 @@
                   {
                     "id": "17915839806400t75xj",
                     "quantity": 1,
-                    "articleId": "890D140638"
+                    "articleId": "890D140630"
                   },
                   {
                     "id": "1791583989261whp1g",
@@ -8199,7 +9031,7 @@
                   {
                     "id": "1791501194652",
                     "quantity": 1,
-                    "articleId": "909R308490"
+                    "articleId": "906R308490"
                   }
                 ],
                 "quantity": 1,
@@ -8384,16 +9216,6 @@
                     "id": "1791501656387",
                     "quantity": 1,
                     "articleId": "763E010700"
-                  },
-                  {
-                    "id": "1791501694201",
-                    "quantity": 1,
-                    "articleId": "906R909870"
-                  },
-                  {
-                    "id": "1791501713971",
-                    "quantity": 1,
-                    "articleId": "906R305250"
                   }
                 ],
                 "quantity": 1,
@@ -8436,7 +9258,7 @@
                   {
                     "id": "1791501843942",
                     "quantity": 1,
-                    "articleId": "906R219860"
+                    "articleId": "906R213860"
                   },
                   {
                     "id": "1791501864340",
@@ -8449,29 +9271,24 @@
                     "articleId": "888C200490"
                   },
                   {
-                    "id": "1791501889116",
+                    "id": "1791998608274",
                     "quantity": 1,
-                    "articleId": "906R303840"
+                    "articleId": "906R217980"
                   },
                   {
-                    "id": "1791501903567",
+                    "id": "1791998642811",
                     "quantity": 1,
-                    "articleId": "906R303870"
+                    "articleId": "906R217990"
                   },
                   {
-                    "id": "1791501921816",
+                    "id": "1791998670753",
                     "quantity": 1,
-                    "articleId": "906R301250"
+                    "articleId": "906R307900"
                   },
                   {
-                    "id": "1791501933429",
+                    "id": "1791998690189",
                     "quantity": 1,
                     "articleId": "906R308230"
-                  },
-                  {
-                    "id": "1791501944958",
-                    "quantity": 1,
-                    "articleId": "906R302270"
                   }
                 ],
                 "quantity": 1,
@@ -8481,60 +9298,9 @@
                 "id": "rack-1791496639235-4-0",
                 "col": 0,
                 "row": 4,
-                "items": [
-                  {
-                    "id": "1791501981812",
-                    "quantity": 1,
-                    "articleId": "906R302265"
-                  },
-                  {
-                    "id": "1791501993417",
-                    "quantity": 1,
-                    "articleId": "906R302260"
-                  },
-                  {
-                    "id": "1791502035522",
-                    "quantity": 1,
-                    "articleId": "906R302310"
-                  },
-                  {
-                    "id": "1791502054521",
-                    "quantity": 1,
-                    "articleId": "906R213970"
-                  },
-                  {
-                    "id": "1791502070801",
-                    "quantity": 1,
-                    "articleId": "888X208890"
-                  },
-                  {
-                    "id": "1791502085803",
-                    "quantity": 1,
-                    "articleId": "888C208890"
-                  },
-                  {
-                    "id": "1791502097957",
-                    "quantity": 1,
-                    "articleId": "906R308340"
-                  },
-                  {
-                    "id": "1791502110131",
-                    "quantity": 1,
-                    "articleId": "906R308360"
-                  },
-                  {
-                    "id": "1791502123086",
-                    "quantity": 1,
-                    "articleId": "906R308380"
-                  },
-                  {
-                    "id": "1791502136349",
-                    "quantity": 1,
-                    "articleId": "906R308408"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "906R302265"
+                "items": [],
+                "quantity": 0,
+                "articleId": null
               },
               {
                 "id": "rack-1791496639235-0-0",
@@ -8812,7 +9578,7 @@
                   {
                     "id": "17915853430027e9sxd",
                     "quantity": 1,
-                    "articleId": "883D061080"
+                    "articleId": "883W061080"
                   },
                   {
                     "id": "1791585369301rtrkef",
@@ -8880,7 +9646,7 @@
                   {
                     "id": "1791585596804n3lyjs",
                     "quantity": 1,
-                    "articleId": "883W030150"
+                    "articleId": "883W060150"
                   },
                   {
                     "id": "1791585612799yrdjtg",
@@ -8943,7 +9709,7 @@
                   {
                     "id": "1791585843088comx9",
                     "quantity": 1,
-                    "articleId": "883W060115W"
+                    "articleId": "883W060115"
                   },
                   {
                     "id": "1791585855191irp8xh",
@@ -8967,7 +9733,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "883W060115W"
+                "articleId": "883W060115"
               },
               {
                 "id": "rack-1791496647528-7-1",
@@ -9472,18 +10238,13 @@
                 "row": 0,
                 "items": [
                   {
-                    "id": "1791587381538uq0wvh",
-                    "quantity": 1,
-                    "articleId": "502I282640"
-                  },
-                  {
-                    "id": "1791587396910pvquok",
+                    "id": "1791999648356orfsbf",
                     "quantity": 1,
                     "articleId": "502I202620"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "502I282640"
+                "articleId": "502I202620"
               }
             ],
             "depth": 60,
@@ -9873,7 +10634,7 @@
                   {
                     "id": "17918226352034dkfg",
                     "quantity": 1,
-                    "articleId": "7985270509"
+                    "articleId": "768D270509"
                   }
                 ],
                 "quantity": 1,
@@ -10101,7 +10862,7 @@
                   {
                     "id": "1791827587841j7td9",
                     "quantity": 1,
-                    "articleId": "PJBD312150"
+                    "articleId": "768D312150"
                   }
                 ],
                 "quantity": 1,
@@ -10156,13 +10917,18 @@
                 "row": 10,
                 "items": [
                   {
-                    "id": "1791827674079nh6xdt",
+                    "id": "1792018635329",
                     "quantity": 1,
-                    "articleId": "768D050"
+                    "articleId": "768D270496J"
+                  },
+                  {
+                    "id": "17920187904039tqxxg",
+                    "quantity": 1,
+                    "articleId": "768D050040"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "768D050"
+                "articleId": "768D270496J"
               },
               {
                 "id": "rack-1791496805248-9-3",
@@ -10180,14 +10946,20 @@
                     "articleId": "768D279738"
                   },
                   {
-                    "id": "1791827707748wkfl79",
-                    "quantity": 1,
-                    "articleId": "7ID"
-                  },
-                  {
                     "id": "1791827712134wrtyml",
                     "quantity": 1,
                     "articleId": "768D279742"
+                  },
+                  {
+                    "id": "1792018524629",
+                    "notes": "Código existe",
+                    "quantity": 1,
+                    "articleId": "768D270141J"
+                  },
+                  {
+                    "id": "1792018553358ou17e",
+                    "quantity": 1,
+                    "articleId": "768D060970"
                   }
                 ],
                 "quantity": 1,
@@ -10235,7 +11007,7 @@
                   {
                     "id": "17918277888905fyoyw",
                     "quantity": 1,
-                    "articleId": "C685056000"
+                    "articleId": "768D056000"
                   },
                   {
                     "id": "1791827793192lrvhkc",
@@ -10254,7 +11026,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "C685056000"
+                "articleId": "768D056000"
               },
               {
                 "id": "rack-1791496805248-6-3",
@@ -10354,8 +11126,9 @@
                 "items": [
                   {
                     "id": "1791828201064d3hv0h",
+                    "notes": "Existe código",
                     "quantity": 1,
-                    "articleId": "768D2701524"
+                    "articleId": "768D270152R"
                   },
                   {
                     "id": "1791828209151dfy6zi",
@@ -10404,7 +11177,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "768D2701524"
+                "articleId": "768D270152R"
               },
               {
                 "id": "rack-1791496805248-13-4",
@@ -10443,7 +11216,7 @@
                   {
                     "id": "17918284280614yn456",
                     "quantity": 1,
-                    "articleId": "6521046400"
+                    "articleId": "652M046400"
                   },
                   {
                     "id": "1791828435479dx12j78",
@@ -10491,7 +11264,7 @@
                   {
                     "id": "1791828542717hcty2n",
                     "quantity": 1,
-                    "articleId": "6IDM030278"
+                    "articleId": "652M030278"
                   }
                 ],
                 "quantity": 1,
@@ -10521,6 +11294,11 @@
                     "id": "17918286307908enza",
                     "quantity": 1,
                     "articleId": "652M030263"
+                  },
+                  {
+                    "id": "1792018915390",
+                    "quantity": 1,
+                    "articleId": "768D060779"
                   }
                 ],
                 "quantity": 1,
@@ -10564,7 +11342,7 @@
                   {
                     "id": "1791828751364i9u81s",
                     "quantity": 1,
-                    "articleId": "76850600"
+                    "articleId": "768D060600"
                   },
                   {
                     "id": "1791828763556s0wyis",
@@ -11074,6 +11852,7 @@
                 "items": [
                   {
                     "id": "1791830456296lwop99",
+                    "notes": "Código existe",
                     "quantity": 1,
                     "articleId": "049S075821P"
                   },
@@ -11173,9 +11952,25 @@
                 "id": "rack-1791496847327-4-0",
                 "col": 0,
                 "row": 4,
-                "items": [],
-                "quantity": 0,
-                "articleId": null
+                "items": [
+                  {
+                    "id": "17920190655041rsdom",
+                    "quantity": 1,
+                    "articleId": "049S073880"
+                  },
+                  {
+                    "id": "17920190779161522gl",
+                    "quantity": 1,
+                    "articleId": "049S073870"
+                  },
+                  {
+                    "id": "1792019082126j779xd",
+                    "quantity": 1,
+                    "articleId": "049S073940"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "049S073880"
               },
               {
                 "id": "rack-1791496847327-3-0",
@@ -11247,6 +12042,35 @@
                   },
                   {
                     "id": "1791830878251qicvoy",
+                    "quantity": 1,
+                    "articleId": "049S071110"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "049S071020"
+              },
+              {
+                "id": "rack-1791496847327-0-0",
+                "col": 0,
+                "row": 0,
+                "items": [
+                  {
+                    "id": "17920191220457glz1i",
+                    "quantity": 1,
+                    "articleId": "049S071020"
+                  },
+                  {
+                    "id": "1792019125644rk3o44",
+                    "quantity": 1,
+                    "articleId": "049S071030"
+                  },
+                  {
+                    "id": "1792019130982mmfxdc",
+                    "quantity": 1,
+                    "articleId": "049S071040"
+                  },
+                  {
+                    "id": "17920191377125wtxj",
                     "quantity": 1,
                     "articleId": "049S071110"
                   }
@@ -11393,7 +12217,7 @@
                   {
                     "id": "1791831212734kpac",
                     "quantity": 1,
-                    "articleId": "049S022470"
+                    "articleId": "049S022970"
                   },
                   {
                     "id": "1791831233471kwig18n",
@@ -11422,7 +12246,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "049S022470"
+                "articleId": "049S022970"
               },
               {
                 "id": "rack-1791496861684-8-0",
@@ -11448,6 +12272,11 @@
                     "id": "1791831444081rvnv0h",
                     "quantity": 1,
                     "articleId": "049S024130"
+                  },
+                  {
+                    "id": "1792019242814",
+                    "quantity": 1,
+                    "articleId": "049S073685"
                   }
                 ],
                 "quantity": 1,
@@ -11623,7 +12452,7 @@
                   {
                     "id": "17918457303807axfb",
                     "quantity": 1,
-                    "articleId": "049S142650"
+                    "articleId": "049S102650"
                   },
                   {
                     "id": "1791845741085hit7u",
@@ -11632,7 +12461,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "049S142650"
+                "articleId": "049S102650"
               },
               {
                 "id": "rack-1791496861684-3-0",
@@ -11728,7 +12557,7 @@
                   {
                     "id": "1791589751172qucpxd",
                     "quantity": 1,
-                    "articleId": "049S091022A"
+                    "articleId": "049S031022A"
                   },
                   {
                     "id": "1791589772617ixsphf",
@@ -11747,7 +12576,7 @@
                   {
                     "id": "1791589794163i485r",
                     "quantity": 1,
-                    "articleId": "094S031164"
+                    "articleId": "049S031164"
                   },
                   {
                     "id": "1791589805443tsty7i",
@@ -11761,7 +12590,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "094S031164"
+                "articleId": "049S031164"
               },
               {
                 "id": "rack-1791496955336-5-0",
@@ -11795,7 +12624,7 @@
                   {
                     "id": "1791589928023av0pio",
                     "quantity": 1,
-                    "articleId": "883W211278"
+                    "articleId": "883W211278M"
                   },
                   {
                     "id": "1791589950643nek4pe",
@@ -11815,7 +12644,7 @@
                   {
                     "id": "1791589994436n8legj",
                     "quantity": 1,
-                    "articleId": "883W211279W"
+                    "articleId": "883W211279B"
                   },
                   {
                     "id": "179159000747072rqze8",
@@ -11829,7 +12658,7 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "883W211278"
+                "articleId": "883W211278M"
               },
               {
                 "id": "rack-1791496955336-3-0",
@@ -11971,7 +12800,7 @@
                   {
                     "id": "1791590353766nx268p",
                     "quantity": 1,
-                    "articleId": "902D050268"
+                    "articleId": "902D050260"
                   }
                 ],
                 "quantity": 1,
@@ -12175,12 +13004,12 @@
                   {
                     "id": "1791655045316iut7ks",
                     "quantity": 1,
-                    "articleId": "890D117898"
+                    "articleId": "890D117890"
                   },
                   {
                     "id": "1791655054888f7qnisi",
                     "quantity": 1,
-                    "articleId": "883W117625"
+                    "articleId": "890D117625"
                   },
                   {
                     "id": "1791655066265lppahe",
@@ -12313,6 +13142,46 @@
                 ],
                 "quantity": 1,
                 "articleId": "890D419830"
+              },
+              {
+                "id": "rack-1791591300390-10-0",
+                "col": 0,
+                "row": 10,
+                "items": [
+                  {
+                    "id": "17915833283681a34dl",
+                    "quantity": 1,
+                    "articleId": "890D156548"
+                  },
+                  {
+                    "id": "1791583338430obrh8t",
+                    "quantity": 1,
+                    "articleId": "890D156549"
+                  },
+                  {
+                    "id": "1791583347531op6oi",
+                    "quantity": 1,
+                    "articleId": "890D156540"
+                  },
+                  {
+                    "id": "1791583355536xvji0o",
+                    "quantity": 2,
+                    "articleId": "890D156550"
+                  },
+                  {
+                    "id": "17915833827439c7nkq",
+                    "quantity": 1,
+                    "articleId": "890D110211"
+                  },
+                  {
+                    "id": "17915833937334g7bel",
+                    "notes": "Etiqueta de lugar incorrecta",
+                    "quantity": 1,
+                    "articleId": "890D081176"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "890D156548"
               }
             ],
             "depth": 66,
@@ -12355,115 +13224,553 @@
                     "articleId": "768D270493H"
                   }
                 ],
-                "quantity": 1,
+                "quantity": 5,
                 "articleId": "768D051650"
               },
               {
-                "id": "rack-1791591439619-7-3",
-                "col": 3,
-                "row": 7,
+                "id": "rack-1791591439619-0-1",
+                "col": 1,
+                "row": 0,
                 "items": [
                   {
-                    "id": "17918461502796vskw",
+                    "id": "1791848875225rhq3z",
                     "quantity": 1,
-                    "articleId": "883W010820"
+                    "articleId": "724P205025"
                   },
                   {
-                    "id": "1791846164569n3l21",
+                    "id": "1791848882098gam2wl",
                     "quantity": 1,
-                    "articleId": "049S030320"
-                  },
-                  {
-                    "id": "1791846181836kgemvj",
-                    "quantity": 1,
-                    "articleId": "883W010830"
+                    "articleId": "724P205020"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "883W010820"
+                "articleId": "724P205025"
               },
               {
-                "id": "rack-1791591439619-6-3",
-                "col": 3,
-                "row": 6,
+                "id": "rack-1791591439619-0-2",
+                "col": 2,
+                "row": 0,
                 "items": [
                   {
-                    "id": "17918461912394fwze4",
+                    "id": "1791848258363ohx7xd",
                     "quantity": 1,
-                    "articleId": "861M018060"
+                    "articleId": "190V260080"
                   },
                   {
-                    "id": "1791846214647yo0val",
-                    "quantity": 2,
-                    "articleId": "023G020720"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "861M018060"
-              },
-              {
-                "id": "rack-1791591439619-5-3",
-                "col": 3,
-                "row": 5,
-                "items": [
-                  {
-                    "id": "1791846389638",
-                    "quantity": 2,
-                    "articleId": "873P208728"
-                  },
-                  {
-                    "id": "1791846407085",
+                    "id": "1791848262727qrzha9",
                     "quantity": 1,
-                    "articleId": "873P208620"
-                  },
-                  {
-                    "id": "1791846427661",
-                    "quantity": 1,
-                    "articleId": "873P208730"
-                  },
-                  {
-                    "id": "1791846441341",
-                    "quantity": 1,
-                    "articleId": "873P208630"
-                  },
-                  {
-                    "id": "1791846502911b1w376",
-                    "quantity": 1,
-                    "articleId": "873P208640"
-                  },
-                  {
-                    "id": "17918465273595dokem",
-                    "quantity": 1,
-                    "articleId": "873P208635"
-                  },
-                  {
-                    "id": "1791846539070xp1ret",
-                    "quantity": 1,
-                    "articleId": "873P208690"
-                  },
-                  {
-                    "id": "1791846546794gjoza",
-                    "quantity": 1,
-                    "articleId": "861M015520"
-                  },
-                  {
-                    "id": "17918465602513cbny",
-                    "quantity": 1,
-                    "articleId": "861M015540"
-                  },
-                  {
-                    "id": "1791846582645908dl",
-                    "quantity": 1,
-                    "articleId": "861M016270"
+                    "articleId": "190V260050"
                   }
                 ],
                 "quantity": 2,
-                "articleId": "873P208728"
+                "articleId": "190V260080"
               },
               {
-                "id": "rack-1791591439619-4-3",
+                "id": "rack-1791591439619-0-3",
                 "col": 3,
-                "row": 4,
+                "row": 0,
+                "items": [],
+                "quantity": 0,
+                "articleId": null
+              },
+              {
+                "id": "rack-1791591439619-1-0",
+                "col": 0,
+                "row": 1,
+                "items": [
+                  {
+                    "id": "1791849702407u8xnvd",
+                    "quantity": 1,
+                    "articleId": "768D270560"
+                  },
+                  {
+                    "id": "1791849718007y78b5",
+                    "quantity": 1,
+                    "articleId": "768D072067B"
+                  },
+                  {
+                    "id": "1791849727563fjudnf",
+                    "quantity": 1,
+                    "articleId": "768D052211"
+                  },
+                  {
+                    "id": "17918497368293o17wq",
+                    "quantity": 1,
+                    "articleId": "768D051880"
+                  },
+                  {
+                    "id": "17918497627679vzw7k",
+                    "quantity": 1,
+                    "articleId": "768D051370"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "768D270560"
+              },
+              {
+                "id": "rack-1791591439619-1-1",
+                "col": 1,
+                "row": 1,
+                "items": [
+                  {
+                    "id": "1791848805712b7pfxl",
+                    "quantity": 1,
+                    "articleId": "883W201010"
+                  },
+                  {
+                    "id": "1791848810381bux8ti",
+                    "quantity": 1,
+                    "articleId": "883W207855"
+                  },
+                  {
+                    "id": "1791848818494e56ka",
+                    "quantity": 1,
+                    "articleId": "883W207835"
+                  },
+                  {
+                    "id": "1791848847626imjeh",
+                    "quantity": 1,
+                    "articleId": "883W207670"
+                  },
+                  {
+                    "id": "17918488597852cftfd",
+                    "quantity": 1,
+                    "articleId": "883W207675"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "883W201010"
+              },
+              {
+                "id": "rack-1791591439619-1-2",
+                "col": 2,
+                "row": 1,
+                "items": [
+                  {
+                    "id": "17918479990712rs4vi",
+                    "quantity": 1,
+                    "articleId": "879M207037"
+                  },
+                  {
+                    "id": "1791848096301dq6f",
+                    "quantity": 1,
+                    "articleId": "879M207120"
+                  },
+                  {
+                    "id": "1791848106399j5nfj",
+                    "quantity": 1,
+                    "articleId": "879M202100"
+                  },
+                  {
+                    "id": "17918481174469og6g7",
+                    "quantity": 2,
+                    "articleId": "879M012500"
+                  },
+                  {
+                    "id": "1791848140024buwx6",
+                    "quantity": 1,
+                    "articleId": "910S218169"
+                  }
+                ],
+                "quantity": 6,
+                "articleId": "879M207037"
+              },
+              {
+                "id": "rack-1791591439619-1-3",
+                "col": 3,
+                "row": 1,
+                "items": [
+                  {
+                    "id": "1791846899132l8j2z",
+                    "quantity": 1,
+                    "articleId": "900M206560"
+                  },
+                  {
+                    "id": "179184691974477fr2a",
+                    "quantity": 1,
+                    "articleId": "900M206550"
+                  },
+                  {
+                    "id": "1792019568390sbqw8j",
+                    "quantity": 1,
+                    "articleId": "900M206570"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "900M206560"
+              },
+              {
+                "id": "rack-1791591439619-2-0",
+                "col": 0,
+                "row": 2,
+                "items": [
+                  {
+                    "id": "1791849354978a2jpv",
+                    "quantity": 1,
+                    "articleId": "768D052060"
+                  },
+                  {
+                    "id": "1791849358815azycxk",
+                    "quantity": 1,
+                    "articleId": "768D051300"
+                  },
+                  {
+                    "id": "1791849364627nzt5vy",
+                    "quantity": 1,
+                    "articleId": "768D052160"
+                  },
+                  {
+                    "id": "1791849378051urjplf",
+                    "quantity": 1,
+                    "articleId": "768D051940"
+                  },
+                  {
+                    "id": "1791849428798pq9m98",
+                    "quantity": 1,
+                    "articleId": "768D052120"
+                  },
+                  {
+                    "id": "1791849435582gspir",
+                    "quantity": 1,
+                    "articleId": "768D052100"
+                  },
+                  {
+                    "id": "17918494453050lsajw",
+                    "quantity": 1,
+                    "articleId": "768D051905"
+                  },
+                  {
+                    "id": "1791849474227v4947k",
+                    "quantity": 1,
+                    "articleId": "768D051987"
+                  },
+                  {
+                    "id": "1791849488747q1zvgn",
+                    "quantity": 1,
+                    "articleId": "768D052000"
+                  },
+                  {
+                    "id": "1791849497829jkbfb",
+                    "quantity": 1,
+                    "articleId": "768D051890"
+                  },
+                  {
+                    "id": "1791849505934s3tk8b",
+                    "quantity": 1,
+                    "articleId": "768D051810"
+                  },
+                  {
+                    "id": "1791849514654i2pr0h",
+                    "quantity": 1,
+                    "articleId": "768D052220"
+                  },
+                  {
+                    "id": "1791849528361dmv8vnpc",
+                    "quantity": 1,
+                    "articleId": "768D051690"
+                  },
+                  {
+                    "id": "1791849534598z805yc",
+                    "quantity": 1,
+                    "articleId": "768D051820"
+                  },
+                  {
+                    "id": "1791849550980sdiztz",
+                    "quantity": 1,
+                    "articleId": "768D051870"
+                  },
+                  {
+                    "id": "1791849563242zg440d",
+                    "quantity": 1,
+                    "articleId": "768D051610"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "768D052060"
+              },
+              {
+                "id": "rack-1791591439619-2-1",
+                "col": 1,
+                "row": 2,
+                "items": [
+                  {
+                    "id": "1791848754553rslip",
+                    "quantity": 1,
+                    "articleId": "883W208340"
+                  },
+                  {
+                    "id": "1791848773036gnk0g6",
+                    "quantity": 1,
+                    "articleId": "883W217844"
+                  }
+                ],
+                "quantity": 2,
+                "articleId": "883W208340"
+              },
+              {
+                "id": "rack-1791591439619-2-2",
+                "col": 2,
+                "row": 2,
+                "items": [
+                  {
+                    "id": "17918478248518a7897",
+                    "quantity": 2,
+                    "articleId": "899B203862"
+                  },
+                  {
+                    "id": "1791847854105k5ayd",
+                    "quantity": 1,
+                    "articleId": "889B203810"
+                  },
+                  {
+                    "id": "17918478643335ibp2o",
+                    "quantity": 1,
+                    "articleId": "899B203820"
+                  },
+                  {
+                    "id": "1791847874546fa8wdr",
+                    "quantity": 1,
+                    "articleId": "899B203850"
+                  },
+                  {
+                    "id": "1791847882563w6hd3j",
+                    "quantity": 1,
+                    "articleId": "899B203860"
+                  },
+                  {
+                    "id": "1791847891512dk0tw4",
+                    "quantity": 1,
+                    "articleId": "899B203861"
+                  },
+                  {
+                    "id": "17918479022359kng3p",
+                    "quantity": 1,
+                    "articleId": "899B203960"
+                  },
+                  {
+                    "id": "17918479092325fup84",
+                    "quantity": 1,
+                    "articleId": "899B204000"
+                  },
+                  {
+                    "id": "17918479164128wk8x",
+                    "quantity": 1,
+                    "articleId": "899B204060"
+                  },
+                  {
+                    "id": "1791847923888oit349",
+                    "quantity": 1,
+                    "articleId": "899B204780"
+                  },
+                  {
+                    "id": "1791847931792bneq2g",
+                    "quantity": 1,
+                    "articleId": "899B204785"
+                  },
+                  {
+                    "id": "179184793843314wjb8",
+                    "quantity": 1,
+                    "articleId": "899B204890"
+                  },
+                  {
+                    "id": "17918479566517e4d4n",
+                    "quantity": 1,
+                    "articleId": "899B203864"
+                  }
+                ],
+                "quantity": 14,
+                "articleId": "899B203862"
+              },
+              {
+                "id": "rack-1791591439619-2-3",
+                "col": 3,
+                "row": 2,
+                "items": [
+                  {
+                    "id": "1791846776566gl0iba",
+                    "quantity": 1,
+                    "articleId": "899B128940"
+                  },
+                  {
+                    "id": "1791846787069qm0s3l",
+                    "quantity": 2,
+                    "articleId": "899B128950"
+                  },
+                  {
+                    "id": "1791846822898qn1vwf",
+                    "quantity": 1,
+                    "articleId": "899B128930"
+                  },
+                  {
+                    "id": "1791846834358mog1l",
+                    "quantity": 1,
+                    "articleId": "899B128960"
+                  },
+                  {
+                    "id": "17918468406761mj4q",
+                    "quantity": 1,
+                    "articleId": "899B128920"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "899B128940"
+              },
+              {
+                "id": "rack-1791591439619-3-0",
+                "col": 0,
+                "row": 3,
+                "items": [
+                  {
+                    "id": "17918492080934yl5mr",
+                    "quantity": 2,
+                    "articleId": "768D051950"
+                  },
+                  {
+                    "id": "1791849227366uxdnbx",
+                    "quantity": 1,
+                    "articleId": "768D051310"
+                  },
+                  {
+                    "id": "1791849237066oajal",
+                    "quantity": 1,
+                    "articleId": "768D051770"
+                  },
+                  {
+                    "id": "1791849249262wlje7v",
+                    "quantity": 1,
+                    "articleId": "768D051860"
+                  },
+                  {
+                    "id": "1791849259175zhqazg",
+                    "quantity": 1,
+                    "articleId": "768D051920"
+                  },
+                  {
+                    "id": "17918492745344gs5en",
+                    "quantity": 1,
+                    "articleId": "768D051990"
+                  },
+                  {
+                    "id": "1791849283562pre82c",
+                    "quantity": 1,
+                    "articleId": "768D051613"
+                  },
+                  {
+                    "id": "1791849294670upetj",
+                    "quantity": 1,
+                    "articleId": "768D051595"
+                  },
+                  {
+                    "id": "1791849304986yzwf8",
+                    "quantity": 1,
+                    "articleId": "768D051593"
+                  },
+                  {
+                    "id": "1791849314689zkfork",
+                    "quantity": 1,
+                    "articleId": "768D051210"
+                  },
+                  {
+                    "id": "17918493265758pzfd",
+                    "quantity": 1,
+                    "articleId": "768D052050"
+                  },
+                  {
+                    "id": "1791849334054o7mmh",
+                    "quantity": 1,
+                    "articleId": "768D052030"
+                  },
+                  {
+                    "id": "179184934217519fpw",
+                    "quantity": 1,
+                    "articleId": "768D052040"
+                  }
+                ],
+                "quantity": 14,
+                "articleId": "768D051950"
+              },
+              {
+                "id": "rack-1791591439619-3-1",
+                "col": 1,
+                "row": 3,
+                "items": [
+                  {
+                    "id": "1791848575477gd2jng",
+                    "quantity": 1,
+                    "articleId": "049S230650"
+                  },
+                  {
+                    "id": "1791848617910869d2s",
+                    "quantity": 1,
+                    "articleId": "049S011575"
+                  },
+                  {
+                    "id": "17918486651619v95fd",
+                    "quantity": 1,
+                    "articleId": "049S200640"
+                  }
+                ],
+                "quantity": 3,
+                "articleId": "049S230650"
+              },
+              {
+                "id": "rack-1791591439619-3-2",
+                "col": 2,
+                "row": 3,
+                "items": [
+                  {
+                    "id": "1791847665410uc3f37",
+                    "quantity": 1,
+                    "articleId": "899B208722"
+                  },
+                  {
+                    "id": "1791847704567tqnez6",
+                    "quantity": 1,
+                    "articleId": "899B208720"
+                  },
+                  {
+                    "id": "1791847729989u1pla8",
+                    "quantity": 1,
+                    "articleId": "899B208730"
+                  },
+                  {
+                    "id": "1791847737710g6874p",
+                    "quantity": 1,
+                    "articleId": "899B208732"
+                  },
+                  {
+                    "id": "1791847750202zdnh8m",
+                    "quantity": 1,
+                    "articleId": "899B208736"
+                  },
+                  {
+                    "id": "1791847759059h09yb9",
+                    "quantity": 1,
+                    "articleId": "899B208740"
+                  },
+                  {
+                    "id": "1791847767212zu0np",
+                    "quantity": 1,
+                    "articleId": "899B208742"
+                  },
+                  {
+                    "id": "1791847777637x4mup",
+                    "quantity": 1,
+                    "articleId": "899B201840"
+                  },
+                  {
+                    "id": "179184778646757hsuc",
+                    "quantity": 1,
+                    "articleId": "899B201850"
+                  }
+                ],
+                "quantity": 9,
+                "articleId": "899B208722"
+              },
+              {
+                "id": "rack-1791591439619-3-3",
+                "col": 3,
+                "row": 3,
                 "items": [
                   {
                     "id": "1791846616224b7a8nn",
@@ -12501,175 +13808,72 @@
                     "articleId": "231B062600"
                   }
                 ],
-                "quantity": 1,
+                "quantity": 9,
                 "articleId": "899B206260"
               },
               {
-                "id": "rack-1791591439619-3-3",
-                "col": 3,
-                "row": 3,
+                "id": "rack-1791591439619-4-0",
+                "col": 0,
+                "row": 4,
                 "items": [
                   {
-                    "id": "1791846776566gl0iba",
+                    "id": "1791849093136u0lh8",
                     "quantity": 1,
-                    "articleId": "899B128940"
+                    "articleId": "877U026570"
                   },
                   {
-                    "id": "1791846787069qm0s3l",
-                    "quantity": 2,
-                    "articleId": "899B128950"
+                    "id": "1791849118645p7asoc",
+                    "quantity": 1,
+                    "articleId": "836C282410"
                   },
                   {
-                    "id": "1791846822898qn1vwf",
+                    "id": "17918491500789t8auy",
                     "quantity": 1,
-                    "articleId": "899B128930"
-                  },
-                  {
-                    "id": "1791846834358mog1l",
-                    "quantity": 1,
-                    "articleId": "899B128960"
-                  },
-                  {
-                    "id": "17918468406761mj4q",
-                    "quantity": 1,
-                    "articleId": "899B128920"
-                  },
-                  {
-                    "id": "1791846844408cljd5e",
-                    "quantity": 1,
-                    "articleId": "ORYYB125"
+                    "articleId": "768D270463"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "899B128940"
+                "articleId": "877U026570"
               },
               {
-                "id": "rack-1791591439619-2-3",
-                "col": 3,
-                "row": 2,
+                "id": "rack-1791591439619-4-1",
+                "col": 1,
+                "row": 4,
                 "items": [
                   {
-                    "id": "1791846899132l8j2z",
+                    "id": "17918484967265cw9dh",
                     "quantity": 1,
-                    "articleId": "900M206560"
+                    "articleId": "049S201900"
                   },
                   {
-                    "id": "1791846916129z8p1z",
+                    "id": "1791848525626bos0pt",
                     "quantity": 1,
-                    "articleId": "DF0-20JDDF"
+                    "articleId": "049S011715"
                   },
                   {
-                    "id": "179184691974477fr2a",
+                    "id": "1791848535070bafum",
                     "quantity": 1,
-                    "articleId": "900M206550"
+                    "articleId": "883W201190"
+                  },
+                  {
+                    "id": "1791848544312xjwaew",
+                    "quantity": 1,
+                    "articleId": "049S201920"
+                  },
+                  {
+                    "id": "1791848555587iqo44i",
+                    "quantity": 1,
+                    "articleId": "883W207980"
                   }
                 ],
-                "quantity": 1,
-                "articleId": "900M206560"
-              },
-              {
-                "id": "rack-1791591439619-6-2",
-                "col": 2,
-                "row": 6,
-                "items": [
-                  {
-                    "id": "17918470607963x4czv",
-                    "quantity": 1,
-                    "articleId": "901E206290"
-                  },
-                  {
-                    "id": "1791847069137pth74p",
-                    "quantity": 1,
-                    "articleId": "901E202380"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "901E206290"
-              },
-              {
-                "id": "rack-1791591439619-5-2",
-                "col": 2,
-                "row": 5,
-                "items": [
-                  {
-                    "id": "17918470845908rh45d",
-                    "quantity": 3,
-                    "articleId": "901E200640"
-                  },
-                  {
-                    "id": "1791847112743n2icmx",
-                    "quantity": 2,
-                    "articleId": "901E202840"
-                  },
-                  {
-                    "id": "1791847122605d15by",
-                    "quantity": 2,
-                    "articleId": "901E202860"
-                  },
-                  {
-                    "id": "1791847134374tyq9nb",
-                    "quantity": 2,
-                    "articleId": "901E202880"
-                  },
-                  {
-                    "id": "1791847153093e9aqmt",
-                    "quantity": 1,
-                    "articleId": "901E202810"
-                  },
-                  {
-                    "id": "179184716392089805o",
-                    "quantity": 1,
-                    "articleId": "901E201600"
-                  },
-                  {
-                    "id": "1791847172792x2bjxl",
-                    "quantity": 1,
-                    "articleId": "901E201040"
-                  },
-                  {
-                    "id": "17918471815286cto5k",
-                    "quantity": 1,
-                    "articleId": "901E200480"
-                  },
-                  {
-                    "id": "1791847233972yup8b",
-                    "quantity": 1,
-                    "articleId": "901E200610"
-                  },
-                  {
-                    "id": "179184723992788d7e",
-                    "quantity": 1,
-                    "articleId": "901E206720"
-                  },
-                  {
-                    "id": "1791847251745mtrkgg",
-                    "quantity": 1,
-                    "articleId": "901E206680"
-                  },
-                  {
-                    "id": "1791847258223x6jy0e",
-                    "quantity": 1,
-                    "articleId": "901E200620"
-                  },
-                  {
-                    "id": "1791847266706dve06r",
-                    "quantity": 1,
-                    "articleId": "901E202830"
-                  }
-                ],
-                "quantity": 3,
-                "articleId": "901E200640"
+                "quantity": 5,
+                "articleId": "049S201900"
               },
               {
                 "id": "rack-1791591439619-4-2",
                 "col": 2,
                 "row": 4,
                 "items": [
-                  {
-                    "id": "1791847320660ogta3e",
-                    "quantity": 1,
-                    "articleId": "891R200390"
-                  },
                   {
                     "id": "1791847345103crc15g",
                     "quantity": 1,
@@ -12792,216 +13996,80 @@
                   }
                 ],
                 "quantity": 1,
-                "articleId": "891R200390"
+                "articleId": "763I010098"
               },
               {
-                "id": "rack-1791591439619-3-2",
-                "col": 2,
-                "row": 3,
+                "id": "rack-1791591439619-4-3",
+                "col": 3,
+                "row": 4,
                 "items": [
                   {
-                    "id": "1791847665410uc3f37",
-                    "quantity": 1,
-                    "articleId": "899B208722"
+                    "id": "1791846389638",
+                    "quantity": 2,
+                    "articleId": "873P208728"
                   },
                   {
-                    "id": "1791847704567tqnez6",
+                    "id": "1791846407085",
                     "quantity": 1,
-                    "articleId": "899B208720"
+                    "articleId": "873P208620"
                   },
                   {
-                    "id": "1791847729989u1pla8",
+                    "id": "1791846427661",
                     "quantity": 1,
-                    "articleId": "899B208730"
+                    "articleId": "873P208730"
                   },
                   {
-                    "id": "1791847737710g6874p",
+                    "id": "1791846441341",
                     "quantity": 1,
-                    "articleId": "899B208732"
+                    "articleId": "873P208630"
                   },
                   {
-                    "id": "1791847750202zdnh8m",
+                    "id": "1791846502911b1w376",
                     "quantity": 1,
-                    "articleId": "899B208736"
+                    "articleId": "873P208640"
                   },
                   {
-                    "id": "1791847759059h09yb9",
+                    "id": "17918465273595dokem",
                     "quantity": 1,
-                    "articleId": "899B208740"
+                    "articleId": "873P208685"
                   },
                   {
-                    "id": "1791847767212zu0np",
+                    "id": "1791846539070xp1ret",
                     "quantity": 1,
-                    "articleId": "899B208742"
+                    "articleId": "873P208690"
                   },
                   {
-                    "id": "1791847777637x4mup",
+                    "id": "1791846546794gjoza",
                     "quantity": 1,
-                    "articleId": "899B201840"
+                    "articleId": "861M015520"
                   },
                   {
-                    "id": "179184778646757hsuc",
+                    "id": "17918465602513cbny",
                     "quantity": 1,
-                    "articleId": "899B201850"
+                    "articleId": "861M015540"
+                  },
+                  {
+                    "id": "1791846582645908dl",
+                    "quantity": 1,
+                    "articleId": "861M016270"
                   }
                 ],
-                "quantity": 1,
-                "articleId": "899B208722"
+                "quantity": 11,
+                "articleId": "873P208728"
               },
               {
-                "id": "rack-1791591439619-2-2",
-                "col": 2,
-                "row": 2,
+                "id": "rack-1791591439619-5-0",
+                "col": 0,
+                "row": 5,
                 "items": [
                   {
-                    "id": "17918478248518a7897",
+                    "id": "1791849028488yk9gt",
                     "quantity": 2,
-                    "articleId": "899B203862"
-                  },
-                  {
-                    "id": "1791847854105k5ayd",
-                    "quantity": 1,
-                    "articleId": "889B203810"
-                  },
-                  {
-                    "id": "17918478643335ibp2o",
-                    "quantity": 1,
-                    "articleId": "899B203820"
-                  },
-                  {
-                    "id": "1791847874546fa8wdr",
-                    "quantity": 1,
-                    "articleId": "899B203850"
-                  },
-                  {
-                    "id": "1791847882563w6hd3j",
-                    "quantity": 1,
-                    "articleId": "899B203860"
-                  },
-                  {
-                    "id": "1791847891512dk0tw4",
-                    "quantity": 1,
-                    "articleId": "899B203861"
-                  },
-                  {
-                    "id": "17918479022359kng3p",
-                    "quantity": 1,
-                    "articleId": "899B203960"
-                  },
-                  {
-                    "id": "17918479092325fup84",
-                    "quantity": 1,
-                    "articleId": "899B204000"
-                  },
-                  {
-                    "id": "17918479164128wk8x",
-                    "quantity": 1,
-                    "articleId": "899B204060"
-                  },
-                  {
-                    "id": "1791847923888oit349",
-                    "quantity": 1,
-                    "articleId": "899B204780"
-                  },
-                  {
-                    "id": "1791847931792bneq2g",
-                    "quantity": 1,
-                    "articleId": "899B204785"
-                  },
-                  {
-                    "id": "179184793843314wjb8",
-                    "quantity": 1,
-                    "articleId": "899B204890"
-                  },
-                  {
-                    "id": "17918479566517e4d4n",
-                    "quantity": 1,
-                    "articleId": "899B203864"
+                    "articleId": "768D060910"
                   }
                 ],
                 "quantity": 2,
-                "articleId": "899B203862"
-              },
-              {
-                "id": "rack-1791591439619-1-2",
-                "col": 2,
-                "row": 1,
-                "items": [
-                  {
-                    "id": "17918479990712rs4vi",
-                    "quantity": 1,
-                    "articleId": "879M207037"
-                  },
-                  {
-                    "id": "1791848096301dq6f",
-                    "quantity": 1,
-                    "articleId": "879M207120"
-                  },
-                  {
-                    "id": "1791848106399j5nfj",
-                    "quantity": 1,
-                    "articleId": "879M202100"
-                  },
-                  {
-                    "id": "17918481174469og6g7",
-                    "quantity": 2,
-                    "articleId": "879M012500"
-                  },
-                  {
-                    "id": "1791848140024buwx6",
-                    "quantity": 1,
-                    "articleId": "910S218169"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "879M207037"
-              },
-              {
-                "id": "rack-1791591439619-0-2",
-                "col": 2,
-                "row": 0,
-                "items": [
-                  {
-                    "id": "1791848258363ohx7xd",
-                    "quantity": 1,
-                    "articleId": "190V260080"
-                  },
-                  {
-                    "id": "1791848262727qrzha9",
-                    "quantity": 1,
-                    "articleId": "190V260050"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "190V260080"
-              },
-              {
-                "id": "rack-1791591439619-7-1",
-                "col": 1,
-                "row": 7,
-                "items": [
-                  {
-                    "id": "17918482844836yuguk",
-                    "quantity": 1,
-                    "articleId": "652M039991Q"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "652M039991Q"
-              },
-              {
-                "id": "rack-1791591439619-6-1",
-                "col": 1,
-                "row": 6,
-                "items": [
-                  {
-                    "id": "1791848401523s7lgt",
-                    "quantity": 1,
-                    "articleId": "049S201920"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "049S201920"
+                "articleId": "768D060910"
               },
               {
                 "id": "rack-1791591439619-5-1",
@@ -13019,162 +14087,95 @@
                     "articleId": "049S201180"
                   },
                   {
-                    "id": "17918484590530gabcy",
+                    "id": "1792019822233n6oyym",
                     "quantity": 1,
-                    "articleId": "BB3W201F30"
+                    "articleId": "883W208340"
                   }
                 ],
                 "quantity": 1,
                 "articleId": "049S201880"
               },
               {
-                "id": "rack-1791591439619-4-1",
-                "col": 1,
-                "row": 4,
+                "id": "rack-1791591439619-5-2",
+                "col": 2,
+                "row": 5,
                 "items": [
                   {
-                    "id": "17918484967265cw9dh",
-                    "quantity": 1,
-                    "articleId": "049S201900"
+                    "id": "17918470845908rh45d",
+                    "quantity": 3,
+                    "articleId": "901E200640"
                   },
                   {
-                    "id": "1791848525626bos0pt",
-                    "quantity": 1,
-                    "articleId": "049S011715"
+                    "id": "1791847112743n2icmx",
+                    "quantity": 2,
+                    "articleId": "901E202840"
                   },
                   {
-                    "id": "1791848535070bafum",
-                    "quantity": 1,
-                    "articleId": "883W201190"
+                    "id": "1791847122605d15by",
+                    "quantity": 2,
+                    "articleId": "901E202860"
                   },
                   {
-                    "id": "1791848544312xjwaew",
-                    "quantity": 1,
-                    "articleId": "049S201920"
+                    "id": "1791847134374tyq9nb",
+                    "quantity": 2,
+                    "articleId": "901E202880"
                   },
                   {
-                    "id": "1791848555587iqo44i",
+                    "id": "1791847153093e9aqmt",
                     "quantity": 1,
-                    "articleId": "883W207980"
+                    "articleId": "901E202810"
+                  },
+                  {
+                    "id": "179184716392089805o",
+                    "quantity": 1,
+                    "articleId": "901E201600"
+                  },
+                  {
+                    "id": "1791847172792x2bjxl",
+                    "quantity": 1,
+                    "articleId": "901E201840"
+                  },
+                  {
+                    "id": "17918471815286cto5k",
+                    "quantity": 1,
+                    "articleId": "901E200480"
+                  },
+                  {
+                    "id": "1791847233972yup8b",
+                    "quantity": 1,
+                    "articleId": "901E200610"
+                  },
+                  {
+                    "id": "179184723992788d7e",
+                    "quantity": 1,
+                    "articleId": "901E206720"
+                  },
+                  {
+                    "id": "1791847251745mtrkgg",
+                    "quantity": 1,
+                    "articleId": "901E206680"
+                  },
+                  {
+                    "id": "1791847258223x6jy0e",
+                    "quantity": 1,
+                    "articleId": "901E200620"
+                  },
+                  {
+                    "id": "1791847266706dve06r",
+                    "quantity": 1,
+                    "articleId": "901E202830"
                   }
                 ],
-                "quantity": 1,
-                "articleId": "049S201900"
+                "quantity": 3,
+                "articleId": "901E200640"
               },
               {
-                "id": "rack-1791591439619-3-1",
-                "col": 1,
-                "row": 3,
-                "items": [
-                  {
-                    "id": "1791848575477gd2jng",
-                    "quantity": 1,
-                    "articleId": "049S230650"
-                  },
-                  {
-                    "id": "1791848617910869d2s",
-                    "quantity": 1,
-                    "articleId": "049S011575"
-                  },
-                  {
-                    "id": "17918486651619v95fd",
-                    "quantity": 1,
-                    "articleId": "049S200640"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "049S230650"
-              },
-              {
-                "id": "rack-1791591439619-2-1",
-                "col": 1,
-                "row": 2,
-                "items": [
-                  {
-                    "id": "1791848754553rslip",
-                    "quantity": 1,
-                    "articleId": "883W208340"
-                  },
-                  {
-                    "id": "1791848773036gnk0g6",
-                    "quantity": 1,
-                    "articleId": "883W217844"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "883W208340"
-              },
-              {
-                "id": "rack-1791591439619-1-1",
-                "col": 1,
-                "row": 1,
-                "items": [
-                  {
-                    "id": "1791848805712b7pfxl",
-                    "quantity": 1,
-                    "articleId": "883W201010"
-                  },
-                  {
-                    "id": "1791848810381bux8ti",
-                    "quantity": 1,
-                    "articleId": "883W207855"
-                  },
-                  {
-                    "id": "1791848814052remzrt",
-                    "quantity": 1,
-                    "articleId": "BB3W207825"
-                  },
-                  {
-                    "id": "1791848818494e56ka",
-                    "quantity": 1,
-                    "articleId": "883W207835"
-                  },
-                  {
-                    "id": "1791848847626imjeh",
-                    "quantity": 1,
-                    "articleId": "883W207670"
-                  },
-                  {
-                    "id": "17918488597852cftfd",
-                    "quantity": 1,
-                    "articleId": "883W207675"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "883W201010"
-              },
-              {
-                "id": "rack-1791591439619-0-1",
-                "col": 1,
-                "row": 0,
-                "items": [
-                  {
-                    "id": "1791848875225rhq3z",
-                    "quantity": 1,
-                    "articleId": "72S1205025"
-                  },
-                  {
-                    "id": "1791848882098gam2wl",
-                    "quantity": 1,
-                    "articleId": "724P205020"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "72S1205025"
-              },
-              {
-                "id": "rack-1791591439619-7-0",
-                "col": 0,
-                "row": 7,
-                "items": [
-                  {
-                    "id": "1791848906632o76f7q",
-                    "quantity": 1,
-                    "articleId": "692M031340"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "692M031340"
+                "id": "rack-1791591439619-5-3",
+                "col": 3,
+                "row": 5,
+                "items": [],
+                "quantity": 0,
+                "articleId": null
               },
               {
                 "id": "rack-1791591439619-6-0",
@@ -13191,249 +14192,116 @@
                 "articleId": "652M031342"
               },
               {
-                "id": "rack-1791591439619-5-0",
-                "col": 0,
-                "row": 5,
+                "id": "rack-1791591439619-6-1",
+                "col": 1,
+                "row": 6,
                 "items": [
                   {
-                    "id": "1791849028488yk9gt",
-                    "quantity": 2,
-                    "articleId": "768D060910"
+                    "id": "1791848401523s7lgt",
+                    "quantity": 1,
+                    "articleId": "049S201920"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "049S201920"
+              },
+              {
+                "id": "rack-1791591439619-6-2",
+                "col": 2,
+                "row": 6,
+                "items": [
+                  {
+                    "id": "17918470607963x4czv",
+                    "quantity": 1,
+                    "articleId": "901E206290"
+                  },
+                  {
+                    "id": "1791847069137pth74p",
+                    "quantity": 1,
+                    "articleId": "901E202380"
                   }
                 ],
                 "quantity": 2,
-                "articleId": "768D060910"
+                "articleId": "901E206290"
               },
               {
-                "id": "rack-1791591439619-4-0",
-                "col": 0,
-                "row": 4,
+                "id": "rack-1791591439619-6-3",
+                "col": 3,
+                "row": 6,
                 "items": [
                   {
-                    "id": "1791849093136u0lh8",
+                    "id": "17918461912394fwze4",
                     "quantity": 1,
-                    "articleId": "877U026570"
+                    "articleId": "861M018060"
                   },
                   {
-                    "id": "1791849118645p7asoc",
-                    "quantity": 1,
-                    "articleId": "836C282410"
-                  },
-                  {
-                    "id": "17918491419148jnq4n",
-                    "quantity": 1,
-                    "articleId": "877U022630"
-                  },
-                  {
-                    "id": "17918491500789t8auy",
-                    "quantity": 1,
-                    "articleId": "768D270463"
-                  }
-                ],
-                "quantity": 1,
-                "articleId": "877U026570"
-              },
-              {
-                "id": "rack-1791591439619-3-0",
-                "col": 0,
-                "row": 3,
-                "items": [
-                  {
-                    "id": "17918492080934yl5mr",
+                    "id": "1791846214647yo0val",
                     "quantity": 2,
-                    "articleId": "768D051950"
-                  },
-                  {
-                    "id": "1791849227366uxdnbx",
-                    "quantity": 1,
-                    "articleId": "768D051310"
-                  },
-                  {
-                    "id": "1791849237066oajal",
-                    "quantity": 1,
-                    "articleId": "768D051770"
-                  },
-                  {
-                    "id": "1791849249262wlje7v",
-                    "quantity": 1,
-                    "articleId": "768D051860"
-                  },
-                  {
-                    "id": "1791849259175zhqazg",
-                    "quantity": 1,
-                    "articleId": "768D051920"
-                  },
-                  {
-                    "id": "17918492745344gs5en",
-                    "quantity": 1,
-                    "articleId": "768D051990"
-                  },
-                  {
-                    "id": "1791849283562pre82c",
-                    "quantity": 1,
-                    "articleId": "768D051613"
-                  },
-                  {
-                    "id": "1791849294670upetj",
-                    "quantity": 1,
-                    "articleId": "768D051595"
-                  },
-                  {
-                    "id": "1791849304986yzwf8",
-                    "quantity": 1,
-                    "articleId": "768D051593"
-                  },
-                  {
-                    "id": "1791849314689zkfork",
-                    "quantity": 1,
-                    "articleId": "768D051210"
-                  },
-                  {
-                    "id": "17918493265758pzfd",
-                    "quantity": 1,
-                    "articleId": "768D052050"
-                  },
-                  {
-                    "id": "1791849334054o7mmh",
-                    "quantity": 1,
-                    "articleId": "768D052030"
-                  },
-                  {
-                    "id": "179184934217519fpw",
-                    "quantity": 1,
-                    "articleId": "768D052040"
+                    "articleId": "023G020720"
                   }
                 ],
-                "quantity": 2,
-                "articleId": "768D051950"
+                "quantity": 3,
+                "articleId": "861M018060"
               },
               {
-                "id": "rack-1791591439619-2-0",
+                "id": "rack-1791591439619-7-0",
                 "col": 0,
-                "row": 2,
+                "row": 7,
                 "items": [
                   {
-                    "id": "1791849354978a2jpv",
+                    "id": "1791848906632o76f7q",
                     "quantity": 1,
-                    "articleId": "768D052060"
-                  },
-                  {
-                    "id": "1791849358815azycxk",
-                    "quantity": 1,
-                    "articleId": "768D051300"
-                  },
-                  {
-                    "id": "1791849364627nzt5vy",
-                    "quantity": 1,
-                    "articleId": "768D052160"
-                  },
-                  {
-                    "id": "1791849378051urjplf",
-                    "quantity": 1,
-                    "articleId": "768D051940"
-                  },
-                  {
-                    "id": "1791849428798pq9m98",
-                    "quantity": 1,
-                    "articleId": "768D052120"
-                  },
-                  {
-                    "id": "1791849435582gspir",
-                    "quantity": 1,
-                    "articleId": "768D052100"
-                  },
-                  {
-                    "id": "17918494453050lsajw",
-                    "quantity": 1,
-                    "articleId": "768D051905"
-                  },
-                  {
-                    "id": "1791849474227v4947k",
-                    "quantity": 1,
-                    "articleId": "768D051987"
-                  },
-                  {
-                    "id": "1791849488747q1zvgn",
-                    "quantity": 1,
-                    "articleId": "768D052000"
-                  },
-                  {
-                    "id": "1791849497829jkbfb",
-                    "quantity": 1,
-                    "articleId": "768D051890"
-                  },
-                  {
-                    "id": "1791849505934s3tk8b",
-                    "quantity": 1,
-                    "articleId": "768D051810"
-                  },
-                  {
-                    "id": "1791849514654i2pr0h",
-                    "quantity": 1,
-                    "articleId": "768D052220"
-                  },
-                  {
-                    "id": "1791849528361dmv8vnpc",
-                    "quantity": 1,
-                    "articleId": "768D051690"
-                  },
-                  {
-                    "id": "1791849534598z805yc",
-                    "quantity": 1,
-                    "articleId": "768D051820"
-                  },
-                  {
-                    "id": "1791849550980sdiztz",
-                    "quantity": 1,
-                    "articleId": "768D051870"
-                  },
-                  {
-                    "id": "1791849557479txtw1n",
-                    "quantity": 1,
-                    "articleId": "768Q051630"
-                  },
-                  {
-                    "id": "1791849563242zg440d",
-                    "quantity": 1,
-                    "articleId": "768D051610"
+                    "articleId": "652M031340"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "768D052060"
+                "articleId": "652M031340"
               },
               {
-                "id": "rack-1791591439619-1-0",
-                "col": 0,
-                "row": 1,
+                "id": "rack-1791591439619-7-1",
+                "col": 1,
+                "row": 7,
                 "items": [
                   {
-                    "id": "1791849702407u8xnvd",
+                    "id": "17918482844836yuguk",
                     "quantity": 1,
-                    "articleId": "768D270560"
-                  },
-                  {
-                    "id": "1791849718007y78b5",
-                    "quantity": 1,
-                    "articleId": "768D072067B"
-                  },
-                  {
-                    "id": "1791849727563fjudnf",
-                    "quantity": 1,
-                    "articleId": "768D052211"
-                  },
-                  {
-                    "id": "17918497368293o17wq",
-                    "quantity": 1,
-                    "articleId": "768D051880"
-                  },
-                  {
-                    "id": "17918497627679vzw7k",
-                    "quantity": 1,
-                    "articleId": "768D05137"
+                    "articleId": "652M039991Q"
                   }
                 ],
                 "quantity": 1,
-                "articleId": "768D270560"
+                "articleId": "652M039991Q"
+              },
+              {
+                "id": "rack-1791591439619-7-2",
+                "col": 2,
+                "row": 7,
+                "items": [],
+                "quantity": 0,
+                "articleId": null
+              },
+              {
+                "id": "rack-1791591439619-7-3",
+                "col": 3,
+                "row": 7,
+                "items": [
+                  {
+                    "id": "17918461502796vskw",
+                    "quantity": 1,
+                    "articleId": "883W010820"
+                  },
+                  {
+                    "id": "1791846164569n3l21",
+                    "quantity": 1,
+                    "articleId": "049S030320"
+                  },
+                  {
+                    "id": "1791846181836kgemvj",
+                    "quantity": 1,
+                    "articleId": "883W010830"
+                  }
+                ],
+                "quantity": 3,
+                "articleId": "883W010820"
               }
             ],
             "depth": 60,
@@ -13459,11 +14327,6 @@
                     "id": "179191038929532d1jl",
                     "quantity": 1,
                     "articleId": "866C201036"
-                  },
-                  {
-                    "id": "1791910413753y822u",
-                    "quantity": 1,
-                    "articleId": "866C201039"
                   },
                   {
                     "id": "17919104193051jbuhi",
@@ -13575,7 +14438,7 @@
                   {
                     "id": "17919106769859o8td",
                     "quantity": 1,
-                    "articleId": "8998201050"
+                    "articleId": "899B201500"
                   },
                   {
                     "id": "1791910684311tu9hva",
@@ -13633,6 +14496,7 @@
                   },
                   {
                     "id": "1791910842145sscx94",
+                    "notes": "No existe en sistema ni en físico",
                     "quantity": 1,
                     "articleId": "190V370280"
                   },
@@ -13688,6 +14552,153 @@
                 ],
                 "quantity": 1,
                 "articleId": "914E042180"
+              },
+              {
+                "id": "rack-1791821201434-6-0",
+                "col": 0,
+                "row": 6,
+                "items": [
+                  {
+                    "id": "1792107964513",
+                    "quantity": 1,
+                    "articleId": "914E040120"
+                  },
+                  {
+                    "id": "1792107976128",
+                    "quantity": 1,
+                    "articleId": "914E040160"
+                  },
+                  {
+                    "id": "1792107989640",
+                    "quantity": 1,
+                    "articleId": "914E040300"
+                  },
+                  {
+                    "id": "1792108013829",
+                    "quantity": 1,
+                    "articleId": "914E040660"
+                  },
+                  {
+                    "id": "1792108029934",
+                    "quantity": 1,
+                    "articleId": "914E040760"
+                  },
+                  {
+                    "id": "1792108039727",
+                    "quantity": 1,
+                    "articleId": "914E040780"
+                  },
+                  {
+                    "id": "1792108052189",
+                    "quantity": 1,
+                    "articleId": "914E040800"
+                  },
+                  {
+                    "id": "1792108063757",
+                    "quantity": 1,
+                    "articleId": "914E042020"
+                  },
+                  {
+                    "id": "1792108074217",
+                    "quantity": 1,
+                    "articleId": "914E042040"
+                  },
+                  {
+                    "id": "1792108084965",
+                    "quantity": 1,
+                    "articleId": "914E042060"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "914E040120"
+              },
+              {
+                "id": "rack-1791821201434-5-0",
+                "col": 0,
+                "row": 5,
+                "items": [
+                  {
+                    "id": "1792108156559",
+                    "quantity": 1,
+                    "articleId": "743I041260"
+                  },
+                  {
+                    "id": "1792108169824",
+                    "quantity": 1,
+                    "articleId": "743I041270"
+                  },
+                  {
+                    "id": "1792108181861",
+                    "quantity": 1,
+                    "articleId": "743I041280"
+                  },
+                  {
+                    "id": "1792108201540",
+                    "quantity": 1,
+                    "articleId": "743I041300"
+                  },
+                  {
+                    "id": "1792108215336",
+                    "quantity": 1,
+                    "articleId": "743I041295"
+                  },
+                  {
+                    "id": "1792108236586",
+                    "quantity": 1,
+                    "articleId": "743I043620"
+                  },
+                  {
+                    "id": "1792108250261",
+                    "quantity": 1,
+                    "articleId": "743I043660"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "743I041260"
+              },
+              {
+                "id": "rack-1791821201434-4-0",
+                "col": 0,
+                "row": 4,
+                "items": [
+                  {
+                    "id": "1792108290055",
+                    "quantity": 1,
+                    "articleId": "743I041245"
+                  },
+                  {
+                    "id": "1792108302859",
+                    "quantity": 1,
+                    "articleId": "743I041160"
+                  },
+                  {
+                    "id": "1792108326004",
+                    "quantity": 1,
+                    "articleId": "743I041170"
+                  },
+                  {
+                    "id": "1792108337712",
+                    "quantity": 1,
+                    "articleId": "743I041180"
+                  },
+                  {
+                    "id": "1792108348901",
+                    "quantity": 1,
+                    "articleId": "743I041200"
+                  },
+                  {
+                    "id": "1792108359398",
+                    "quantity": 1,
+                    "articleId": "743I041220"
+                  },
+                  {
+                    "id": "1792108372553",
+                    "quantity": 1,
+                    "articleId": "743I041230"
+                  }
+                ],
+                "quantity": 1,
+                "articleId": "743I041245"
               }
             ],
             "depth": 60,
@@ -13767,8 +14778,8 @@
             "rotation": 90
           },
           {
-            "x": 660,
-            "y": 1380,
+            "x": 90,
+            "y": 1010,
             "id": "rack-1791825012496",
             "cols": 2,
             "name": "RACK-40",

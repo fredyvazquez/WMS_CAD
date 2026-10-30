@@ -1,21 +1,43 @@
-export type MaterialStatus = 'ACTIVE' | 'SLOW' | 'DAMAGED' | 'OFFLINE' | 'SCRAP';
+export type MaterialStatus = 'ACTIVE' | 'SLOW' | 'DAMAGED' | 'OFFLINE' | 'SCRAP' | 'FLAG_AUDIT_NEGATIVE';
 
 export interface Article {
   id: string; // CLAVE
   status: MaterialStatus; // Derived from rules or user input
+  codeStatus?: string; // Estatus del ERP: '?' | '¿' | '{' | '@' | '*' | '#' | 'T' | 'G'
+  codeStatusDesc?: string; // Descripción del estatus
+  codeStatusObs?: string; // Observaciones del estatus
   description: string;
   provider?: string;
   category?: string;
   materialType?: string;
-  stock: Record<string, number>; // BranchName -> stock amount
+  warehouseType?: 'REFACCIONES' | 'BODEGA' | 'FERRETERIA' | 'TALLER' | 'GENERAL';
+  almacenCode?: string; // Letra de almacén 'A' | 'B' | 'C' | 'D'
+  dpto?: string; // 'REFACCIONES' | 'MAQUINARIA' | 'TITULOS' | 'GUIONES' | 'TALLER'
+  stock: Record<string, number>; // CELAYA, LEON, QRO, NOVOPARK, BODEGA LEON, BODEGA QRO, EXISTENCIA
   lastRevision?: string;
+  auditFlags?: string[];
+  weight?: number;
+  satCode?: string;
+  cartaPorte?: string;
+  unit?: string;
+  prices?: {
+    a?: number;
+    b?: number;
+    c?: number;
+    d?: number;
+    e?: number;
+    f?: number;
+  };
 }
 
 export interface CellItem {
   id: string;
   articleId: string;
-  quantity: number;
+  quantity: number; // Existencia teórica del sistema
+  systemQuantity?: number; // Teórico explícito
+  physicalQuantity?: number; // Conteo físico registrado en bodega
   notes?: string;
+  registeredAt?: string; // Fecha de registro/conteo físico
 }
 
 export interface Cell {
@@ -24,8 +46,11 @@ export interface Cell {
   col: number;
   articleId: string | null; // Keep for backward compatibility or simple mode
   quantity: number;
+  systemQuantity?: number;
+  physicalQuantity?: number;
   items?: CellItem[]; // For multiple subdivisions
   notes?: string;
+  registeredAt?: string;
 }
 
 export interface Rack {
@@ -96,28 +121,127 @@ export interface LayoutState {
   currentUserRole: UserRole;
   userBranchScope: string | null;
   viewMode: ViewMode;
+
+  // Inspección de artículo en Rack y navegación multilocación
+  targetInspectionArticleId?: string | null;
+  targetInspectionCell?: { row: number; col: number } | null;
+  targetArticleLocations?: Array<{
+    rackId: string;
+    rackName: string;
+    roomName: string;
+    roomId: string;
+    roomLevel: number;
+    branchId: string;
+    cellRow: number;
+    cellCol: number;
+    quantity: number;
+    locationLabel: string;
+  }>;
+  targetLocationIndex?: number;
+  approvedMultiLocations?: Record<string, { approvedAt: string; approvedBy?: string }>;
+}
+
+export interface MonthlySalesRecord {
+  month: string; // YYYY-MM
+  sales: number;
+}
+
+export interface ProviderClauses {
+  providerId: string;
+  name: string;
+  legalName?: string;
+  manager?: string; // Encargado: PAOLA, BODEGA, ALMACEN, REFACCIONES
+  priceListRange?: string;
+  itemCount?: number;
+  totalValueStock?: number;
+  totalAnnualSales?: number;
+  minOrderAmount: number; // Monto mínimo en dinero (MOV)
+  avgOrderAmount?: number; // Monto promedio por pedido analizado
+  maxOrderAmount?: number; // Monto máximo registrado por pedido
+  minUnits: number; // Piezas mínimas (MOQ)
+  avgUnits?: number; // Piezas promedio por pedido analizado
+  maxUnits?: number; // Piezas máximas registradas por pedido
+  leadTimeDays: number; // Tiempo promedio de entrega
+  leadTimeMinDays?: number; // Tiempo mínimo de entrega (días)
+  leadTimeMaxDays?: number; // Tiempo máximo de entrega (días)
+  leadTimeVarianceDays?: number; // Variación / Rango (max - min) en días
+  ordersAnalyzedCount?: number; // Cantidad de pedidos/entregas analizados
+  lastEntryDate?: string; // Fecha de última entrega registrada
+  orderFrequencyDays?: number; // Frecuencia de pedido
+  allowedOrderDays?: number[]; // [1=Lunes, 3=Miércoles, etc.]
+  creditDays?: number; // Días de crédito
+  freeShippingAmount?: number; // Monto para flete gratis
+  packMultiple?: number; // Múltiplo de empaque / lote mínimo
+  notes?: string;
+  skusInRisk?: number;
+  negativeSkus?: number;
+}
+
+export interface WarehouseArea {
+  id: string;
+  name: string;
+  description?: string;
+  color?: string;
 }
 
 export interface InventoryRecord {
   id: string; // CLAVE
   description: string;
-  provider: string; // Extracted provider
+  provider: string; // Extracted provider code
+  providerName?: string;
+  category?: string;
+  warehouseId?: string; // 'REFACCIONES' | 'ALMACEN' | 'FERRETERIA' | custom
+  rackLocation?: string; // ej. 'RACK-01-A'
+  
   initialStock: number;
   entries: number;
   exits: number;
   theoreticalStock: number;
-  physicalStock: number | null; // Null if not registered yet
-  leadTimeDays: number; // Capturado por el usuario
-  maxStock: number;
-  minStock: number;
-  reorderPoint: number;
+  physicalStock: number | null; // Current audited stock
+  
+  stockByBranch?: {
+    CELAYA?: number;
+    LEON?: number;
+    QUERETARO?: number;
+    NOVOPARK?: number;
+    BODEGA_LEON?: number;
+    BODEGA_QRO?: number;
+  };
+  lastRevision?: string;
+  
+  leadTimeDays: number;
   safetyStock: number;
+  reorderPoint: number;
+  minStock: number;
+  maxStock: number;
   rotation: number;
+  daysOfInventory?: number;
+  
   unitCost: number;
+  unitPrice?: number;
+  annualSalesUnits?: number;
+  avgDailyDemand?: number;
+  
   abcCategory: 'A' | 'B' | 'C' | null;
+  stockStatus?: 'OUT_OF_STOCK' | 'CRITICAL' | 'REORDER' | 'OPTIMAL' | 'OVERSTOCK';
+  auditStatus?: 'SALDO NEGATIVO' | 'REORDENAR' | 'EXCESO' | 'OK' | string;
+  codeStatus?: string;
+  weight?: number;
+  satCode?: string;
+  cartaPorte?: string;
+  prices?: {
+    a?: number;
+    b?: number;
+    c?: number;
+    d?: number;
+    e?: number;
+    f?: number;
+  };
+  monthlySales?: MonthlySalesRecord[];
 }
 
 export interface RawDataRow {
+  [key: string]: any;
   Clave?: string;
   Codigo?: string;
   ID?: string;
@@ -140,4 +264,104 @@ export interface CartItem {
   description: string;
   quantityToOrder: number;
   unitCost: number;
+  reorderPoint?: number;
+  currentStock?: number;
+  codeStatus?: string;
+  codeStatusDesc?: string;
+  codeStatusObs?: string;
+  abcCategory?: 'A' | 'B' | 'C' | null;
 }
+
+export interface RequisitionRecord {
+  id: string;
+  cxpd?: string | number;
+  cxpid?: string | number;
+  folio: string | number;
+  serie: string; // 'C' | 'L' | 'Q' | 'S' | string
+  articleId: string; // CLAVE
+  description: string;
+  soldQty?: number; // VENDIDA
+  proposedQty: number; // PROPUESTA
+  authorizedQty: number; // AUTORIZADA
+  stockAtOrder?: number; // EXISTENCIA
+  backorderQty: number; // BACKORDER
+  unitCost: number; // COSTO UNITARIO
+  subtotal: number; // SUBTOTAL
+  tax?: number; // IVA
+  total: number; // TOTAL
+  date: string; // YYYY-MM-DD
+  providerId: string;
+  providerName?: string;
+  
+  clientBackorder?: number; // BACKORDER histórico o acumulado en ERP
+  erpStatus?: string; // 'Cancelada' | 'Pedida' | 'Revisada' | string
+  
+  // Análisis contra Kardex / Entradas
+  kardexEntryDate?: string;
+  receivedQty?: number;
+  leadTimeDays?: number;
+  fillRatePercent?: number;
+  deliveryStatus?: 'DELIVERED' | 'PARTIAL' | 'BACKORDER_PENDING' | 'CANCELLED';
+}
+
+export interface ProviderRequisitionMetrics {
+  providerId: string;
+  providerName: string;
+  foliosCount: number;
+  skusCount: number;
+  authorizedPieces: number;
+  receivedPieces: number;
+  backorderPieces: number;
+  fillRatePercent: number;
+  totalSubtotal: number;
+  
+  // Lead Time Real observado
+  avgLeadTimeDays: number;
+  minLeadTimeDays: number;
+  maxLeadTimeDays: number;
+  leadTimeVarianceDays: number;
+  
+  // Pedido Mínimo Real observado (MOV & MOQ)
+  minOrderAmount: number;
+  avgOrderAmount: number;
+  maxOrderAmount: number;
+  minOrderUnits: number;
+  avgOrderUnits: number;
+  maxOrderUnits: number;
+  
+  // Comparativa contra cláusula actual
+  clauseLeadTime?: number;
+  clauseMinAmount?: number;
+  clauseMinUnits?: number;
+}
+
+export interface InternalMovementRecord {
+  id: string;
+  referencia: string | number;
+  serie: string;
+  documento: string; // e.g. 'ENTRADA A FABRICACION', 'SALIDA A TALLER'
+  agente: string;
+  articleId: string; // CLAVE
+  description: string;
+  cantidad: number;
+  fecha: string; // YYYY-MM-DD
+  destino?: string;
+  movementDirection: 'SALIDA_ALMACEN' | 'ENTRADA_ALMACEN';
+  reconciliationStatus: 'MATCHED_IN_KARDEX' | 'UNMATCHED_NEW';
+  matchConfidence?: 'EXACT_FOLIO' | 'EXACT_DATE_QTY' | 'APPROX_DATE' | 'NONE';
+  matchedKardexFolio?: string;
+  matchedKardexDate?: string;
+  reconciliationNotes?: string;
+}
+
+export interface InternalMovementsSummary {
+  totalRows: number;
+  totalPieces: number;
+  matchedCount: number;
+  matchedPieces: number;
+  unmatchedCount: number;
+  unmatchedPieces: number;
+  exitsCount: number;
+  entriesCount: number;
+}
+

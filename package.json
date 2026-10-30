@@ -1,14 +1,16 @@
 {
   "name": "wms-cad",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "cap:sync": "npx cap sync android"
+    "cap:sync": "npx cap sync android",
+    "db:export": "node ../scripts/export_backup_to_sql.cjs",
+    "server:build": "tsc -b && vite build"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.3",

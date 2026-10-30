@@ -9,3 +9,11 @@ html, body, #root {
 }
 
 #netlify-badge, .netlify-badge, iframe { display: none !important; }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

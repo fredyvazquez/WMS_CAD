@@ -33,3 +33,6 @@ android/.gradle/
 android/app/build/
 android/build/
 scratch/
+
+android/.gradle-home/
+android/.android-home/

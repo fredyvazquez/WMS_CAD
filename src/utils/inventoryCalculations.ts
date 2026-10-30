@@ -42,7 +42,7 @@ export const performAbcAnalysis = (records: InventoryRecord[]): InventoryRecord[
   // Sort by Exits Volume (Value = Exits * UnitCost)
   const evaluated = records.map(r => ({
     ...r,
-    _abcValue: r.exits * (r.unitCost || 1) // Fallback to exits if cost is 0
+    _abcValue: (r.exits || 0) * (r.unitCost || 1) // Fallback to exits if cost is 0
   }));
 
   evaluated.sort((a, b) => b._abcValue - a._abcValue);
@@ -68,3 +68,142 @@ export const performAbcAnalysis = (records: InventoryRecord[]): InventoryRecord[
 
   return finalRecords;
 };
+
+export interface TransactionInputItem {
+  articleId: string;
+  quantity: number;
+  date: string | number | Date;
+  unitCost?: number;
+  type?: string;
+}
+
+export interface ComputedProviderMetrics {
+  providerId: string;
+  ordersAnalyzedCount: number;
+  leadTimeDays: number;
+  leadTimeMinDays: number;
+  leadTimeMaxDays: number;
+  leadTimeVarianceDays: number;
+  minUnits: number;
+  avgUnits: number;
+  maxUnits: number;
+  minOrderAmount: number;
+  avgOrderAmount: number;
+  maxOrderAmount: number;
+  lastEntryDate?: string;
+}
+
+/**
+ * Calcula en tiempo de ejecución el Lead Time (promedio, mín, máx, variación)
+ * y los montos y piezas mínimas/promedio/máximas por pedido (MOV y MOQ)
+ * a partir de una lista de entradas de compras o transacciones de Kardex.
+ */
+export const calculateProviderMetricsFromTransactions = (
+  items: TransactionInputItem[],
+  costMap?: Map<string, number>
+): Map<string, ComputedProviderMetrics> => {
+  const providerDeliveries = new Map<string, Map<string, { date: string; ts: number; totalUnits: number; totalAmount: number }>>();
+
+  for (const item of items) {
+    if (!item.articleId || !item.quantity || item.quantity <= 0) continue;
+    
+    // Si viene tipo de transacción, asegurarse de que sea entrada/compra
+    if (item.type) {
+      const upper = item.type.toUpperCase();
+      if (!upper.includes('COMPRA') && !upper.includes('INPUT') && !upper.includes('ENTRADA') && !upper.includes('SCAN_IN')) {
+        continue;
+      }
+    }
+
+    const cleanId = item.articleId.trim();
+    const provId = extractProvider(cleanId).toUpperCase();
+
+    let dateTs = 0;
+    if (typeof item.date === 'number') {
+      dateTs = item.date > 100000 ? item.date : Math.round((item.date - 25569) * 86400 * 1000);
+    } else if (item.date instanceof Date) {
+      dateTs = item.date.getTime();
+    } else if (item.date) {
+      const parsed = new Date(item.date).getTime();
+      if (!isNaN(parsed)) dateTs = parsed;
+    }
+    if (!dateTs || isNaN(dateTs)) continue;
+
+    const dateKey = new Date(dateTs).toISOString().slice(0, 10);
+    const unitCost = item.unitCost || (costMap ? costMap.get(cleanId) || 0 : 0);
+    const amount = item.quantity * unitCost;
+
+    if (!providerDeliveries.has(provId)) {
+      providerDeliveries.set(provId, new Map());
+    }
+    const delivMap = providerDeliveries.get(provId)!;
+    if (!delivMap.has(dateKey)) {
+      delivMap.set(dateKey, { date: dateKey, ts: dateTs, totalUnits: 0, totalAmount: 0 });
+    }
+    const d = delivMap.get(dateKey)!;
+    d.totalUnits += item.quantity;
+    d.totalAmount += amount;
+  }
+
+  const result = new Map<string, ComputedProviderMetrics>();
+
+  for (const [provId, delivMap] of providerDeliveries.entries()) {
+    const deliveries = Array.from(delivMap.values()).sort((a, b) => a.ts - b.ts);
+    if (deliveries.length === 0) continue;
+
+    const intervals: number[] = [];
+    for (let i = 1; i < deliveries.length; i++) {
+      const diffDays = Math.round((deliveries[i].ts - deliveries[i - 1].ts) / (1000 * 60 * 60 * 24));
+      if (diffDays >= 1) intervals.push(diffDays);
+    }
+
+    const unitList = deliveries.map(d => d.totalUnits);
+    const amountList = deliveries.map(d => d.totalAmount).filter(a => a > 0);
+
+    const minUnits = unitList.length ? Math.min(...unitList) : 1;
+    const avgUnits = Math.round(unitList.reduce((a, b) => a + b, 0) / (unitList.length || 1));
+    const maxUnits = unitList.length ? Math.max(...unitList) : 1;
+
+    const minOrderAmount = amountList.length ? Math.round(Math.min(...amountList)) : 5000;
+    const avgOrderAmount = amountList.length ? Math.round(amountList.reduce((a, b) => a + b, 0) / amountList.length) : minOrderAmount;
+    const maxOrderAmount = amountList.length ? Math.round(Math.max(...amountList)) : minOrderAmount * 2;
+
+    let leadTimeDays = 7;
+    let leadTimeMinDays = 1;
+    let leadTimeMaxDays = 14;
+    let leadTimeVarianceDays = 13;
+
+    if (intervals.length > 0) {
+      leadTimeDays = Math.max(1, Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length));
+      leadTimeMinDays = Math.max(1, Math.min(...intervals));
+      leadTimeMaxDays = Math.max(leadTimeMinDays, Math.max(...intervals));
+      leadTimeVarianceDays = leadTimeMaxDays - leadTimeMinDays;
+    } else {
+      leadTimeDays = 7;
+      leadTimeMinDays = 3;
+      leadTimeMaxDays = 14;
+      leadTimeVarianceDays = 11;
+    }
+
+    const lastEntryDate = deliveries[deliveries.length - 1]?.date;
+
+    result.set(provId, {
+      providerId: provId,
+      ordersAnalyzedCount: deliveries.length,
+      leadTimeDays,
+      leadTimeMinDays,
+      leadTimeMaxDays,
+      leadTimeVarianceDays,
+      minUnits,
+      avgUnits,
+      maxUnits,
+      minOrderAmount,
+      avgOrderAmount,
+      maxOrderAmount,
+      lastEntryDate
+    });
+  }
+
+  return result;
+};
+

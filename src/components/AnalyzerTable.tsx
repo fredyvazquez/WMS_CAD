@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
+import { useStore } from '../store/useStore';
 import { 
   Search, AlertTriangle, ArrowDownUp, Info, 
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, 
@@ -29,6 +30,7 @@ type AbcFilter = 'ALL' | 'A' | 'B' | 'C';
 
 export const AnalyzerTable: React.FC = () => {
   const records = useAnalyzerStore(state => state.inventoryRecords);
+  const providersMaster = useAnalyzerStore(state => state.providers);
   const updatePhysicalStock = useAnalyzerStore(state => state.updatePhysicalStock);
   const updateLeadTime = useAnalyzerStore(state => state.updateLeadTime);
 
@@ -57,7 +59,7 @@ export const AnalyzerTable: React.FC = () => {
       );
       if (!matchSearch) return false;
 
-      if (providerFilter && !r.provider.toLowerCase().includes(providerFilter.toLowerCase())) {
+      if (providerFilter && (r.provider || '').toUpperCase() !== providerFilter.toUpperCase()) {
         return false;
       }
 
@@ -126,11 +128,44 @@ export const AnalyzerTable: React.FC = () => {
     }
   };
 
-  const providers = useMemo(() => Array.from(new Set(records.map(r => r.provider))).filter(Boolean).sort(), [records]);
+  const providerOptions = useMemo(() => {
+    const provNameMap = new Map<string, string>();
+    for (const p of providersMaster) {
+      if (p.providerId) {
+        provNameMap.set(p.providerId.toUpperCase(), p.name);
+      }
+    }
+
+    // Contar artículos reales por proveedor presente en records
+    const provCounts = new Map<string, number>();
+    for (const r of records) {
+      const code = (r.provider || '').toUpperCase();
+      if (code) {
+        provCounts.set(code, (provCounts.get(code) || 0) + 1);
+      }
+    }
+
+    const uniqueCodes = Array.from(provCounts.keys()).sort();
+    return uniqueCodes.map(code => {
+      const name = provNameMap.get(code);
+      const count = provCounts.get(code) || 0;
+      return {
+        code,
+        label: name && name !== code && !name.startsWith('PROVEEDOR') 
+          ? `${code} - ${name} (${count.toLocaleString()})` 
+          : `${code} (${count.toLocaleString()})`
+      };
+    });
+  }, [records, providersMaster]);
 
   // Counts for quick filter badges
   const lowStockCount = useMemo(() => records.filter(r => r.theoreticalStock <= r.reorderPoint && r.reorderPoint > 0).length, [records]);
   const overstockCount = useMemo(() => records.filter(r => r.theoreticalStock > r.maxStock && r.maxStock > 0).length, [records]);
+
+  const activeProviderClause = useMemo(() => {
+    if (!providerFilter) return null;
+    return providersMaster.find(p => p.providerId.toUpperCase() === providerFilter.toUpperCase());
+  }, [providersMaster, providerFilter]);
 
   if (records.length === 0) {
     return (
@@ -171,10 +206,14 @@ export const AnalyzerTable: React.FC = () => {
               <select 
                 value={providerFilter} 
                 onChange={(e) => setProviderFilter(e.target.value)}
-                className="w-full sm:w-auto px-3 py-2 text-xs md:text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-700"
+                className="w-full sm:w-auto px-3 py-2 text-xs md:text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-700 max-w-[320px] font-medium"
               >
-                <option value="">Todos los Proveedores ({providers.length})</option>
-                {providers.map(p => <option key={p} value={p}>{p}</option>)}
+                <option value="">Todos los Proveedores ({providerOptions.length})</option>
+                {providerOptions.map(p => (
+                  <option key={p.code} value={p.code}>
+                    {p.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -213,6 +252,45 @@ export const AnalyzerTable: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Banner de Lead Time y Métricas de Compra del Proveedor Seleccionado */}
+        {activeProviderClause && (
+          <div className="p-3 bg-blue-50/90 border border-blue-200/90 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono font-black px-2 py-0.5 bg-blue-600 text-white rounded text-[11px]">
+                {activeProviderClause.providerId}
+              </span>
+              <span className="font-bold text-slate-800 text-xs sm:text-sm">
+                {activeProviderClause.name}
+              </span>
+              {activeProviderClause.ordersAnalyzedCount && activeProviderClause.ordersAnalyzedCount > 0 ? (
+                <span className="text-[10px] text-emerald-700 bg-emerald-100 font-bold px-2 py-0.5 rounded-full border border-emerald-200">
+                  {activeProviderClause.ordersAnalyzedCount} entregas analizadas en Kardex
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 sm:gap-5 text-slate-700 text-xs">
+              <div className="flex items-center gap-1 font-mono">
+                <span className="text-slate-400 font-sans">Lead Time:</span>
+                <strong className="text-blue-700 font-bold">{activeProviderClause.leadTimeDays}d</strong>
+                <span className="text-[11px] text-slate-500">
+                  (mín {activeProviderClause.leadTimeMinDays || 1}d / máx {activeProviderClause.leadTimeMaxDays || 14}d, ±{activeProviderClause.leadTimeVarianceDays || 13}d)
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 font-mono">
+                <span className="text-slate-400 font-sans">MOQ:</span>
+                <strong className="text-purple-700 font-bold">{activeProviderClause.minUnits} pzas</strong>
+              </div>
+
+              <div className="flex items-center gap-1 font-mono">
+                <span className="text-slate-400 font-sans">MOV:</span>
+                <strong className="text-emerald-700 font-bold">${activeProviderClause.minOrderAmount.toLocaleString()} MXN</strong>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Counter & Active filters label */}
         <div className="flex flex-col sm:flex-row justify-between items-center text-xs text-slate-500 pt-1">
@@ -305,7 +383,17 @@ export const AnalyzerTable: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         {isLowStock && <span title="Stock Bajo: requiere reorden urgente"><AlertTriangle size={14} className="text-rose-500 shrink-0" /></span>}
                         {isOverstock && <span title="Sobre-inventario: excede el Stock Máximo"><AlertTriangle size={14} className="text-amber-500 shrink-0" /></span>}
-                        <span>{record.id}</span>
+                        <button
+                          type="button"
+                          onClick={() => useStore.getState().openArticle360(record.id)}
+                          className="font-mono font-bold text-slate-900 hover:text-blue-600 hover:underline flex items-center gap-1 cursor-pointer text-left"
+                          title="Abrir Ficha Conectada 360°"
+                        >
+                          <span>{record.id}</span>
+                          <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200">
+                            360°
+                          </span>
+                        </button>
                       </div>
                     </td>
                     <td className="px-2 py-2.5 text-center">

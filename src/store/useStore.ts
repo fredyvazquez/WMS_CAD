@@ -1,12 +1,20 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Branch, Article, LayoutState, Rack, Room, Area } from '../types';
-import { supabase } from '../lib/supabase';
+import { supabase, isSupabaseCloud } from '../lib/supabase';
 import { threeWayMerge } from '../utils/merge';
-import { broadcastLayoutUpdate } from '../lib/realtime';
+import { 
+  broadcastLayoutUpdate, 
+  broadcastInventoryDelta, 
+  broadcastCellMutation, 
+  broadcastRackMutation, 
+  broadcastCloudSyncNotify 
+} from '../lib/realtime';
+import { enqueueOfflineTransaction, flushOfflineQueue, getPendingOfflineQueue, recordLocalTransaction } from '../utils/offlineQueue';
 
 // Track the baseline state when we load from cloud so we can merge smartly
 let baselineState: { branches: Branch[], articles: Article[] } | null = null;
+let lastLoadedUpdatedAt: string | null = null;
 
 
 interface WMSStore extends LayoutState {
@@ -15,7 +23,23 @@ interface WMSStore extends LayoutState {
   setActiveRoom: (roomId: string | null) => void;
   setActiveRack: (rackId: string | null) => void;
   setActiveLevel: (level: number) => void;
+  setTargetInspectionArticleId: (articleId: string | null) => void;
+  setTargetInspectionCell: (cell: { row: number; col: number } | null) => void;
+  setTargetLocationIndex: (index: number) => void;
+  clearTargetInspection: () => void;
+  openRackWithArticleInspection: (params: {
+    rackId: string;
+    articleId: string;
+    cellRow: number;
+    cellCol: number;
+    branchId: string;
+    roomId: string;
+    roomLevel?: number;
+    locations?: Array<any>;
+    locationIndex?: number;
+  }) => void;
   setArticles: (articles: Article[]) => void;
+  updateArticleStock: (articleId: string, newTotalStock: number, branchName?: string) => void;
   setSelectedShapeId: (id: string | null) => void;
   selectedShapeIds: string[];
   setSelectedShapeIds: (ids: string[]) => void;
@@ -43,16 +67,33 @@ interface WMSStore extends LayoutState {
   deleteRack: (rackId: string) => void;
   deleteArea: (areaId: string) => void;
   deleteRoom: (roomId: string) => void;
-  saveToCloud: () => Promise<void>;
-  loadFromCloud: () => Promise<void>;
+  saveToCloud: () => Promise<{ success: boolean; error?: string }>;
+  loadFromCloud: (options?: { force?: boolean }) => Promise<{ success: boolean; error?: string }>;
   loadCatalog: () => Promise<void>;
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
+  lastSyncError: string | null;
   hasPendingLocalChanges: boolean;
+  offlineQueueCount: number;
+  setOfflineQueueCount: (count: number) => void;
+  flushOfflineQueueNow: () => Promise<{ processed: number; errors: number }>;
   applyRemoteUpdate: (branches: Branch[], articles?: Article[]) => void;
+  applyCellInventoryDelta: (cellId: string, articleId: string, quantity: number) => void;
+  applyCellMutation: (rackId: string, row: number, col: number, items: import('../types').CellItem[], articleId: string | null, quantity: number) => void;
+  applyRackMutation: (payload: any) => void;
+  adjustCellStockAtomic: (cellId: string, articleId: string, delta: number, type?: string, notes?: string) => Promise<{ success: boolean; error?: string; newQuantity?: number; isOffline?: boolean }>;
+  transferCellStockAtomic: (sourceCellId: string, targetCellId: string, articleId: string, quantity: number, notes?: string) => Promise<{ success: boolean; error?: string; sourceNewQty?: number; targetNewQty?: number }>;
   searchQuery: string;
   setCurrentUserRole: (role: import('../types').UserRole) => void;
   setUserBranchScope: (branchId: string | null) => void;
   setViewMode: (viewMode: import('../types').ViewMode) => void;
+  openedArticle360Id: string | null;
+  openArticle360: (articleId: string) => void;
+  closeArticle360: () => void;
+  targetNavCADLocation: import('../utils/connectedArticleData').ArticlePhysicalLocation | null;
+  setTargetNavCADLocation: (loc: import('../utils/connectedArticleData').ArticlePhysicalLocation | null) => void;
+  approvedMultiLocations: Record<string, { approvedAt: string; approvedBy?: string }>;
+  toggleApproveMultiLocation: (branchId: string, articleId: string) => void;
+  isMultiLocationApproved: (branchId: string, articleId: string) => boolean;
 }
 
 const mockBranch: Branch = {
@@ -91,17 +132,19 @@ const mockBranch: Branch = {
 
 let autoSaveTimeout: ReturnType<typeof setTimeout> | null = null;
 
-export const scheduleAutoSave = (delayMs: number = 400) => {
+export const scheduleAutoSave = (delayMs: number = 1200) => {
   useStore.setState({ hasPendingLocalChanges: true, syncStatus: 'idle' });
   if (autoSaveTimeout) clearTimeout(autoSaveTimeout);
   autoSaveTimeout = setTimeout(() => {
-    useStore.getState().saveToCloud();
+    useStore.getState().saveToCloud().catch(err => {
+      console.warn('⚡ [AutoSave] Error en guardado automático debounced:', err);
+    });
   }, delayMs);
 };
 
 export const useStore = create<WMSStore>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       branches: [mockBranch],
   activeBranchId: 'b-1',
   activeRoomId: 'r-1',
@@ -115,7 +158,86 @@ export const useStore = create<WMSStore>()(
   currentUserRole: null,
   userBranchScope: null,
   viewMode: 'DEFAULT',
+  targetInspectionArticleId: null,
+  targetInspectionCell: null,
+  targetArticleLocations: [],
+  targetLocationIndex: 0,
+  approvedMultiLocations: {} as Record<string, { approvedAt: string; approvedBy?: string }>,
+  toggleApproveMultiLocation: (branchId: string, articleId: string) => set((state) => {
+    const key = `${branchId}-${articleId.trim().toUpperCase()}`;
+    const next = { ...(state.approvedMultiLocations || {}) };
+    if (next[key]) {
+      delete next[key];
+    } else {
+      next[key] = {
+        approvedAt: new Date().toISOString(),
+        approvedBy: state.currentUserRole || 'OPERADOR'
+      };
+    }
+    scheduleAutoSave();
+    return { approvedMultiLocations: next, hasPendingLocalChanges: true };
+  }),
+  isMultiLocationApproved: (branchId: string, articleId: string) => {
+    const state = get();
+    const key = `${branchId}-${articleId.trim().toUpperCase()}`;
+    return !!(state.approvedMultiLocations && state.approvedMultiLocations[key]);
+  },
+  setTargetInspectionArticleId: (targetInspectionArticleId: string | null) => set({ targetInspectionArticleId }),
+  setTargetInspectionCell: (targetInspectionCell: { row: number; col: number } | null) => set({ targetInspectionCell }),
+  setTargetLocationIndex: (index: number) => set((state) => {
+    const locs = state.targetArticleLocations || [];
+    if (!locs || index < 0 || index >= locs.length) return state;
+    const target = locs[index];
+    return {
+      activeBranchId: target.branchId || state.activeBranchId,
+      activeRoomId: target.roomId || state.activeRoomId,
+      activeLevel: target.roomLevel ?? state.activeLevel,
+      selectedShapeId: target.rackId,
+      activeRackId: target.rackId,
+      targetInspectionCell: { row: target.cellRow, col: target.cellCol },
+      targetLocationIndex: index
+    };
+  }),
+  clearTargetInspection: () => set({
+    targetInspectionArticleId: null,
+    targetInspectionCell: null,
+    targetArticleLocations: [],
+    targetLocationIndex: 0
+  }),
+  openRackWithArticleInspection: (params: {
+    rackId: string;
+    articleId: string;
+    cellRow: number;
+    cellCol: number;
+    branchId: string;
+    roomId: string;
+    roomLevel?: number;
+    locations?: Array<any>;
+    locationIndex?: number;
+  }) => set({
+    activeBranchId: params.branchId,
+    activeRoomId: params.roomId,
+    activeLevel: params.roomLevel ?? 0,
+    selectedShapeId: params.rackId,
+    activeRackId: params.rackId,
+    targetInspectionArticleId: params.articleId,
+    targetInspectionCell: { row: params.cellRow, col: params.cellCol },
+    targetArticleLocations: params.locations || [],
+    targetLocationIndex: params.locationIndex ?? 0
+  }),
+  offlineQueueCount: getPendingOfflineQueue().length,
+  setOfflineQueueCount: (offlineQueueCount: number) => set({ offlineQueueCount }),
+  flushOfflineQueueNow: async () => {
+    return await flushOfflineQueue((tx, newQty) => {
+      useStore.getState().applyCellInventoryDelta(tx.cellId, tx.articleId, newQty);
+    });
+  },
   setViewMode: (viewMode: import('../types').ViewMode) => set({ viewMode }),
+  openedArticle360Id: null,
+  openArticle360: (openedArticle360Id: string) => set({ openedArticle360Id }),
+  closeArticle360: () => set({ openedArticle360Id: null }),
+  targetNavCADLocation: null,
+  setTargetNavCADLocation: (targetNavCADLocation) => set({ targetNavCADLocation }),
   setCurrentUserRole: (role) => set({ currentUserRole: role }),
   setUserBranchScope: (branchId) => set({ userBranchScope: branchId }),
   setIsEditMode: (isEditMode) => set({ isEditMode }),
@@ -123,7 +245,10 @@ export const useStore = create<WMSStore>()(
   setBranches: (branches) => set({ branches }),
   setActiveBranch: (activeBranchId) => set({ activeBranchId }),
   setActiveRoom: (activeRoomId) => set({ activeRoomId }),
-  setActiveRack: (activeRackId) => set({ activeRackId }),
+  setActiveRack: (activeRackId) => set({
+    activeRackId,
+    ...(activeRackId === null ? { targetInspectionCell: null } : {})
+  }),
   setActiveLevel: (activeLevel) => set({ activeLevel }),
   setSelectedShapeId: (selectedShapeId) => set({ selectedShapeId, selectedShapeIds: selectedShapeId ? [selectedShapeId] : [] }),
   setSelectedShapeIds: (ids) => set({ selectedShapeIds: ids, selectedShapeId: ids.length > 0 ? ids[ids.length - 1] : null }),
@@ -159,6 +284,8 @@ export const useStore = create<WMSStore>()(
               cells: [] // Empty inventory!
             };
             a.racks.push(newRack);
+            scheduleAutoSave();
+            broadcastRackMutation({ type: 'ADD', rackId: newRack.id, branchId: b.id, roomId: r.id, areaId: a.id, rack: newRack });
             return { branches: newBranches, selectedShapeId: newRack.id, selectedShapeIds: [newRack.id] };
           }
         }
@@ -180,6 +307,8 @@ export const useStore = create<WMSStore>()(
               cells: [] // Empty inventory!
             };
             r.racks.push(newRack);
+            scheduleAutoSave();
+            broadcastRackMutation({ type: 'ADD', rackId: newRack.id, branchId: b.id, roomId: r.id, rack: newRack });
             return { branches: newBranches, selectedShapeId: newRack.id, selectedShapeIds: [newRack.id] };
         }
       }
@@ -200,12 +329,16 @@ export const useStore = create<WMSStore>()(
         if (rack && rack.cells) {
           const cell = rack.cells.find(c => c.row === cellRow && c.col === cellCol);
           if (cell) {
+            const cellId = cell.id || `${rackId}-r${cellRow}-c${cellCol}`;
+            cell.id = cellId;
+
             if (!cell.items) {
               cell.items = cell.articleId ? [{ id: `${Date.now()}`, articleId: cell.articleId, quantity: cell.quantity || 1 }] : [];
             }
             const item = cell.items.find((i: any) => i.articleId === articleId);
             if (item) {
               item.quantity = Math.max(0, (item.quantity || 0) + delta);
+              item.registeredAt = new Date().toISOString();
               if (item.quantity === 0) {
                 cell.items = cell.items.filter((i: any) => i.articleId !== articleId);
               }
@@ -213,9 +346,30 @@ export const useStore = create<WMSStore>()(
             if (cell.items.length > 0) {
               cell.articleId = cell.items[0].articleId;
               cell.quantity = cell.items[0].quantity;
+              cell.registeredAt = cell.items[0].registeredAt;
             } else {
               cell.articleId = null;
               cell.quantity = 0;
+              cell.registeredAt = undefined;
+            }
+
+            const cleanArtId = articleId.trim().toUpperCase();
+            broadcastInventoryDelta(cellId, cleanArtId, cell.quantity, delta);
+            broadcastCellMutation(rackId, cellRow, cellCol, cell.items || [], cell.articleId, cell.quantity);
+            scheduleAutoSave();
+
+            // Notificar a PostgreSQL atómicamente con SELECT FOR UPDATE
+            if (supabase) {
+              supabase.rpc('adjust_inventory_atomic', {
+                p_cell_id: cellId,
+                p_article_id: articleId,
+                p_delta: delta,
+                p_transaction_type: delta > 0 ? 'SCAN_IN' : 'SCAN_OUT',
+                p_reference: rackId,
+                p_notes: 'Ajuste directo desde vista de celda'
+              }).then(({ error }) => {
+                if (error) console.warn('⚡ [Postgres RPC Error]:', error.message);
+              });
             }
           }
           return { branches: newBranches };
@@ -238,10 +392,14 @@ export const useStore = create<WMSStore>()(
         if (rack && rack.cells) {
           const cell = rack.cells.find(c => c.row === cellRow && c.col === cellCol);
           if (cell) {
+            const cellId = cell.id || `${rackId}-r${cellRow}-c${cellCol}`;
+            cell.id = cellId;
+            const existingItem = cell.items?.find((i: any) => i.articleId === articleId);
+            const qtyToRemove = existingItem ? -(existingItem.quantity || 0) : -(cell.quantity || 0);
+
             if (cell.items) {
               cell.items = cell.items.filter((i: any) => i.articleId !== articleId);
             }
-            scheduleAutoSave();
             if (cell.items && cell.items.length > 0) {
               cell.articleId = cell.items[0].articleId;
               cell.quantity = cell.items[0].quantity;
@@ -249,6 +407,24 @@ export const useStore = create<WMSStore>()(
               cell.articleId = null;
               cell.quantity = 0;
               cell.items = [];
+            }
+
+            const cleanArtId = articleId.trim().toUpperCase();
+            broadcastInventoryDelta(cellId, cleanArtId, 0, qtyToRemove);
+            broadcastCellMutation(rackId, cellRow, cellCol, cell.items || [], cell.articleId, cell.quantity);
+            scheduleAutoSave();
+
+            if (supabase && qtyToRemove !== 0) {
+              supabase.rpc('adjust_inventory_atomic', {
+                p_cell_id: cellId,
+                p_article_id: articleId,
+                p_delta: qtyToRemove,
+                p_transaction_type: 'AUDIT_ADJUST',
+                p_reference: rackId,
+                p_notes: 'Eliminación de artículo de celda'
+              }).then(({ error }) => {
+                if (error) console.warn('⚡ [Postgres RPC Error]:', error.message);
+              });
             }
           }
           return { branches: newBranches };
@@ -285,9 +461,35 @@ export const useStore = create<WMSStore>()(
         }
       }
     }
+    scheduleAutoSave();
     return { branches: newBranches };
   }),
   setArticles: (articles) => set({ articles }),
+  updateArticleStock: (articleId, newTotalStock, branchName) => set((state) => {
+    const cleanId = articleId.trim().toUpperCase();
+    const updatedArticles = state.articles.map(art => {
+      if (art.id.toUpperCase() === cleanId) {
+        const newStock = { ...(art.stock || {}) };
+        if (branchName) {
+          const bKey = branchName.toUpperCase();
+          newStock[bKey] = newTotalStock;
+        }
+        newStock['EXISTENCIA'] = newTotalStock;
+        return {
+          ...art,
+          stock: newStock,
+          lastRevision: new Date().toISOString().slice(0, 10)
+        };
+      }
+      return art;
+    });
+
+    scheduleAutoSave();
+    return {
+      articles: updatedArticles,
+      hasPendingLocalChanges: true
+    };
+  }),
   autoAssignDemo: () => set((state) => {
     // Randomly assign articles to empty cells across all racks to demonstrate the heat map
     if (state.articles.length === 0) return state;
@@ -331,7 +533,7 @@ export const useStore = create<WMSStore>()(
         }
       }
     }
-    
+    scheduleAutoSave();
     return { branches: newBranches, articles: articlesCopy };
   }),
   addRoom: (branchId, level = 0) => set((state) => {
@@ -346,6 +548,7 @@ export const useStore = create<WMSStore>()(
         areas: [], racks: []
       };
       branch.rooms.push(newRoom);
+      scheduleAutoSave();
       return { branches: newBranches, activeRoomId: newRoom.id };
     }
     return state;
@@ -363,6 +566,7 @@ export const useStore = create<WMSStore>()(
       };
       room.racks.push(newRack);
       scheduleAutoSave();
+      broadcastRackMutation({ type: 'ADD', rackId: newRack.id, branchId, roomId, rack: newRack });
       return { branches: newBranches, selectedShapeId: newRack.id };
     }
     return state;
@@ -381,6 +585,7 @@ export const useStore = create<WMSStore>()(
         if (rack) {
           Object.assign(rack, updates);
           scheduleAutoSave();
+          broadcastRackMutation({ type: 'PROPERTIES', rackId, updates });
           if (updates.notes === undefined || updates.notes === '') {
             delete rack.notes;
           }
@@ -409,6 +614,8 @@ export const useStore = create<WMSStore>()(
       rack.x = x;
       rack.y = y;
       rack.rotation = rotation;
+      scheduleAutoSave();
+      broadcastRackMutation({ type: 'MOVE', rackId, branchId, roomId, areaId, x, y, rotation });
     }
     
     return { branches: newBranches };
@@ -433,7 +640,20 @@ export const useStore = create<WMSStore>()(
           }
           cell.articleId = articleId;
           cell.quantity = quantity;
+          if (!cell.items) cell.items = [];
+          if (articleId) {
+            const nowIso = new Date().toISOString();
+            cell.items = [{ id: `${Date.now()}`, articleId, quantity, registeredAt: nowIso }];
+            cell.registeredAt = nowIso;
+          } else {
+            cell.items = [];
+            cell.registeredAt = undefined;
+          }
           scheduleAutoSave();
+          broadcastCellMutation(rackId, row, col, cell.items, articleId, quantity);
+          if (articleId) {
+            broadcastInventoryDelta(cell.id, articleId.trim().toUpperCase(), quantity);
+          }
           return { branches: newBranches };
         }
       }
@@ -459,14 +679,22 @@ export const useStore = create<WMSStore>()(
             rack.cells.push(cell);
           }
           cell.items = items;
-          scheduleAutoSave();
           // Sync backward compat
           if (items.length > 0) {
              cell.articleId = items[0].articleId;
              cell.quantity = items[0].quantity;
+             cell.registeredAt = items[0].registeredAt;
           } else {
              cell.articleId = null;
              cell.quantity = 0;
+             cell.registeredAt = undefined;
+          }
+          scheduleAutoSave();
+          broadcastCellMutation(rackId, row, col, items, cell.articleId, cell.quantity);
+          if (items && items.length > 0) {
+            items.forEach((it: any) => {
+              if (it.articleId) broadcastInventoryDelta(cell.id, it.articleId.trim().toUpperCase(), it.quantity || 0);
+            });
           }
           return { branches: newBranches };
         }
@@ -476,6 +704,7 @@ export const useStore = create<WMSStore>()(
   }),
   addBranch: (name) => set((state) => {
     const id = `b-${Date.now()}`;
+    scheduleAutoSave();
     return {
       branches: [...state.branches, { id, name, width: 2000, height: 1500, rooms: [] }],
       activeBranchId: id
@@ -493,12 +722,16 @@ export const useStore = create<WMSStore>()(
       x: 100, y: 100, width: 200, height: 200, color: 'rgba(0, 0, 255, 0.2)',
       racks: []
     });
+    scheduleAutoSave();
     return { branches: newBranches };
   }),
   updateBranchProperties: (branchId, updates) => set((state) => {
     const newBranches = [...state.branches];
     const branch = newBranches.find(b => b.id === branchId);
-    if (branch) Object.assign(branch, updates);
+    if (branch) {
+      Object.assign(branch, updates);
+      scheduleAutoSave();
+    }
     return { branches: newBranches };
   }),
   updateRoomProperties: (roomId, updates) => set((state) => {
@@ -513,6 +746,7 @@ export const useStore = create<WMSStore>()(
           room.racks.forEach(rak => { rak.x -= dx; rak.y -= dy; });
         }
         Object.assign(room, updates); 
+        scheduleAutoSave();
         break; 
       }
     }
@@ -530,6 +764,7 @@ export const useStore = create<WMSStore>()(
             area.racks.forEach(rak => { rak.x -= dx; rak.y -= dy; });
           }
           Object.assign(area, updates); 
+          scheduleAutoSave();
           return { branches: newBranches }; 
         }
       }
@@ -545,6 +780,7 @@ export const useStore = create<WMSStore>()(
       area.x = x; 
       area.y = y; 
       area.racks.forEach(rak => { rak.x -= dx; rak.y -= dy; });
+      scheduleAutoSave();
     }
     return { branches: newBranches };
   }),
@@ -558,11 +794,13 @@ export const useStore = create<WMSStore>()(
       room.y = y; 
       room.areas.forEach(a => { a.x -= dx; a.y -= dy; });
       room.racks.forEach(rak => { rak.x -= dx; rak.y -= dy; });
+      scheduleAutoSave();
     }
     return { branches: newBranches };
   }),
   deleteRack: (rackId) => set((state) => {
     scheduleAutoSave();
+    broadcastRackMutation({ type: 'DELETE', rackId });
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -595,7 +833,11 @@ export const useStore = create<WMSStore>()(
     for (const b of newBranches) {
       for (const r of b.rooms) {
         const areaIndex = r.areas.findIndex(a => a.id === areaId);
-        if (areaIndex !== -1) { r.areas.splice(areaIndex, 1); return { branches: newBranches, selectedShapeId: state.selectedShapeId === areaId ? null : state.selectedShapeId }; }
+        if (areaIndex !== -1) { 
+          r.areas.splice(areaIndex, 1); 
+          scheduleAutoSave();
+          return { branches: newBranches, selectedShapeId: state.selectedShapeId === areaId ? null : state.selectedShapeId }; 
+        }
       }
     }
     return state;
@@ -606,6 +848,7 @@ export const useStore = create<WMSStore>()(
       const roomIndex = b.rooms.findIndex(r => r.id === roomId);
       if (roomIndex !== -1) { 
         b.rooms.splice(roomIndex, 1); 
+        scheduleAutoSave();
         return { 
           branches: newBranches, 
           selectedShapeId: state.selectedShapeId === roomId ? null : state.selectedShapeId,
@@ -616,189 +859,802 @@ export const useStore = create<WMSStore>()(
     return state;
   }),
   syncStatus: 'idle',
+  lastSyncError: null,
   hasPendingLocalChanges: false,
   applyRemoteUpdate: (remoteBranches: Branch[], remoteArticles?: Article[]) => {
     const state = useStore.getState();
+    const currentArticles = state.articles;
+    let finalArticles = currentArticles;
+
+    if (remoteArticles && remoteArticles.length > 0) {
+      if (currentArticles.length === 0) {
+        finalArticles = remoteArticles;
+      } else {
+        // Smart merge: Never drop catalog items! Update stock/status for matching articles.
+        const artMap = new Map(currentArticles.map(a => [a.id.trim().toUpperCase(), a]));
+        for (const rem of remoteArticles) {
+          const key = rem.id.trim().toUpperCase();
+          const existing = artMap.get(key);
+          if (existing) {
+            artMap.set(key, {
+              ...existing,
+              ...rem,
+              description: existing.description && existing.description !== '-' ? existing.description : rem.description,
+              stock: (rem.stock && Object.keys(rem.stock).length > 0) ? { ...existing.stock, ...rem.stock } : existing.stock,
+              status: rem.status || existing.status,
+            });
+          } else {
+            artMap.set(key, rem);
+          }
+        }
+        finalArticles = Array.from(artMap.values());
+      }
+    }
+
     if (state.hasPendingLocalChanges || state.syncStatus === 'saving') {
       console.log('⚡ [Realtime] Integrando cambios remotos recibidos vía WebSocket...');
       const baseline = baselineState || { branches: [], articles: [] };
       const mergedBranches = threeWayMerge(baseline.branches, remoteBranches, state.branches);
-      let mergedArticles = state.articles;
-      if (remoteArticles) {
-        mergedArticles = threeWayMerge(baseline.articles, remoteArticles, state.articles);
-      }
-      set({ branches: mergedBranches, articles: mergedArticles });
+      set({ branches: mergedBranches, articles: finalArticles });
     } else {
       console.log('⚡ [Realtime] Aplicando estado remoto actualizado vía WebSocket.');
       baselineState = JSON.parse(JSON.stringify({ 
         branches: remoteBranches, 
-        articles: remoteArticles || state.articles 
+        articles: finalArticles 
       }));
       set({ 
         branches: remoteBranches, 
-        articles: remoteArticles || state.articles 
+        articles: finalArticles 
       });
     }
   },
-  saveToCloud: async () => {
-    set({ syncStatus: 'saving' });
+  applyCellInventoryDelta: (cellId: string, articleId: string, quantity: number) => {
+    const cleanArtId = (articleId || '').trim().toUpperCase();
+    const cleanCellId = (cellId || '').trim().toUpperCase();
+
+    set((state) => {
+      let found = false;
+      const newBranches = state.branches.map(b => ({
+        ...b,
+        rooms: b.rooms.map(r => {
+          const updateRack = (rk: Rack) => {
+            if (!rk.cells || rk.cells.length === 0) return rk;
+            let rackChanged = false;
+            const newCells = rk.cells.map(c => {
+              const curCellId = (c.id || '').trim().toUpperCase();
+              const curBarcode = ((c as any).barcode_location || '').trim().toUpperCase();
+              const matches = curCellId === cleanCellId || curBarcode === cleanCellId;
+              if (!matches) return c;
+              rackChanged = true;
+              found = true;
+              let items = c.items ? [...c.items] : (c.articleId ? [{ id: `${Date.now()}`, articleId: c.articleId, quantity: c.quantity || 1 }] : []);
+              const itemIdx = items.findIndex(it => (it.articleId || '').trim().toUpperCase() === cleanArtId);
+              if (quantity <= 0) {
+                if (itemIdx !== -1) items.splice(itemIdx, 1);
+              } else {
+                const nowIso = new Date().toISOString();
+                if (itemIdx !== -1) {
+                  items[itemIdx] = { ...items[itemIdx], quantity, registeredAt: nowIso };
+                } else {
+                  items.push({ id: `${Date.now()}`, articleId: cleanArtId, quantity, registeredAt: nowIso });
+                }
+              }
+              const firstItem = items[0];
+              return {
+                ...c,
+                items,
+                articleId: firstItem ? firstItem.articleId : null,
+                quantity: firstItem ? firstItem.quantity : 0,
+                registeredAt: firstItem ? firstItem.registeredAt : undefined,
+              };
+            });
+            return rackChanged ? { ...rk, cells: newCells } : rk;
+          };
+
+          return {
+            ...r,
+            racks: r.racks.map(updateRack),
+            areas: r.areas.map(a => ({
+              ...a,
+              racks: a.racks.map(updateRack)
+            }))
+          };
+        })
+      }));
+
+      if (!found) return state;
+      return { branches: newBranches };
+    });
+  },
+  applyCellMutation: (rackId: string, row: number, col: number, items: any[], articleId: string | null, quantity: number) => {
+    set((state) => {
+      let found = false;
+      const newBranches = state.branches.map(b => ({
+        ...b,
+        rooms: b.rooms.map(r => {
+          const updateRack = (rk: Rack) => {
+            if (rk.id !== rackId) return rk;
+            found = true;
+            const cells = rk.cells ? [...rk.cells] : [];
+            let cellIndex = cells.findIndex(c => c.row === row && c.col === col);
+            const updatedCell = {
+              ...(cellIndex !== -1 ? cells[cellIndex] : { id: `${rackId}-${row}-${col}`, row, col }),
+              items: items || [],
+              articleId: articleId,
+              quantity: quantity
+            };
+            if (cellIndex !== -1) {
+              cells[cellIndex] = updatedCell;
+            } else {
+              cells.push(updatedCell);
+            }
+            return { ...rk, cells };
+          };
+
+          return {
+            ...r,
+            racks: r.racks.map(updateRack),
+            areas: r.areas.map(a => ({
+              ...a,
+              racks: a.racks.map(updateRack)
+            }))
+          };
+        })
+      }));
+
+      if (!found) return state;
+      return { branches: newBranches };
+    });
+  },
+  applyRackMutation: (payload: any) => {
+    set((state) => {
+      const { type, rackId } = payload;
+      const newBranches = [...state.branches];
+
+      if (type === 'MOVE') {
+        const { x, y, rotation } = payload;
+        for (const b of newBranches) {
+          for (const r of b.rooms) {
+            let rk = r.racks.find(r => r.id === rackId);
+            if (!rk) {
+              for (const a of r.areas) {
+                rk = a.racks.find(r => r.id === rackId);
+                if (rk) break;
+              }
+            }
+            if (rk) {
+              if (typeof x === 'number') rk.x = x;
+              if (typeof y === 'number') rk.y = y;
+              if (typeof rotation === 'number') rk.rotation = rotation;
+              return { branches: newBranches };
+            }
+          }
+        }
+      } else if (type === 'PROPERTIES') {
+        const { updates } = payload;
+        for (const b of newBranches) {
+          for (const r of b.rooms) {
+            let rk = r.racks.find(r => r.id === rackId);
+            if (!rk) {
+              for (const a of r.areas) {
+                rk = a.racks.find(r => r.id === rackId);
+                if (rk) break;
+              }
+            }
+            if (rk && updates) {
+              Object.assign(rk, updates);
+              return { branches: newBranches };
+            }
+          }
+        }
+      } else if (type === 'DELETE') {
+        for (const b of newBranches) {
+          for (const r of b.rooms) {
+            const idx1 = r.racks.findIndex(rk => rk.id === rackId);
+            if (idx1 !== -1) {
+              r.racks.splice(idx1, 1);
+              return { branches: newBranches };
+            }
+            for (const a of r.areas) {
+              const idx2 = a.racks.findIndex(rk => rk.id === rackId);
+              if (idx2 !== -1) {
+                a.racks.splice(idx2, 1);
+                return { branches: newBranches };
+              }
+            }
+          }
+        }
+      } else if (type === 'ADD') {
+        const { branchId, roomId, areaId, rack } = payload;
+        const b = newBranches.find(b => b.id === branchId);
+        const r = b?.rooms.find(rm => rm.id === roomId);
+        if (r && rack) {
+          if (areaId) {
+            const a = r.areas.find(ar => ar.id === areaId);
+            if (a && !a.racks.some(rk => rk.id === rack.id)) {
+              a.racks.push(rack);
+              return { branches: newBranches };
+            }
+          } else if (!r.racks.some(rk => rk.id === rack.id)) {
+            r.racks.push(rack);
+            return { branches: newBranches };
+          }
+        }
+      }
+      return state;
+    });
+  },
+  adjustCellStockAtomic: async (cellId: string, articleId: string, delta: number, type = 'AUDIT_ADJUST', notes = 'Ajuste de inventario') => {
+    // Función auxiliar para obtener stock actual de la celda de forma optimista
+    const getCurrentCellStock = (): number => {
+      const branches = useStore.getState().branches;
+      const cleanArtId = articleId.trim().toUpperCase();
+      for (const b of branches) {
+        for (const r of b.rooms) {
+          const scanRacks = [...r.racks, ...r.areas.flatMap(a => a.racks)];
+          for (const rk of scanRacks) {
+            const c = rk.cells?.find(cl => cl.id === cellId);
+            if (c) {
+              if (c.items && c.items.length > 0) {
+                const it = c.items.find(i => i.articleId.trim().toUpperCase() === cleanArtId);
+                return it ? it.quantity : 0;
+              }
+              if (c.articleId && c.articleId.trim().toUpperCase() === cleanArtId) {
+                return c.quantity || 0;
+              }
+            }
+          }
+        }
+      }
+      return 0;
+    };
+
+    // Si no hay conexión a internet o supabase no está listo, encolar en modo offline
+    if (!navigator.onLine || !supabase) {
+      const currentQty = getCurrentCellStock();
+      const optimisticNewQty = Math.max(0, currentQty + delta);
+      enqueueOfflineTransaction(cellId, articleId, delta, type, notes);
+      useStore.getState().applyCellInventoryDelta(cellId, articleId, optimisticNewQty);
+      broadcastInventoryDelta(cellId, articleId.trim().toUpperCase(), optimisticNewQty, delta);
+      return { success: true, newQuantity: optimisticNewQty, isOffline: true };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('adjust_inventory_atomic', {
+        p_cell_id: cellId,
+        p_article_id: articleId,
+        p_delta: delta,
+        p_transaction_type: type,
+        p_notes: notes,
+      });
+
+      if (error) {
+        // Si el fallo es por conectividad, salvaguardar en cola offline
+        const isNetworkErr = error.message.includes('fetch') || error.message.includes('network') || !navigator.onLine;
+        if (isNetworkErr) {
+          const currentQty = getCurrentCellStock();
+          const optimisticNewQty = Math.max(0, currentQty + delta);
+          enqueueOfflineTransaction(cellId, articleId, delta, type, notes);
+          useStore.getState().applyCellInventoryDelta(cellId, articleId, optimisticNewQty);
+          broadcastInventoryDelta(cellId, articleId.trim().toUpperCase(), optimisticNewQty, delta);
+          return { success: true, newQuantity: optimisticNewQty, isOffline: true };
+        }
+        return { success: false, error: error.message };
+      }
+
+      if (data && typeof data.new_quantity === 'number') {
+        useStore.getState().applyCellInventoryDelta(cellId, articleId, data.new_quantity);
+      }
+
+      const finalNewQty = data?.new_quantity ?? Math.max(0, getCurrentCellStock() + delta);
+      broadcastInventoryDelta(cellId, articleId.trim().toUpperCase(), finalNewQty, delta);
+      scheduleAutoSave();
+
+      recordLocalTransaction({
+        cell_id: cellId,
+        article_id: articleId,
+        delta,
+        balance_after: finalNewQty,
+        transaction_type: type,
+        notes,
+      });
+
+      return { success: true, newQuantity: data?.new_quantity };
+    } catch (e: any) {
+      // Excepción imprevista de red: encolar localmente
+      const currentQty = getCurrentCellStock();
+      const optimisticNewQty = Math.max(0, currentQty + delta);
+      enqueueOfflineTransaction(cellId, articleId, delta, type, notes);
+      broadcastInventoryDelta(cellId, articleId.trim().toUpperCase(), optimisticNewQty, delta);
+      recordLocalTransaction({
+        cell_id: cellId,
+        article_id: articleId,
+        delta,
+        balance_after: optimisticNewQty,
+        transaction_type: type,
+        notes: `Offline: ${notes}`,
+      });
+      useStore.getState().applyCellInventoryDelta(cellId, articleId, optimisticNewQty);
+      return { success: true, newQuantity: optimisticNewQty, isOffline: true };
+    }
+  },
+  transferCellStockAtomic: async (sourceCellId: string, targetCellId: string, articleId: string, quantity: number, notes = 'Transferencia interna') => {
+    const cleanArtId = articleId.trim().toUpperCase();
+    if (quantity <= 0) {
+      return { success: false, error: 'La cantidad a transferir debe ser mayor a 0.' };
+    }
+
+    recordLocalTransaction({
+      cell_id: sourceCellId,
+      article_id: cleanArtId,
+      delta: -quantity,
+      transaction_type: 'TRANSFER',
+      notes: `Transferencia hacia ${targetCellId}: ${notes}`,
+    });
+    recordLocalTransaction({
+      cell_id: targetCellId,
+      article_id: cleanArtId,
+      delta: quantity,
+      transaction_type: 'TRANSFER',
+      notes: `Transferencia desde ${sourceCellId}: ${notes}`,
+    });
+
+    if (!navigator.onLine || !supabase) {
+      enqueueOfflineTransaction(sourceCellId, cleanArtId, -quantity, 'TRANSFER', `Transferencia hacia ${targetCellId}: ${notes}`);
+      enqueueOfflineTransaction(targetCellId, cleanArtId, quantity, 'TRANSFER', `Transferencia desde ${sourceCellId}: ${notes}`);
+      return { success: true };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('transfer_inventory_atomic', {
+        p_source_cell_id: sourceCellId,
+        p_target_cell_id: targetCellId,
+        p_article_id: cleanArtId,
+        p_quantity: quantity,
+        p_notes: notes,
+      });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      if (data && data.success) {
+        useStore.getState().applyCellInventoryDelta(sourceCellId, cleanArtId, data.source_new_quantity);
+        useStore.getState().applyCellInventoryDelta(targetCellId, cleanArtId, data.target_new_quantity);
+        broadcastInventoryDelta(sourceCellId, cleanArtId, data.source_new_quantity, -quantity);
+        broadcastInventoryDelta(targetCellId, cleanArtId, data.target_new_quantity, quantity);
+        scheduleAutoSave();
+        return { 
+          success: true, 
+          sourceNewQty: data.source_new_quantity, 
+          targetNewQty: data.target_new_quantity 
+        };
+      }
+
+      return { success: false, error: 'No se pudo procesar la transferencia.' };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error inesperado durante la transferencia.' };
+    }
+  },
+  saveToCloud: async (): Promise<{ success: boolean; error?: string }> => {
+    set({ syncStatus: 'saving', lastSyncError: null });
     try {
       const state = useStore.getState();
       
       let finalBranches = state.branches;
       let finalArticles = state.articles;
 
-      if (supabase) {
-        // Fetch current cloud state to do a smart 3-way merge!
-        const { data, error: fetchError } = await supabase
-          .from('layout_state')
-          .select('state')
-          .eq('id', 'default-layout')
-          .single();
-          
-        if (!fetchError && data?.state) {
-          const cloudState = data.state;
-          const baseline = baselineState || { branches: [], articles: [] };
-          
-          finalBranches = threeWayMerge(baseline.branches, cloudState.branches || [], state.branches);
-          finalArticles = threeWayMerge(baseline.articles, cloudState.articles || [], state.articles);
-        }
+      if (!supabase) {
+        const err = 'La conexión a Supabase no está configurada.';
+        set({ syncStatus: 'error', lastSyncError: err });
+        return { success: false, error: err };
+      }
 
-        // Collect article IDs that are placed in any rack
-        const placedArticleIds = new Set<string>();
-        for (const b of finalBranches) {
-          for (const r of b.rooms) {
-            const scanRacks = [...r.racks, ...r.areas.flatMap(a => a.racks)];
-            for (const rk of scanRacks) {
-              for (const c of (rk.cells || [])) {
-                if (c.articleId) placedArticleIds.add(c.articleId.trim().toUpperCase());
-                for (const it of (c.items || [])) {
-                  if (it.articleId) placedArticleIds.add(it.articleId.trim().toUpperCase());
-                }
+      const retryAsync = async <T>(fn: () => Promise<T>, maxRetries = 3, delayMs = 1200): Promise<T> => {
+        let lastErr: any;
+        for (let i = 1; i <= maxRetries; i++) {
+          try {
+            return await fn();
+          } catch (err: any) {
+            lastErr = err;
+            console.warn(`[Sync Retry] Intento ${i}/${maxRetries} falló:`, err?.message || err);
+            if (i < maxRetries) {
+              await new Promise(r => setTimeout(r, delayMs * i));
+            }
+          }
+        }
+        throw lastErr;
+      };
+
+      // Fetch current cloud state with retry to do a smart 3-way merge!
+      let cloudState: any = null;
+      try {
+        const fetchRes = await retryAsync(async () => {
+          const { data, error: fetchError } = await supabase!
+            .from('layout_state')
+            .select('state')
+            .eq('id', 'default-layout')
+            .single();
+          if (fetchError && fetchError.code !== 'PGRST116') throw fetchError;
+          return data;
+        }, 2, 1000);
+        cloudState = fetchRes?.state || null;
+      } catch (fErr: any) {
+        console.warn('⚡ [saveToCloud] No se pudo descargar el estado previo para merge, continuando:', fErr?.message);
+      }
+
+      if (cloudState) {
+        const baseline = baselineState || { branches: [], articles: [] };
+        finalBranches = threeWayMerge(baseline.branches, cloudState.branches || [], state.branches);
+        
+        // Smart catalog preservation: Never let threeWayMerge prune master catalog!
+        const cloudArticles: any[] = Array.isArray(cloudState.articles) ? cloudState.articles : [];
+        const cloudMap = new Map<string, any>(cloudArticles.map((ca: any) => [String(ca.id).trim().toUpperCase(), ca]));
+        const baseMap = new Map<string, Article>(state.articles.map(a => [a.id.trim().toUpperCase(), a]));
+        
+        cloudMap.forEach((ca: any, id: string) => {
+          const ex = baseMap.get(id);
+          if (ex) {
+            baseMap.set(id, {
+              ...ex,
+              description: ex.description && ex.description !== '-' ? ex.description : (ca.description || ex.description),
+              stock: (ca.stock && Object.keys(ca.stock).length > 0) ? { ...ex.stock, ...ca.stock } : ex.stock,
+              status: ca.status || ex.status,
+            });
+          } else {
+            baseMap.set(id, ca as Article);
+          }
+        });
+        finalArticles = Array.from(baseMap.values());
+      }
+
+      // Collect article IDs that are placed in any rack (safely check rooms, racks, areas)
+      const placedArticleIds = new Set<string>();
+      for (const b of (finalBranches || [])) {
+        for (const r of (b.rooms || [])) {
+          const scanRacks = [...(r.racks || []), ...((r.areas || []).flatMap(a => a.racks || []))];
+          for (const rk of scanRacks) {
+            for (const c of (rk.cells || [])) {
+              if (c.articleId) placedArticleIds.add(c.articleId.trim().toUpperCase());
+              for (const it of (c.items || [])) {
+                if (it.articleId) placedArticleIds.add(it.articleId.trim().toUpperCase());
               }
             }
           }
         }
+      }
 
-        // Only sync articles with actual stock, placements, or custom status to keep payload fast & light (<1MB)
-        const articlesToSync = finalArticles.filter(a => {
+      // Ultra-lightweight payload: In layout_state, ONLY sync placed articles in racks or locally custom articles.
+      // Master catalog (57,000+ items) is loaded independently via catalog.json / PostgreSQL articles table.
+      // Keeping layout_state ultra-lightweight (<600 KB total) ensures instantaneous, 100% reliable saves even on 3G mobile connections!
+      const articlesToSync = finalArticles
+        .filter(a => {
           const upperId = a.id.trim().toUpperCase();
-          const hasStock = a.stock && Object.keys(a.stock).some(k => (a.stock[k] || 0) !== 0);
           const isPlaced = placedArticleIds.has(upperId);
-          const hasSpecialStatus = a.status && a.status !== 'ACTIVE';
-          return hasStock || isPlaced || hasSpecialStatus;
-        });
+          return isPlaced;
+        })
+        .map(a => ({
+          id: a.id,
+          description: a.description,
+          stock: a.stock,
+          status: a.status || 'ACTIVE',
+          category: a.category,
+          materialType: a.materialType,
+          provider: a.provider
+        }));
 
-        const payload = {
-          branches: finalBranches,
-          articles: articlesToSync,
-          updated_at: new Date().toISOString()
-        };
+      const payload = {
+        branches: finalBranches,
+        articles: articlesToSync,
+        approvedMultiLocations: state.approvedMultiLocations || {},
+        updated_at: new Date().toISOString()
+      };
 
-        const { error } = await supabase
+      // Upsert with retries (protects against Supabase cold starts / momentary mobile network drops)
+      await retryAsync(async () => {
+        const { error } = await supabase!
           .from('layout_state')
           .upsert({ id: 'default-layout', state: payload });
-          
         if (error) throw error;
-        
-        // Update baseline after successful save
-        baselineState = JSON.parse(JSON.stringify({ branches: finalBranches, articles: finalArticles }));
-        
-        // Broadcast immediately over WebSockets to all other connected clients!
+      }, 3, 1500);
+      
+      // Update baseline after successful save
+      baselineState = JSON.parse(JSON.stringify({ branches: finalBranches, articles: finalArticles }));
+      lastLoadedUpdatedAt = payload.updated_at;
+      
+      // Broadcast immediately over WebSockets to all other connected clients!
+      try {
+        broadcastCloudSyncNotify();
         broadcastLayoutUpdate(finalBranches, articlesToSync);
-
-        // Also update local store with merged data in case there were cloud changes we integrated
-        set({ 
-          syncStatus: 'saved', 
-          hasPendingLocalChanges: false, 
-          branches: finalBranches, 
-          articles: finalArticles 
-        });
-      } else {
-        set({ syncStatus: 'error' });
+      } catch (wsErr) {
+        console.warn('⚡ [WebSocket] Broadcast error:', wsErr);
       }
-    } catch (e) {
-      console.error(e);
-      set({ syncStatus: 'error' });
+
+      // Also update local store with merged data in case there were cloud changes we integrated
+      set({ 
+        syncStatus: 'saved', 
+        hasPendingLocalChanges: false, 
+        lastSyncError: null,
+        branches: finalBranches, 
+        articles: finalArticles 
+      });
+
+      return { success: true };
+    } catch (e: any) {
+      const errMsg = e?.message || e?.error_description || (typeof e === 'string' ? e : 'Error al conectar con la base de datos');
+      console.error('⚡ [saveToCloud] Fallo definitivo al guardar:', errMsg, e);
+      set({ syncStatus: 'error', lastSyncError: errMsg });
+      return { success: false, error: errMsg };
     }
   },
-  loadFromCloud: async () => {
-    // PROTECT LOCAL CHANGES: Never overwrite if user has pending unsaved local edits
+  loadFromCloud: async (options?: { force?: boolean }): Promise<{ success: boolean; error?: string }> => {
+    // PROTECT LOCAL CHANGES: Never overwrite if user has pending unsaved local edits unless forced
     const current = useStore.getState();
-    if (current.hasPendingLocalChanges || current.syncStatus === 'saving') {
+    if (!options?.force && (current.hasPendingLocalChanges || current.syncStatus === 'saving')) {
       console.log('⚡ [loadFromCloud] Protegiendo cambios locales pendientes, omitiendo sobreescritura.');
-      return;
+      return { success: false, error: 'Hay cambios locales pendientes' };
     }
 
     try {
-      if (supabase) {
-        const { data, error } = await supabase
-          .from('layout_state')
-          .select('state')
-          .eq('id', 'default-layout')
-          .single();
-        if (error && error.code !== 'PGRST116') throw error; // PGRST116 is not found
+      if (!supabase) {
+        return { success: false, error: 'Supabase no inicializado' };
+      }
+
+      const retryAsync = async <T>(fn: () => Promise<T>, maxRetries = 2, delayMs = 1000): Promise<T> => {
+        let lastErr: any;
+        for (let i = 1; i <= maxRetries; i++) {
+          try {
+            return await fn();
+          } catch (err: any) {
+            lastErr = err;
+            if (i < maxRetries) {
+              await new Promise(r => setTimeout(r, delayMs * i));
+            }
+          }
+        }
+        throw lastErr;
+      };
+
+      let loadedBranches: Branch[] = [];
+      let loadedArticles: Article[] = [];
+      let loadedFromRelational = false;
+
+      // 1. Intentar cargar desde el esquema relacional normalizado (solo en backend relacional local)
+      if (!isSupabaseCloud) {
+        try {
+          const { data: relBranches, error: relError } = await supabase
+            .from('branches')
+            .select(`
+              id, name, width, height,
+              rooms (
+                id, name, level, x, y, width, height, color, is_locked,
+                areas (
+                  id, name, x, y, width, height, color, is_locked,
+                  racks (
+                    id, name, x, y, rotation, width, depth, height, rows, cols, color, is_locked, notes,
+                    cells (
+                      id, row, col, barcode_location, notes,
+                      cell_inventory (
+                        id, article_id, quantity, notes, updated_at
+                      )
+                    )
+                  )
+                ),
+                racks (
+                  id, name, x, y, rotation, width, depth, height, rows, cols, color, is_locked, notes,
+                  cells (
+                    id, row, col, barcode_location, notes,
+                    cell_inventory (
+                      id, article_id, quantity, notes, updated_at
+                    )
+                  )
+                )
+              )
+            `);
+
+          if (!relError && Array.isArray(relBranches) && relBranches.length > 0) {
+            console.log('⚡ [loadFromCloud] Cargando datos directamente desde tablas relacionales Postgres.');
+            
+            const mapCell = (c: any): any => {
+              const inv = c.cell_inventory || [];
+              const items = inv.map((it: any) => ({
+                id: it.id,
+                articleId: it.article_id,
+                quantity: Number(it.quantity) || 0,
+                notes: it.notes,
+                registeredAt: it.updated_at
+              }));
+              const firstItem = items[0];
+              return {
+                id: c.id,
+                row: c.row,
+                col: c.col,
+                barcode_location: c.barcode_location,
+                notes: c.notes,
+                items,
+                articleId: firstItem ? firstItem.articleId : null,
+                quantity: firstItem ? firstItem.quantity : 0
+              };
+            };
+
+            const mapRack = (rk: any): Rack => ({
+              id: rk.id,
+              name: rk.name,
+              x: Number(rk.x) || 0,
+              y: Number(rk.y) || 0,
+              rotation: Number(rk.rotation) || 0,
+              width: Number(rk.width) || 200,
+              depth: Number(rk.depth) || 60,
+              height: Number(rk.height) || 250,
+              rows: Number(rk.rows) || 4,
+              cols: Number(rk.cols) || 5,
+              color: rk.color,
+              isLocked: rk.is_locked,
+              notes: rk.notes,
+              cells: (rk.cells || []).map(mapCell)
+            });
+
+            loadedBranches = relBranches.map((b: any) => ({
+              id: b.id,
+              name: b.name,
+              width: Number(b.width) || 2000,
+              height: Number(b.height) || 1500,
+              rooms: (b.rooms || []).map((r: any) => ({
+                id: r.id,
+                name: r.name,
+                level: Number(r.level) || 0,
+                x: Number(r.x) || 0,
+                y: Number(r.y) || 0,
+                width: Number(r.width) || 1000,
+                height: Number(r.height) || 800,
+                color: r.color,
+                isLocked: r.is_locked,
+                areas: (r.areas || []).map((a: any) => ({
+                  id: a.id,
+                  name: a.name,
+                  x: Number(a.x) || 0,
+                  y: Number(a.y) || 0,
+                  width: Number(a.width) || 400,
+                  height: Number(a.height) || 300,
+                  color: a.color || 'rgba(255, 255, 0, 0.2)',
+                  isLocked: a.is_locked,
+                  racks: (a.racks || []).map(mapRack)
+                })),
+                racks: (r.racks || []).map(mapRack)
+              }))
+            }));
+
+            loadedFromRelational = true;
+          }
+        } catch (relEx) {
+          console.warn('⚡ [loadFromCloud] Tablas relacionales no disponibles aún, usando fallback JSON:', relEx);
+        }
+      }
+
+      // 2. Cargar desde layout_state (primario en Supabase Cloud / réplica unificada)
+      if (!loadedFromRelational) {
+        const { data, error } = await retryAsync(async () => {
+          return await supabase!
+            .from('layout_state')
+            .select('state')
+            .eq('id', 'default-layout')
+            .single();
+        }, 2, 1000);
+
+        if (error && error.code !== 'PGRST116') throw error;
         if (data && data.state) {
-          const loadedBranches = data.state.branches || [];
-          const loadedArticles: Article[] = data.state.articles || [];
-          const currentArticles = useStore.getState().articles;
-          
-          let finalArticles = currentArticles;
-          if (currentArticles.length === 0) {
-            // If memory was empty, load the master catalog and merge cloud stock
-            try {
-              let res: Response | null = null;
-              for (const p of ['/catalog.json', './catalog.json', 'catalog.json']) {
-                try {
-                  const r = await fetch(p);
-                  if (r.ok) { res = r; break; }
-                } catch { /* next */ }
-              }
-              if (res && res.ok) {
-                const catalogData: Article[] = await res.json();
-                const cloudMap = new Map(loadedArticles.map((a: Article) => [a.id.trim().toUpperCase(), a]));
-                finalArticles = catalogData.map(art => {
-                  const cloudItem = cloudMap.get(art.id.trim().toUpperCase());
-                  if (cloudItem) {
+          const remoteUpdatedAt = data.state.updated_at;
+          const currentStore = useStore.getState();
+          if (!options?.force && !currentStore.hasPendingLocalChanges && remoteUpdatedAt && remoteUpdatedAt === lastLoadedUpdatedAt && currentStore.branches.length > 0) {
+            return { success: true };
+          }
+          lastLoadedUpdatedAt = remoteUpdatedAt || null;
+          loadedBranches = data.state.branches || [];
+          loadedArticles = data.state.articles || [];
+          if (data.state.approvedMultiLocations) {
+            set({ approvedMultiLocations: data.state.approvedMultiLocations });
+          }
+        }
+      } else {
+        try {
+          const { data: lsData } = await supabase!
+            .from('layout_state')
+            .select('state')
+            .eq('id', 'default-layout')
+            .single();
+          if (lsData?.state?.approvedMultiLocations) {
+            set({ approvedMultiLocations: lsData.state.approvedMultiLocations });
+          }
+        } catch { /* fallback to local approvedMultiLocations */ }
+      }
+
+      if (loadedBranches.length > 0 || loadedArticles.length > 0) {
+        let currentArticles = useStore.getState().articles;
+        
+        if (currentArticles.length < 50000) {
+          // Load master catalog if memory was empty or partial
+          try {
+            let res: Response | null = null;
+            for (const p of ['/catalog.json', './catalog.json', 'catalog.json']) {
+              try {
+                const r = await fetch(p);
+                if (r.ok) { res = r; break; }
+              } catch { /* next */ }
+            }
+            if (res && res.ok) {
+              const catalogData: Article[] = await res.json();
+              if (currentArticles.length === 0) {
+                currentArticles = catalogData;
+              } else {
+                const currMap = new Map(currentArticles.map(a => [a.id.trim().toUpperCase(), a]));
+                currentArticles = catalogData.map(art => {
+                  const existing = currMap.get(art.id.trim().toUpperCase());
+                  if (existing) {
                     return {
                       ...art,
-                      stock: Object.keys(cloudItem.stock || {}).length > 0 ? cloudItem.stock : art.stock,
-                      status: cloudItem.status || art.status,
+                      stock: (existing.stock && Object.keys(existing.stock).length > 0) ? { ...(art.stock || {}), ...existing.stock } : art.stock,
+                      status: existing.status || art.status,
                     };
                   }
                   return art;
                 });
-              } else {
-                finalArticles = loadedArticles;
               }
-            } catch {
-              finalArticles = loadedArticles;
             }
-          } else {
-            const cloudMap = new Map(loadedArticles.map((a: Article) => [a.id.trim().toUpperCase(), a]));
-            finalArticles = currentArticles.map(art => {
-              const cloudItem = cloudMap.get(art.id.trim().toUpperCase());
-              if (cloudItem) {
-                return {
-                  ...art,
-                  stock: Object.keys(cloudItem.stock || {}).length > 0 ? cloudItem.stock : art.stock,
-                  status: cloudItem.status || art.status,
-                };
-              }
-              return art;
-            });
+          } catch (err) {
+            console.warn('Fallback loadCatalog in loadFromCloud error:', err);
           }
-          
-          baselineState = JSON.parse(JSON.stringify({ branches: loadedBranches, articles: finalArticles }));
-          
-          set({ 
-            branches: loadedBranches,
-            articles: finalArticles
-          });
         }
+
+        const cloudMap = new Map(loadedArticles.map((a: Article) => [a.id.trim().toUpperCase(), a]));
+        const finalArticles = currentArticles.map(art => {
+          const cloudItem = cloudMap.get(art.id.trim().toUpperCase());
+          if (cloudItem) {
+            return {
+              ...art,
+              description: art.description && art.description !== '-' ? art.description : cloudItem.description,
+              stock: Object.keys(cloudItem.stock || {}).length > 0 ? { ...(art.stock || {}), ...cloudItem.stock } : art.stock,
+              status: cloudItem.status || art.status,
+            };
+          }
+          return art;
+        });
+        
+        const currentBranches = useStore.getState().branches;
+        const currentHasPending = useStore.getState().hasPendingLocalChanges;
+
+        let finalBranchesToSet = loadedBranches;
+
+        // PROTECT LOCAL CHANGES: If current local branches have edits not yet in cloud, merge them!
+        if (currentBranches && currentBranches.length > 0 && !options?.force) {
+          const baseline = baselineState?.branches || loadedBranches;
+          // Merge local modifications against loaded branches
+          const merged = threeWayMerge(baseline, loadedBranches, currentBranches);
+          
+          const hasLocalDifference = JSON.stringify(merged) !== JSON.stringify(loadedBranches);
+          if (hasLocalDifference || currentHasPending) {
+            console.log('⚡ [loadFromCloud] Detectadas modificaciones locales no guardadas en la nube. Protegiendo datos y programando guardado automático.');
+            finalBranchesToSet = merged;
+            // Schedule auto-save so these local changes are committed to cloud
+            scheduleAutoSave(2000);
+          }
+        }
+
+        baselineState = JSON.parse(JSON.stringify({ branches: loadedBranches, articles: finalArticles }));
+        
+        set({ 
+          branches: finalBranchesToSet,
+          articles: finalArticles,
+          hasPendingLocalChanges: (JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches)),
+          lastSyncError: null
+        });
+        return { success: true };
       }
-    } catch (e) {
-      console.error(e);
+      return { success: true };
+    } catch (e: any) {
+      const errMsg = e?.message || 'Error al conectar con la base de datos';
+      console.error('[loadFromCloud] Error:', errMsg, e);
+      set({ lastSyncError: errMsg });
+      return { success: false, error: errMsg };
     }
   },
   loadCatalog: async () => {
@@ -822,7 +1678,14 @@ export const useStore = create<WMSStore>()(
             if (existing) {
               return {
                 ...item,
-                stock: Object.keys(existing.stock || {}).length > 0 ? existing.stock : item.stock,
+                ...existing,
+                codeStatus: existing.codeStatus || item.codeStatus,
+                codeStatusDesc: existing.codeStatusDesc || item.codeStatusDesc,
+                codeStatusObs: existing.codeStatusObs || item.codeStatusObs,
+                warehouseType: existing.warehouseType || item.warehouseType,
+                almacenCode: existing.almacenCode || item.almacenCode,
+                dpto: existing.dpto || item.dpto,
+                stock: (existing.stock && Object.keys(existing.stock).length > 0) ? { ...item.stock, ...existing.stock } : item.stock,
                 status: existing.status || item.status,
                 description: existing.description && existing.description !== '-' ? existing.description : item.description,
               };
@@ -872,6 +1735,7 @@ export const useStore = create<WMSStore>()(
     name: 'wms-cad-storage',
     partialize: (state) => ({
       branches: state.branches,
+      hasPendingLocalChanges: state.hasPendingLocalChanges,
       activeBranchId: state.activeBranchId,
       activeRoomId: state.activeRoomId,
       activeRackId: state.activeRackId,
@@ -882,6 +1746,7 @@ export const useStore = create<WMSStore>()(
       currentUserRole: state.currentUserRole,
       userBranchScope: state.userBranchScope,
       viewMode: state.viewMode,
+      approvedMultiLocations: state.approvedMultiLocations,
     }),
   }
 ));

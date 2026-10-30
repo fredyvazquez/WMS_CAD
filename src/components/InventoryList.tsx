@@ -4,31 +4,33 @@ import {
   Search, Plus, Minus, PackageOpen, ArrowUpDown, Map as MapIcon, 
   Trash2, AlertTriangle, CheckCircle2, Layers, Check, ShieldAlert,
   Camera, LayoutGrid, Table as TableIcon, ChevronDown, ChevronUp, X,
-  ChevronsUpDown, ChevronsDownUp
+  ChevronsUpDown, ChevronsDownUp, Printer, Clock, ClipboardCheck
 } from 'lucide-react';
 import { CameraScanner } from './CameraScanner';
+import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from '../utils/codeStatus';
+import { printArticleLabel } from '../utils/barcodeGenerator';
 
 interface InventoryListProps {
-  onNavigateToMap: () => void;
+  onNavigateToMap?: () => void;
 }
 
-type SortKey = 'branchName' | 'articleId' | 'description' | 'totalQuantity' | 'locationsCount';
+type SortKey = 'branchName' | 'articleId' | 'description' | 'totalQuantity' | 'locationsCount' | 'theoreticalQuantity' | 'difference';
 
-export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap }) => {
+export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap: _onNavigateToMap }) => {
   const { 
     branches, 
     articles, 
     userBranchScope, 
     updateCellItemQuantity, 
     removeCellItem,
-    setActiveBranch, 
-    setActiveRoom, 
-    setSelectedShapeId, 
-    setActiveRack 
+    approvedMultiLocations,
+    toggleApproveMultiLocation,
+    isMultiLocationApproved
   } = useStore();
 
   const [searchFilter, setSearchFilter] = useState('');
-  const [filterMode, setFilterMode] = useState<'ALL' | 'DUPLICATES'>('ALL');
+  const [filterMode, setFilterMode] = useState<'ALL' | 'DUPLICATES' | 'PENDING' | 'MATCH'>('ALL');
+  const [duplicatesSubFilter, setDuplicatesSubFilter] = useState<'ALL' | 'PENDING' | 'APPROVED'>('ALL');
   const [sortConfig, setSortConfig] = useState<{ key: SortKey, direction: 'asc' | 'desc' } | null>({ key: 'locationsCount', direction: 'desc' });
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
   
@@ -66,6 +68,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
     quantity: number;
     cellRow: number;
     cellCol: number;
+    registeredAt?: string;
   };
 
   type GroupedItem = {
@@ -73,7 +76,13 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
     branchName: string;
     articleId: string;
     description: string;
+    codeStatus?: string;
+    codeStatusDesc?: string;
+    codeStatusObs?: string;
+    warehouseType?: string;
     totalQuantity: number;
+    theoreticalQuantity: number;
+    difference: number;
     locations: Location[];
   };
 
@@ -93,6 +102,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
       : branches;
 
     visibleBranches.forEach(branch => {
+      const bName = branch.name.toUpperCase();
       branch.rooms.forEach(room => {
         const processRack = (rack: any) => {
           if (!rack.cells) return;
@@ -104,18 +114,40 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
               const key = `${branch.id}-${item.articleId}`;
               
               if (!map.has(key)) {
+                let theoreticalStock = 0;
+                if (articleData?.stock) {
+                  if (bName.includes('CELAYA') && articleData.stock['CELAYA'] !== undefined) {
+                    theoreticalStock = Number(articleData.stock['CELAYA']) || 0;
+                  } else if (bName.includes('LEON') && (articleData.stock['BODEGA LEON'] !== undefined || articleData.stock['LEON'] !== undefined)) {
+                    theoreticalStock = Number(articleData.stock['BODEGA LEON'] !== undefined ? articleData.stock['BODEGA LEON'] : articleData.stock['LEON']) || 0;
+                  } else if ((bName.includes('QUERETARO') || bName.includes('QRO')) && (articleData.stock['BODEGA QRO'] !== undefined || articleData.stock['QRO'] !== undefined)) {
+                    theoreticalStock = Number(articleData.stock['BODEGA QRO'] !== undefined ? articleData.stock['BODEGA QRO'] : articleData.stock['QRO']) || 0;
+                  } else if (articleData.stock[branch.name] !== undefined) {
+                    theoreticalStock = Number(articleData.stock[branch.name]) || 0;
+                  } else if (articleData.stock['EXISTENCIA'] !== undefined) {
+                    theoreticalStock = Number(articleData.stock['EXISTENCIA']) || 0;
+                  }
+                }
+
                 map.set(key, {
                   branchId: branch.id,
                   branchName: branch.name,
                   articleId: item.articleId,
                   description: articleData?.description || 'Desconocido',
+                  codeStatus: articleData?.codeStatus,
+                  codeStatusDesc: articleData?.codeStatusDesc,
+                  codeStatusObs: articleData?.codeStatusObs,
+                  warehouseType: articleData?.warehouseType,
                   totalQuantity: 0,
+                  theoreticalQuantity: theoreticalStock,
+                  difference: 0,
                   locations: []
                 });
               }
               
               const group = map.get(key)!;
               group.totalQuantity += (item.quantity || 1);
+              group.difference = group.totalQuantity - group.theoreticalQuantity;
               group.locations.push({
                 roomId: room.id,
                 roomName: room.name,
@@ -125,7 +157,8 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                 locationLabel: `${rack.name} - F${cell.row + 1} C${cell.col + 1}`,
                 quantity: item.quantity || 1,
                 cellRow: cell.row,
-                cellCol: cell.col
+                cellCol: cell.col,
+                registeredAt: item.registeredAt || cell.registeredAt
               });
             });
           });
@@ -144,21 +177,54 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
     return inventoryItems.filter(i => i.locations.length > 1).length;
   }, [inventoryItems]);
 
-  const singleCount = useMemo(() => {
-    return inventoryItems.filter(i => i.locations.length === 1).length;
-  }, [inventoryItems]);
+  const duplicateApprovedCount = useMemo(() => {
+    if (!approvedMultiLocations) return 0;
+    return inventoryItems.filter(i => {
+      if (i.locations.length <= 1) return false;
+      const key = `${i.branchId}-${i.articleId.trim().toUpperCase()}`;
+      return !!approvedMultiLocations[key];
+    }).length;
+  }, [inventoryItems, approvedMultiLocations]);
+
+  const duplicatePendingCount = useMemo(() => {
+    return Math.max(0, duplicateCount - duplicateApprovedCount);
+  }, [duplicateCount, duplicateApprovedCount]);
 
   const totalPieces = useMemo(() => {
     return inventoryItems.reduce((acc, i) => acc + i.totalQuantity, 0);
+  }, [inventoryItems]);
+
+  const totalTheoreticalPieces = useMemo(() => {
+    return inventoryItems.reduce((acc, i) => acc + i.theoreticalQuantity, 0);
+  }, [inventoryItems]);
+
+  const pendingCount = useMemo(() => {
+    return inventoryItems.filter(i => i.totalQuantity < i.theoreticalQuantity).length;
+  }, [inventoryItems]);
+
+  const matchCount = useMemo(() => {
+    return inventoryItems.filter(i => i.totalQuantity === i.theoreticalQuantity && i.theoreticalQuantity > 0).length;
   }, [inventoryItems]);
 
   // Filter and sort
   const sortedAndFilteredItems = useMemo(() => {
     let result: GroupedItem[] = inventoryItems;
 
-    // Filter by duplicates tab
+    // Filter by tab
     if (filterMode === 'DUPLICATES') {
-      result = result.filter(i => i.locations.length > 1);
+      result = result.filter(i => {
+        if (i.locations.length <= 1) return false;
+        if (duplicatesSubFilter === 'ALL') return true;
+        const key = `${i.branchId}-${i.articleId.trim().toUpperCase()}`;
+        const isApproved = !!(approvedMultiLocations && approvedMultiLocations[key]);
+        if (duplicatesSubFilter === 'PENDING') return !isApproved;
+        if (duplicatesSubFilter === 'APPROVED') return isApproved;
+        return true;
+      });
+    } else if (filterMode === 'PENDING') {
+      result = result.filter(i => i.totalQuantity < i.theoreticalQuantity);
+    } else if (filterMode === 'MATCH') {
+      result = result.filter(i => i.totalQuantity === i.theoreticalQuantity && i.theoreticalQuantity > 0);
     }
 
     // Apply column filters
@@ -210,7 +276,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
     }
 
     return result;
-  }, [inventoryItems, filterMode, searchFilter, sortConfig, columnFilters]);
+  }, [inventoryItems, filterMode, duplicatesSubFilter, approvedMultiLocations, searchFilter, sortConfig, columnFilters]);
 
   const requestSort = (key: SortKey) => {
     let direction: 'asc' | 'desc' = 'asc';
@@ -281,18 +347,18 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
   };
 
   return (
-    <div className="w-full h-full p-2.5 sm:p-4 md:p-8 bg-slate-100 overflow-y-auto pb-36">
-      <div className="max-w-7xl mx-auto space-y-3 sm:space-y-4 md:space-y-6">
+    <div className="w-full max-w-full h-full p-2 sm:p-4 md:p-8 bg-slate-100 overflow-y-auto overflow-x-hidden pb-36">
+      <div className="max-w-7xl mx-auto space-y-2.5 sm:space-y-4 md:space-y-6 w-full max-w-full overflow-x-hidden">
         
         {/* Header and Search */}
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2.5 sm:gap-4">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2 sm:gap-4">
           <div className="flex items-center justify-between w-full md:w-auto">
             <div>
-              <h1 className="text-lg sm:text-2xl md:text-3xl font-black text-slate-800 flex items-center gap-2">
-                <PackageOpen size={26} className="text-blue-600 shrink-0" />
+              <h1 className="text-base sm:text-2xl md:text-3xl font-black text-slate-800 flex items-center gap-1.5 sm:gap-2">
+                <PackageOpen size={22} className="text-blue-600 shrink-0 sm:w-[26px] sm:h-[26px]" />
                 <span>Inventario en Ubicaciones</span>
               </h1>
-              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
+              <p className="text-[10px] sm:text-xs text-slate-500 mt-0.5">
                 Auditoría y control de existencias físicas por celda.
               </p>
             </div>
@@ -300,7 +366,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
             {/* Mobile Toggle for KPIs */}
             <button
               onClick={() => setShowKpis(!showKpis)}
-              className="md:hidden flex items-center gap-1 text-[11px] font-bold text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 shadow-2xs"
+              className="md:hidden flex items-center gap-1 text-[11px] font-bold text-slate-600 bg-white px-2 py-1 rounded-lg border border-slate-200 shadow-2xs"
             >
               <span>{showKpis ? 'Ocultar' : 'Resumen'}</span>
               {showKpis ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
@@ -339,94 +405,126 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
 
         {/* Audit KPI Cards (Collapsible on mobile) */}
         {showKpis && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3">
+          <div className="flex sm:grid sm:grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-3 overflow-x-auto no-scrollbar pb-1 snap-x">
             {/* Total Unique Articles */}
             <div 
               onClick={() => setFilterMode('ALL')}
-              className={`cursor-pointer p-2.5 sm:p-3.5 rounded-xl border transition-all ${
+              className={`cursor-pointer p-2 sm:p-3.5 rounded-xl border transition-all shrink-0 min-w-[120px] sm:min-w-0 snap-start ${
                 filterMode === 'ALL' 
                   ? 'bg-blue-50/90 border-blue-400 shadow-xs ring-2 ring-blue-400/30' 
                   : 'bg-white border-slate-200 hover:border-slate-300 shadow-2xs'
               }`}
             >
               <div className="flex items-center justify-between mb-0.5">
-                <span className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wide">
-                  Artículos
+                <span className="text-[9px] sm:text-xs font-bold text-slate-500 uppercase tracking-wide">
+                  En Racks
                 </span>
-                <Layers size={15} className="text-blue-600" />
+                <Layers size={13} className="text-blue-600 sm:w-[15px] sm:h-[15px]" />
               </div>
-              <div className="text-lg sm:text-2xl font-black text-slate-800">
+              <div className="text-base sm:text-2xl font-black text-slate-800">
                 {inventoryItems.length}
               </div>
-              <div className="hidden sm:block text-[11px] text-slate-500 mt-0.5">
-                Códigos con stock en rack
+              <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
+                Artículos ubicados
               </div>
             </div>
 
             {/* Total Physical Pieces */}
-            <div className="p-2.5 sm:p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
+            <div className="p-2 sm:p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs shrink-0 min-w-[120px] sm:min-w-0 snap-start">
               <div className="flex items-center justify-between mb-0.5">
-                <span className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wide">
-                  Piezas Físicas
+                <span className="text-[9px] sm:text-xs font-bold text-slate-500 uppercase tracking-wide">
+                  Físico (Racks)
                 </span>
-                <PackageOpen size={15} className="text-indigo-600" />
+                <PackageOpen size={13} className="text-emerald-600 sm:w-[15px] sm:h-[15px]" />
               </div>
-              <div className="text-lg sm:text-2xl font-black text-slate-800">
+              <div className="text-base sm:text-2xl font-black text-emerald-700">
                 {totalPieces}
               </div>
-              <div className="hidden sm:block text-[11px] text-slate-500 mt-0.5">
-                Existencia total contada
+              <div className="text-[10px] sm:text-[11px] text-emerald-600 font-medium mt-0.5 truncate">
+                Existencia contada
               </div>
             </div>
 
-            {/* Single Location (OK) */}
-            <div className="p-2.5 sm:p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
+            {/* Total Theoretical Pieces */}
+            <div className="p-2 sm:p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs shrink-0 min-w-[120px] sm:min-w-0 snap-start">
               <div className="flex items-center justify-between mb-0.5">
-                <span className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wide">
-                  Ubicación Única
+                <span className="text-[9px] sm:text-xs font-bold text-slate-500 uppercase tracking-wide">
+                  Teórico (Kardex)
                 </span>
-                <CheckCircle2 size={15} className="text-emerald-600" />
+                <ClipboardCheck size={13} className="text-blue-600 sm:w-[15px] sm:h-[15px]" />
               </div>
-              <div className="text-lg sm:text-2xl font-black text-emerald-700">
-                {singleCount}
+              <div className="text-base sm:text-2xl font-black text-blue-700">
+                {totalTheoreticalPieces}
               </div>
-              <div className="text-[10px] sm:text-[11px] text-emerald-600 font-medium mt-0.5">
-                ✓ Sin duplicados
+              <div className="text-[10px] sm:text-[11px] text-blue-600 font-medium mt-0.5 truncate">
+                Saldo contable ERP
+              </div>
+            </div>
+
+            {/* Pending to Count / Place */}
+            <div 
+              onClick={() => setFilterMode('PENDING')}
+              className={`cursor-pointer p-2 sm:p-3.5 rounded-xl border transition-all shrink-0 min-w-[120px] sm:min-w-0 snap-start ${
+                filterMode === 'PENDING'
+                  ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400 shadow-sm'
+                  : pendingCount > 0
+                    ? 'bg-amber-50/80 border-amber-300 hover:border-amber-400 shadow-2xs'
+                    : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-0.5">
+                <span className="text-[9px] sm:text-xs font-bold text-amber-800 uppercase tracking-wide flex items-center gap-1">
+                  <Clock size={11} className="text-amber-600 sm:w-[12px] sm:h-[12px]" />
+                  Por Ubicar
+                </span>
+                {pendingCount > 0 && (
+                  <span className="animate-pulse flex h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full bg-amber-500" />
+                )}
+              </div>
+              <div className="text-base sm:text-2xl font-black text-amber-700">
+                {pendingCount}
+              </div>
+              <div className="text-[10px] sm:text-[11px] text-amber-700 font-medium mt-0.5 truncate">
+                {pendingCount > 0 ? 'Físico < Teórico' : 'Todo ubicado'}
               </div>
             </div>
 
             {/* Repeated Codes (Auditing Required!) */}
             <div 
               onClick={() => setFilterMode('DUPLICATES')}
-              className={`cursor-pointer p-2.5 sm:p-3.5 rounded-xl border transition-all ${
+              className={`cursor-pointer p-2 sm:p-3.5 rounded-xl border transition-all shrink-0 min-w-[130px] sm:min-w-0 snap-start ${
                 duplicateCount > 0 
                   ? filterMode === 'DUPLICATES'
-                    ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400 shadow-sm'
-                    : 'bg-amber-50/90 border-amber-300 hover:border-amber-400 shadow-2xs'
+                    ? 'bg-rose-100 border-rose-500 ring-2 ring-rose-400 shadow-sm'
+                    : 'bg-rose-50/80 border-rose-200 hover:border-rose-300 shadow-2xs'
                   : 'bg-white border-slate-200'
               }`}
             >
               <div className="flex items-center justify-between mb-0.5">
-                <span className="text-[10px] sm:text-xs font-bold text-amber-800 uppercase tracking-wide flex items-center gap-1">
-                  <AlertTriangle size={12} className="text-amber-600" />
+                <span className="text-[9px] sm:text-xs font-bold text-rose-800 uppercase tracking-wide flex items-center gap-1">
+                  <AlertTriangle size={11} className="text-rose-600 sm:w-[12px] sm:h-[12px]" />
                   Repetidos
                 </span>
-                {duplicateCount > 0 && (
-                  <span className="animate-pulse flex h-2 w-2 rounded-full bg-amber-500" />
+                {duplicatePendingCount > 0 && (
+                  <span className="animate-pulse flex h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full bg-rose-500" />
                 )}
               </div>
-              <div className="flex items-baseline gap-1.5">
-                <span className={`text-lg sm:text-2xl font-black ${duplicateCount > 0 ? 'text-amber-700' : 'text-slate-400'}`}>
+              <div className="flex items-baseline gap-1.5 flex-wrap">
+                <span className={`text-base sm:text-2xl font-black ${duplicateCount > 0 ? 'text-rose-700' : 'text-slate-400'}`}>
                   {duplicateCount}
                 </span>
-                {duplicateCount > 0 && (
-                  <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-amber-200 text-amber-900">
-                    Por Auditar
+                {duplicateApprovedCount > 0 && (
+                  <span className="text-[9px] sm:text-xs font-bold text-emerald-800 bg-emerald-100/90 px-1 py-0.2 rounded border border-emerald-300">
+                    {duplicateApprovedCount} OK
                   </span>
                 )}
               </div>
-              <div className={`text-[10px] sm:text-[11px] mt-0.5 font-bold ${duplicateCount > 0 ? 'text-amber-800' : 'text-slate-400'}`}>
-                {duplicateCount > 0 ? '👉 Clic para filtrar' : 'Todo en orden'}
+              <div className={`text-[10px] sm:text-[11px] mt-0.5 font-bold truncate ${duplicatePendingCount > 0 ? 'text-rose-800' : duplicateCount > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                {duplicatePendingCount > 0 
+                  ? `${duplicatePendingCount} por auditar` 
+                  : duplicateCount > 0 
+                    ? '✓ Todos validados' 
+                    : 'Todo en orden'}
               </div>
             </div>
           </div>
@@ -434,10 +532,10 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
 
         {/* Filter Tabs Bar & Layout Toggle */}
         <div className="flex items-center justify-between flex-wrap gap-2 pt-0.5">
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar py-0.5 w-full sm:w-auto shrink-0 pb-0.5">
             <button
               onClick={() => setFilterMode('ALL')}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all ${
                 filterMode === 'ALL'
                   ? 'bg-slate-800 text-white shadow-xs'
                   : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
@@ -450,31 +548,69 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
             </button>
 
             <button
-              onClick={() => setFilterMode('DUPLICATES')}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${
-                filterMode === 'DUPLICATES'
+              onClick={() => setFilterMode('PENDING')}
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all ${
+                filterMode === 'PENDING'
                   ? 'bg-amber-600 text-white shadow-xs ring-2 ring-amber-400/50'
-                  : duplicateCount > 0
+                  : pendingCount > 0
                     ? 'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-300'
                     : 'bg-white text-slate-400 border border-slate-200'
               }`}
             >
-              <AlertTriangle size={13} className={filterMode === 'DUPLICATES' ? 'text-white' : 'text-amber-600'} />
+              <Clock size={13} className={filterMode === 'PENDING' ? 'text-white' : 'text-amber-600'} />
+              <span>Por Ubicar</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] sm:text-xs font-black ${
+                filterMode === 'PENDING' ? 'bg-amber-700 text-white' : 'bg-amber-200 text-amber-900'
+              }`}>
+                {pendingCount}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setFilterMode('MATCH')}
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all ${
+                filterMode === 'MATCH'
+                  ? 'bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-400/50'
+                  : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'
+              }`}
+            >
+              <CheckCircle2 size={13} className={filterMode === 'MATCH' ? 'text-white' : 'text-emerald-600'} />
+              <span>Cuadrados</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] sm:text-xs ${
+                filterMode === 'MATCH' ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-600'
+              }`}>
+                {matchCount}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setFilterMode('DUPLICATES')}
+              className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap transition-all ${
+                filterMode === 'DUPLICATES'
+                  ? 'bg-rose-600 text-white shadow-xs ring-2 ring-rose-400/50'
+                  : duplicatePendingCount > 0
+                    ? 'bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-300'
+                    : duplicateCount > 0
+                    ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-300'
+                    : 'bg-white text-slate-400 border border-slate-200'
+              }`}
+            >
+              <AlertTriangle size={13} className={filterMode === 'DUPLICATES' ? 'text-white' : duplicatePendingCount > 0 ? 'text-rose-600' : 'text-emerald-600'} />
               <span>Repetidos</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] sm:text-xs font-black ${
                 filterMode === 'DUPLICATES' 
-                  ? 'bg-amber-700 text-white' 
-                  : duplicateCount > 0 
-                    ? 'bg-amber-200 text-amber-900' 
-                    : 'bg-slate-100 text-slate-500'
+                  ? 'bg-rose-700 text-white' 
+                  : duplicatePendingCount > 0 
+                    ? 'bg-rose-200 text-rose-900' 
+                    : 'bg-emerald-100 text-emerald-800'
               }`}>
-                {duplicateCount}
+                {duplicatePendingCount > 0 ? `${duplicatePendingCount} pend.` : `${duplicateCount}`}
               </span>
             </button>
           </div>
 
           {/* Quick Collapse / Expand & View Mode Toggle */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 w-full sm:w-auto">
             {(duplicateCount > 0 || collapsedItems.size > 0) && (
               <button
                 type="button"
@@ -500,31 +636,72 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
             <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200 shadow-2xs">
               <button
                 onClick={() => setViewLayout('cards')}
-              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold transition-all ${
-                viewLayout === 'cards' 
-                  ? 'bg-blue-600 text-white shadow-2xs' 
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-              title="Vista de Tarjetas (Recomendado para celular)"
-            >
-              <LayoutGrid size={13} />
-              <span>Tarjetas</span>
-            </button>
-            <button
-              onClick={() => setViewLayout('table')}
-              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold transition-all ${
-                viewLayout === 'table' 
-                  ? 'bg-blue-600 text-white shadow-2xs' 
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-              title="Vista de Tabla completa"
-            >
-              <TableIcon size={13} />
-              <span>Tabla</span>
-            </button>
+                className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold transition-all ${
+                  viewLayout === 'cards' 
+                    ? 'bg-blue-600 text-white shadow-2xs' 
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+                title="Vista de Tarjetas (Recomendado para celular)"
+              >
+                <LayoutGrid size={13} />
+                <span>Tarjetas</span>
+              </button>
+              <button
+                onClick={() => setViewLayout('table')}
+                className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold transition-all ${
+                  viewLayout === 'table' 
+                    ? 'bg-blue-600 text-white shadow-2xs' 
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+                title="Vista de Tabla completa"
+              >
+                <TableIcon size={13} />
+                <span>Tabla</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+
+        {/* Sub-filter bar when in DUPLICATES tab */}
+        {filterMode === 'DUPLICATES' && duplicateCount > 0 && (
+          <div className="flex items-center gap-1.5 sm:gap-2 bg-white p-1.5 sm:p-2 rounded-xl border border-slate-200 shadow-2xs overflow-x-auto no-scrollbar whitespace-nowrap">
+            <span className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-wider pl-1 shrink-0">
+              Filtro:
+            </span>
+            <button
+              onClick={() => setDuplicatesSubFilter('ALL')}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                duplicatesSubFilter === 'ALL' 
+                  ? 'bg-slate-800 text-white shadow-2xs' 
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Todos ({duplicateCount})
+            </button>
+            <button
+              onClick={() => setDuplicatesSubFilter('PENDING')}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                duplicatesSubFilter === 'PENDING' 
+                  ? 'bg-rose-600 text-white shadow-2xs' 
+                  : 'bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-200'
+              }`}
+            >
+              <AlertTriangle size={12} className={duplicatesSubFilter === 'PENDING' ? 'text-white' : 'text-rose-600'} />
+              <span>Pendientes ({duplicatePendingCount})</span>
+            </button>
+            <button
+              onClick={() => setDuplicatesSubFilter('APPROVED')}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                duplicatesSubFilter === 'APPROVED' 
+                  ? 'bg-emerald-600 text-white shadow-2xs' 
+                  : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200'
+              }`}
+            >
+              <CheckCircle2 size={12} className={duplicatesSubFilter === 'APPROVED' ? 'text-white' : 'text-emerald-600'} />
+              <span>Validados ({duplicateApprovedCount})</span>
+            </button>
+          </div>
+        )}
 
         {/* Informational Banner for Duplicate Auditing (Dismissible) */}
         {filterMode === 'DUPLICATES' && duplicateCount > 0 && !bannerDismissed && (
@@ -532,7 +709,9 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
             <div className="flex items-start gap-2 min-w-0">
               <ShieldAlert size={17} className="text-amber-600 shrink-0 mt-0.5" />
               <div className="leading-snug">
-                <strong>Auditoría ({duplicateCount}):</strong> Artículos registrados en 2 o más ubicaciones. Verifica en piso y usa el botón rojo <strong>"Quitar"</strong> para descartar la celda incorrecta.
+                <strong>Auditoría de Ubicaciones Repetidas:</strong> Artículos registrados en 2 o más celdas físicas.
+                Si una celda es errónea por doble captura, usa el botón rojo <strong>"Quitar"</strong>.
+                Si es legítimo que el artículo esté repartido en varios racks, pulsa <strong>"Está bien"</strong> para validarlo.
               </div>
             </div>
             <button
@@ -566,6 +745,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
             ) : (
               sortedAndFilteredItems.map((item, idx) => {
                 const isDuplicate = item.locations.length > 1;
+                const isApproved = isMultiLocationApproved(item.branchId, item.articleId);
                 const itemKey = `${item.branchId}-${item.articleId}`;
                 const isCollapsed = collapsedItems.has(itemKey);
 
@@ -574,7 +754,9 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                     key={`${item.branchId}-${item.articleId}-${idx}`}
                     className={`rounded-xl border bg-white shadow-xs p-3.5 space-y-2.5 transition-all ${
                       isDuplicate 
-                        ? 'border-amber-300 ring-1 ring-amber-300/40 bg-amber-50/15' 
+                        ? isApproved
+                          ? 'border-emerald-300 ring-1 ring-emerald-300/40 bg-emerald-50/15'
+                          : 'border-amber-300 ring-1 ring-amber-300/40 bg-amber-50/15' 
                         : 'border-slate-200 hover:border-slate-300'
                     }`}
                   >
@@ -582,24 +764,85 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                     <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono font-black text-slate-900 text-base sm:text-lg tracking-tight select-all">
-                            {item.articleId}
-                          </span>
-                          {isDuplicate ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleItemCollapse(itemKey)}
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black border transition-all active:scale-95 cursor-pointer ${
-                                isCollapsed 
-                                  ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' 
-                                  : 'bg-amber-100 text-amber-900 border-amber-300'
-                              }`}
-                              title={isCollapsed ? "Ver ubicaciones" : "Ocultar ubicaciones"}
+                          <button
+                            type="button"
+                            onClick={() => useStore.getState().openArticle360(item.articleId)}
+                            className="font-mono font-black text-slate-900 text-base sm:text-lg tracking-tight select-all hover:text-blue-600 hover:underline flex items-center gap-1.5 cursor-pointer text-left"
+                            title="Abrir Ficha Conectada 360°"
+                          >
+                            <span>{item.articleId}</span>
+                            <span className="text-[10px] font-black bg-blue-100 text-blue-700 px-1.5 py-0.2 rounded border border-blue-200">
+                              360°
+                            </span>
+                          </button>
+                          {item.codeStatus && CODE_STATUS_DEFINITIONS[item.codeStatus] && (
+                            <span 
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${CODE_STATUS_DEFINITIONS[item.codeStatus].badgeBg} ${CODE_STATUS_DEFINITIONS[item.codeStatus].badgeBorder}`}
+                              title={`${CODE_STATUS_DEFINITIONS[item.codeStatus].label}\nObservaciones: ${CODE_STATUS_DEFINITIONS[item.codeStatus].observations}`}
                             >
-                              <AlertTriangle size={11} className={isCollapsed ? "text-amber-100 shrink-0" : "text-amber-600 shrink-0"} />
-                              <span>{item.locations.length} ubicaciones</span>
-                              {isCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
-                            </button>
+                              [{item.codeStatus}] {CODE_STATUS_DEFINITIONS[item.codeStatus].label.split(' ')[0]}
+                            </span>
+                          )}
+                          {item.warehouseType && WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS] && (
+                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS].badgeClass}`}>
+                              {WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS].icon} {WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS].label.split(' ')[0]}
+                            </span>
+                          )}
+                          {isDuplicate ? (
+                            <div className="inline-flex items-center gap-1.5 flex-wrap">
+                              {isApproved ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleItemCollapse(itemKey)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black border transition-all active:scale-95 cursor-pointer ${
+                                      isCollapsed 
+                                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs' 
+                                        : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                    }`}
+                                    title={isCollapsed ? "Ver ubicaciones" : "Ocultar ubicaciones"}
+                                  >
+                                    <CheckCircle2 size={11} className={isCollapsed ? "text-emerald-100 shrink-0" : "text-emerald-700 shrink-0"} />
+                                    <span>{item.locations.length} ubicaciones (OK)</span>
+                                    {isCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleApproveMultiLocation(item.branchId, item.articleId)}
+                                    className="text-[10px] text-slate-400 hover:text-rose-600 underline font-semibold transition-colors cursor-pointer"
+                                    title="Quitar aprobación y volver a auditar"
+                                  >
+                                    Desmarcar
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleItemCollapse(itemKey)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black border transition-all active:scale-95 cursor-pointer ${
+                                      isCollapsed 
+                                        ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' 
+                                        : 'bg-amber-100 text-amber-900 border-amber-300'
+                                    }`}
+                                    title={isCollapsed ? "Ver ubicaciones" : "Ocultar ubicaciones"}
+                                  >
+                                    <AlertTriangle size={11} className={isCollapsed ? "text-amber-100 shrink-0" : "text-amber-600 shrink-0"} />
+                                    <span>{item.locations.length} ubicaciones</span>
+                                    {isCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleApproveMultiLocation(item.branchId, item.articleId)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-white text-emerald-700 border border-emerald-300 hover:bg-emerald-50 active:scale-95 shadow-2xs cursor-pointer transition-all"
+                                    title="Aprobar: declarar que es correcto que tenga múltiples ubicaciones"
+                                  >
+                                    <Check size={11} className="text-emerald-600 font-bold" />
+                                    <span>Está bien</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                               <Check size={10} /> 1 ubicación
@@ -613,11 +856,16 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
 
                       {/* Total Pieces Badge & Collapse Button */}
                       <div className="shrink-0 flex items-center gap-1.5">
-                        <span className={`inline-block px-2.5 py-1 rounded-lg font-mono font-black text-xs sm:text-sm shadow-2xs ${
-                          isDuplicate ? 'bg-amber-600 text-white' : 'bg-slate-800 text-white'
-                        }`}>
-                          {item.totalQuantity} {item.totalQuantity === 1 ? 'pza' : 'pzas'}
-                        </span>
+                        <div className="text-right flex flex-col items-end">
+                          <span className={`inline-block px-2 py-0.5 rounded-md font-mono font-black text-xs shadow-2xs ${
+                            isDuplicate ? 'bg-amber-600 text-white' : 'bg-emerald-800 text-white'
+                          }`} title="Cantidad contada en racks físicos">
+                            Físico: {item.totalQuantity}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500 mt-0.5" title="Saldo teórico del sistema (Kardex/ERP)">
+                            Teórico: <b className="text-blue-700">{item.theoreticalQuantity}</b>
+                          </span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => toggleItemCollapse(itemKey)}
@@ -633,6 +881,26 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                     {/* Article Description */}
                     <div className="text-xs sm:text-sm text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-100 font-medium leading-relaxed break-words">
                       {item.description}
+                    </div>
+
+                    {/* Balance Status Badge */}
+                    <div className="flex items-center justify-between text-xs px-1">
+                      <span className="text-[11px] text-slate-500 font-medium">Balance con Kardex:</span>
+                      {item.totalQuantity === item.theoreticalQuantity ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                          <Check size={11} className="text-emerald-700" />
+                          Cuadrado
+                        </span>
+                      ) : item.totalQuantity < item.theoreticalQuantity ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                          <Clock size={11} className="text-amber-700" />
+                          Faltan {item.theoreticalQuantity - item.totalQuantity} pzas por ubicar
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">
+                          ▲ +{item.totalQuantity - item.theoreticalQuantity} físicas
+                        </span>
+                      )}
                     </div>
 
                     {/* Collapsed Bar or Full Locations List */}
@@ -698,12 +966,28 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                               </div>
                               <button 
                                 onClick={() => {
-                                  useStore.getState().setActiveLevel(loc.roomLevel);
-                                  setActiveBranch(item.branchId);
-                                  setActiveRoom(loc.roomId);
-                                  setSelectedShapeId(loc.rackId);
-                                  setActiveRack(loc.rackId);
-                                  onNavigateToMap();
+                                  useStore.getState().openRackWithArticleInspection({
+                                    rackId: loc.rackId,
+                                    articleId: item.articleId,
+                                    cellRow: loc.cellRow,
+                                    cellCol: loc.cellCol,
+                                    branchId: item.branchId,
+                                    roomId: loc.roomId,
+                                    roomLevel: loc.roomLevel,
+                                    locations: item.locations.map(l => ({
+                                      rackId: l.rackId,
+                                      rackName: l.rackName,
+                                      roomName: l.roomName,
+                                      roomId: l.roomId,
+                                      roomLevel: l.roomLevel,
+                                      branchId: item.branchId,
+                                      cellRow: l.cellRow,
+                                      cellCol: l.cellCol,
+                                      quantity: l.quantity,
+                                      locationLabel: l.locationLabel
+                                    })),
+                                    locationIndex: lIdx
+                                  });
                                 }}
                                 className="text-blue-600 hover:text-blue-800 font-bold text-xs sm:text-sm flex items-center gap-1.5 active:scale-95 transition-transform mt-0.5"
                                 title="Ir a este Rack en el plano"
@@ -716,8 +1000,16 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                               </button>
                             </div>
 
-                            <div className="text-right font-mono text-xs sm:text-sm text-slate-700 font-bold">
-                              Cant: <span className="font-black text-slate-900">{loc.quantity}</span>
+                            <div className="text-right flex flex-col items-end">
+                              <span className="font-mono text-xs sm:text-sm text-slate-700 font-bold">
+                                Cant: <span className="font-black text-slate-900">{loc.quantity}</span>
+                              </span>
+                              {loc.registeredAt && (
+                                <span className="text-[10px] text-slate-400 flex items-center gap-1 font-mono mt-0.5" title={`Registrado: ${new Date(loc.registeredAt).toLocaleString()}`}>
+                                  <Clock size={10} className="text-slate-400 shrink-0" />
+                                  {new Date(loc.registeredAt).toLocaleDateString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -848,14 +1140,36 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                       </span>
                     </th>
 
-                    {/* Total Quantity */}
+                    {/* Físico */}
                     <th className="p-2.5 md:p-3.5 font-bold text-xs md:text-sm align-top hover:bg-slate-700 transition-colors text-center">
                       <div 
                         className="flex items-center gap-1 md:gap-2 cursor-pointer mb-1.5 select-none justify-center"
                         onClick={() => requestSort('totalQuantity')}
                       >
-                        <span>Total Pzas</span>
+                        <span>Físico (Racks)</span>
                         <ArrowUpDown size={13} className={`${sortConfig?.key === 'totalQuantity' ? 'text-blue-400' : 'text-slate-500'}`} />
+                      </div>
+                    </th>
+
+                    {/* Teórico */}
+                    <th className="p-2.5 md:p-3.5 font-bold text-xs md:text-sm align-top hover:bg-slate-700 transition-colors text-center">
+                      <div 
+                        className="flex items-center gap-1 md:gap-2 cursor-pointer mb-1.5 select-none justify-center"
+                        onClick={() => requestSort('theoreticalQuantity')}
+                      >
+                        <span>Teórico (Kardex)</span>
+                        <ArrowUpDown size={13} className={`${sortConfig?.key === 'theoreticalQuantity' ? 'text-blue-400' : 'text-slate-500'}`} />
+                      </div>
+                    </th>
+
+                    {/* Balance */}
+                    <th className="p-2.5 md:p-3.5 font-bold text-xs md:text-sm align-top hover:bg-slate-700 transition-colors text-center">
+                      <div 
+                        className="flex items-center gap-1 md:gap-2 cursor-pointer mb-1.5 select-none justify-center"
+                        onClick={() => requestSort('difference')}
+                      >
+                        <span>Balance</span>
+                        <ArrowUpDown size={13} className={`${sortConfig?.key === 'difference' ? 'text-blue-400' : 'text-slate-500'}`} />
                       </div>
                     </th>
                   </tr>
@@ -863,7 +1177,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                 <tbody>
                   {sortedAndFilteredItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="p-8 text-center text-slate-500 text-sm">
+                      <td colSpan={7} className="p-8 text-center text-slate-500 text-sm">
                         {filterMode === 'DUPLICATES' 
                           ? 'No hay artículos duplicados en múltiples ubicaciones.' 
                           : 'No se encontraron artículos asignados en las ubicaciones con el filtro actual.'}
@@ -872,6 +1186,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                   ) : (
                     sortedAndFilteredItems.map((item, idx) => {
                       const isDuplicate = item.locations.length > 1;
+                      const isApproved = isMultiLocationApproved(item.branchId, item.articleId);
                       const itemKey = `${item.branchId}-${item.articleId}`;
                       const isCollapsed = collapsedItems.has(itemKey);
 
@@ -880,7 +1195,9 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                           key={`${item.branchId}-${item.articleId}-${idx}`} 
                           className={`border-b transition-colors ${
                             isDuplicate 
-                              ? 'bg-amber-50/40 border-amber-200 border-l-4 border-l-amber-500 hover:bg-amber-100/50' 
+                              ? isApproved
+                                ? 'bg-emerald-50/25 border-emerald-200 border-l-4 border-l-emerald-500 hover:bg-emerald-50/50'
+                                : 'bg-amber-50/40 border-amber-200 border-l-4 border-l-amber-500 hover:bg-amber-100/50' 
                               : 'border-slate-200 hover:bg-slate-50'
                           }`}
                         >
@@ -892,10 +1209,43 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                           {/* Article Code & Duplicate Badge */}
                           <td className="p-2.5 md:p-4 text-xs md:text-sm align-top whitespace-nowrap">
                             <div className="flex flex-col gap-1 items-start">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono font-black text-slate-900 text-sm md:text-base">
-                                  {item.articleId}
-                                </span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => useStore.getState().openArticle360(item.articleId)}
+                                  className="font-mono font-black text-slate-900 text-sm md:text-base hover:text-blue-600 hover:underline flex items-center gap-1.5 cursor-pointer text-left"
+                                  title="Abrir Ficha Conectada 360°"
+                                >
+                                  <span>{item.articleId}</span>
+                                  <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200">
+                                    360°
+                                  </span>
+                                </button>
+                                {item.codeStatus && CODE_STATUS_DEFINITIONS[item.codeStatus] && (
+                                  <span 
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${CODE_STATUS_DEFINITIONS[item.codeStatus].badgeBg} ${CODE_STATUS_DEFINITIONS[item.codeStatus].badgeBorder}`}
+                                    title={`${CODE_STATUS_DEFINITIONS[item.codeStatus].label}\nObservaciones: ${CODE_STATUS_DEFINITIONS[item.codeStatus].observations}`}
+                                  >
+                                    [{item.codeStatus}]
+                                  </span>
+                                )}
+                                {item.warehouseType && WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS] && (
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS].badgeClass}`}>
+                                    {WAREHOUSE_TYPE_LABELS[item.warehouseType as keyof typeof WAREHOUSE_TYPE_LABELS].icon}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => printArticleLabel({
+                                    id: item.articleId,
+                                    description: item.description,
+                                    branchName: item.branchName
+                                  })}
+                                  className="text-slate-400 hover:text-blue-600 p-0.5 rounded cursor-pointer transition-colors"
+                                  title={`Imprimir Etiqueta Oficial Edison (${item.articleId})`}
+                                >
+                                  <Printer size={13} />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => toggleItemCollapse(itemKey)}
@@ -906,20 +1256,60 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                                 </button>
                               </div>
                               {isDuplicate ? (
-                                <button
-                                  type="button"
-                                  onClick={() => toggleItemCollapse(itemKey)}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-black border transition-all cursor-pointer active:scale-95 ${
-                                    isCollapsed 
-                                      ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' 
-                                      : 'bg-amber-100 text-amber-800 border-amber-300'
-                                  }`}
-                                  title={isCollapsed ? "Ver ubicaciones" : "Ocultar ubicaciones"}
-                                >
-                                  <AlertTriangle size={11} className={isCollapsed ? "text-amber-100" : "text-amber-600"} />
-                                  <span>{item.locations.length} ubicaciones</span>
-                                  {isCollapsed ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
-                                </button>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {isApproved ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleItemCollapse(itemKey)}
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-black border transition-all cursor-pointer active:scale-95 ${
+                                          isCollapsed 
+                                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs' 
+                                            : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                        }`}
+                                        title={isCollapsed ? "Ver ubicaciones" : "Ocultar ubicaciones"}
+                                      >
+                                        <CheckCircle2 size={11} className={isCollapsed ? "text-emerald-100" : "text-emerald-700"} />
+                                        <span>{item.locations.length} ubicaciones (OK)</span>
+                                        {isCollapsed ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleApproveMultiLocation(item.branchId, item.articleId)}
+                                        className="text-[10px] text-slate-400 hover:text-rose-600 underline font-semibold transition-colors cursor-pointer"
+                                        title="Quitar aprobación y volver a auditar"
+                                      >
+                                        Desmarcar
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleItemCollapse(itemKey)}
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-black border transition-all cursor-pointer active:scale-95 ${
+                                          isCollapsed 
+                                            ? 'bg-amber-500 text-white border-amber-600 shadow-2xs' 
+                                            : 'bg-amber-100 text-amber-800 border-amber-300'
+                                        }`}
+                                        title={isCollapsed ? "Ver ubicaciones" : "Ocultar ubicaciones"}
+                                      >
+                                        <AlertTriangle size={11} className={isCollapsed ? "text-amber-100" : "text-amber-600"} />
+                                        <span>{item.locations.length} ubicaciones</span>
+                                        {isCollapsed ? <ChevronDown size={11} /> : <ChevronUp size={11} />}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleApproveMultiLocation(item.branchId, item.articleId)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-white text-emerald-700 border border-emerald-300 hover:bg-emerald-50 active:scale-95 shadow-2xs cursor-pointer transition-all"
+                                        title="Aprobar: declarar que es correcto que tenga múltiples ubicaciones"
+                                      >
+                                        <Check size={11} className="text-emerald-600 font-bold" />
+                                        <span>Está bien</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                   <Check size={10} /> 1 ubicación
@@ -958,11 +1348,27 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                             ) : (
                               <div className="flex flex-col gap-2">
                                 {item.locations.length > 1 && (
-                                  <div className="flex justify-end">
+                                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100">
+                                    {isApproved ? (
+                                      <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded flex items-center gap-1 shadow-2xs">
+                                        <CheckCircle2 size={12} className="text-emerald-600" />
+                                        <span>Multi-ubicación aprobada (OK)</span>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleApproveMultiLocation(item.branchId, item.articleId)}
+                                        className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-2.5 py-0.5 rounded flex items-center gap-1 shadow-2xs transition-all cursor-pointer active:scale-95"
+                                        title="Declarar como correcto que este artículo esté en varias celdas"
+                                      >
+                                        <Check size={12} className="text-emerald-600" />
+                                        <span>Aprobar: Está bien en varias celdas</span>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => toggleItemCollapse(itemKey)}
-                                      className="text-[11px] font-bold text-slate-500 hover:text-slate-800 flex items-center gap-0.5 cursor-pointer"
+                                      className="text-[11px] font-bold text-slate-500 hover:text-slate-800 flex items-center gap-0.5 cursor-pointer ml-auto"
                                       title="Colapsar las celdas de este artículo"
                                     >
                                       <ChevronUp size={12} />
@@ -992,12 +1398,28 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                                       <button 
                                         className="text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1.5 font-bold whitespace-nowrap text-xs md:text-sm group"
                                         onClick={() => {
-                                          useStore.getState().setActiveLevel(loc.roomLevel);
-                                          setActiveBranch(item.branchId);
-                                          setActiveRoom(loc.roomId);
-                                          setSelectedShapeId(loc.rackId);
-                                          setActiveRack(loc.rackId);
-                                          onNavigateToMap();
+                                          useStore.getState().openRackWithArticleInspection({
+                                            rackId: loc.rackId,
+                                            articleId: item.articleId,
+                                            cellRow: loc.cellRow,
+                                            cellCol: loc.cellCol,
+                                            branchId: item.branchId,
+                                            roomId: loc.roomId,
+                                            roomLevel: loc.roomLevel,
+                                            locations: item.locations.map(l => ({
+                                              rackId: l.rackId,
+                                              rackName: l.rackName,
+                                              roomName: l.roomName,
+                                              roomId: l.roomId,
+                                              roomLevel: l.roomLevel,
+                                              branchId: item.branchId,
+                                              cellRow: l.cellRow,
+                                              cellCol: l.cellCol,
+                                              quantity: l.quantity,
+                                              locationLabel: l.locationLabel
+                                            })),
+                                            locationIndex: lIdx
+                                          });
                                         }}
                                         title="Ir a este Rack en el plano"
                                       >
@@ -1008,9 +1430,17 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
 
                                     {/* Controls: Quantity, Stepper, and Remove */}
                                     <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                                      <span className="font-mono font-bold text-slate-700 text-xs md:text-sm">
-                                        Cant: {loc.quantity}
-                                      </span>
+                                      <div className="flex flex-col sm:items-end">
+                                        <span className="font-mono font-bold text-slate-700 text-xs md:text-sm">
+                                          Cant: {loc.quantity}
+                                        </span>
+                                        {loc.registeredAt && (
+                                          <span className="text-[10px] text-slate-400 flex items-center gap-1 font-mono" title={`Registrado: ${new Date(loc.registeredAt).toLocaleString()}`}>
+                                            <Clock size={10} className="text-slate-400 shrink-0" />
+                                            {new Date(loc.registeredAt).toLocaleDateString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                                          </span>
+                                        )}
+                                      </div>
 
                                       {/* Stepper */}
                                       <div className="flex items-center gap-0.5 bg-slate-50 p-0.5 rounded border border-slate-200">
@@ -1046,16 +1476,42 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap })
                             )}
                           </td>
 
-                          {/* Total Quantity */}
+                          {/* Físico (Racks) */}
                           <td className="p-2.5 md:p-4 text-center align-top">
-                            <span className={`inline-block px-3 py-1.5 rounded-lg font-mono font-black text-sm shadow-xs ${
+                            <span className={`inline-block px-2.5 py-1 rounded-lg font-mono font-black text-sm shadow-xs ${
                               isDuplicate 
                                 ? 'bg-amber-700 text-white' 
-                              : 'bg-slate-800 text-white'
-                          }`}>
-                            {item.totalQuantity}
-                          </span>
-                        </td>
+                              : 'bg-emerald-800 text-white'
+                            }`}>
+                              {item.totalQuantity}
+                            </span>
+                          </td>
+
+                          {/* Teórico (Kardex/ERP) */}
+                          <td className="p-2.5 md:p-4 text-center align-top">
+                            <span className="inline-block px-2.5 py-1 rounded-lg font-mono font-black text-sm bg-blue-50 text-blue-900 border border-blue-200">
+                              {item.theoreticalQuantity}
+                            </span>
+                          </td>
+
+                          {/* Diferencia / Estatus */}
+                          <td className="p-2.5 md:p-4 text-center align-top whitespace-nowrap">
+                            {item.totalQuantity === item.theoreticalQuantity ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                <Check size={13} className="text-emerald-700" />
+                                Cuadrado
+                              </span>
+                            ) : item.totalQuantity < item.theoreticalQuantity ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300" title={`Faltan ${item.theoreticalQuantity - item.totalQuantity} pzas por contar o acomodar en racks`}>
+                                <Clock size={13} className="text-amber-700" />
+                                Faltan {item.theoreticalQuantity - item.totalQuantity}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-100 text-indigo-900 border border-indigo-300" title={`Excedente físico de ${item.totalQuantity - item.theoreticalQuantity} pzas respecto al Kardex`}>
+                                ▲ +{item.totalQuantity - item.theoreticalQuantity}
+                              </span>
+                            )}
+                          </td>
                       </tr>
                     );
                   })

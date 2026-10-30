@@ -2,18 +2,11 @@ import React, { useRef, useState, useMemo } from 'react';
 import { Stage, Layer, Rect, Text, Group, Transformer } from 'react-konva';
 import { useStore } from '../store/useStore';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
+import { computeRackFillProps } from '../utils/rackColors';
 
-// Helper to get color between blue (cold) and red (hot)
-const getHeatmapColor = (value: number, max: number) => {
-  if (max === 0 || value === 0) return '#3b82f6'; // blue-500
-  const ratio = Math.min(1, value / max);
-  // Blue -> Cyan -> Green -> Yellow -> Red
-  const hue = ((1 - ratio) * 240).toString(10);
-  return `hsl(${hue}, 100%, 50%)`;
-};
 
 export const LayoutEditor: React.FC = () => {
-  const { branches, activeBranchId, selectedShapeIds, setSelectedShapeId, searchQuery, articles, isEditMode, activeLevel, currentUserRole, viewMode } = useStore();
+  const { branches, activeBranchId, selectedShapeIds, setSelectedShapeId, searchQuery, articles, isEditMode, activeLevel, currentUserRole, viewMode, targetNavCADLocation } = useStore();
   const isAdmin = currentUserRole === 'ADMIN';
   const inventoryRecords = useAnalyzerStore(state => state.inventoryRecords);
 
@@ -33,82 +26,16 @@ export const LayoutEditor: React.FC = () => {
     return map;
   }, [articles]);
 
-  const getRackStatusColor = (rack: any) => {
-    if (selectedShapeIds.includes(rack.id)) return '#3b82f6'; // Selected Blue
-    if (!rack.cells || rack.cells.length === 0) {
-       return viewMode === 'EMPTY' ? '#22c55e' : '#0f172a'; // Green if searching empty, else Slate
-    }
-    
-    let hasRed = false, hasYellow = false, hasGreen = false, hasUnknown = false;
-    let hasMatch = false;
-    let isEmpty = true;
-    let maxRackExits = 0;
-
-    rack.cells.forEach((cell: any) => {
-      const items = cell.items && cell.items.length > 0 ? cell.items : (cell.articleId ? [{ articleId: cell.articleId }] : []);
-      if (items.length > 0) isEmpty = false;
-      
-      items.forEach((item: any) => {
-        if (item.articleId) {
-          if (searchQuery && item.articleId.toLowerCase().includes(searchQuery.toLowerCase())) {
-            hasMatch = true;
-          }
-          
-          if (viewMode === 'HEATMAP') {
-            const record = inventoryRecords.find(r => r.id === item.articleId);
-            if (record) {
-               maxRackExits = Math.max(maxRackExits, record.exits || 0);
-            }
-          }
-
-          const art = articleMap.get(item.articleId?.trim().toUpperCase());
-          const isArtUnknown = !art || !art.description || art.description.trim() === '' || art.description.trim() === '-' || art.description.trim().toLowerCase() === 'desconocido';
-
-          if (searchQuery) {
-            if (item.articleId.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                (art?.description && art.description.toLowerCase().includes(searchQuery.toLowerCase()))) {
-              hasMatch = true;
-            }
-          }
-
-          if (isArtUnknown) {
-            hasUnknown = true;
-          } else {
-            if (art.status === 'SCRAP' || art.status === 'DAMAGED') hasRed = true;
-            else if (art.status === 'SLOW' || art.status === 'OFFLINE') hasYellow = true;
-            else hasGreen = true;
-          }
-        }
-      });
-    });
-
-    if (searchQuery) {
-       if (!hasMatch) return '#cbd5e1'; // light slate
-       return '#a855f7'; // highlight purple for matches!
-    }
-
-    if (viewMode === 'DISABLED') return rack.color || '#0f172a';
-    
-    if (viewMode === 'EMPTY') {
-       return isEmpty ? '#22c55e' : '#cbd5e1'; // Green if empty, else dimmed
-    }
-    
-    if (viewMode === 'UNKNOWN') {
-       return hasUnknown ? '#06b6d4' : '#cbd5e1'; // Cyan if unknown, else dimmed
-    }
-    
-    if (viewMode === 'HEATMAP') {
-       if (isEmpty) return '#cbd5e1';
-       return getHeatmapColor(maxRackExits, maxExits);
-    }
-
-    // DEFAULT MODE
-    if (hasRed) return '#ef4444';
-    if (hasYellow) return '#facc15';
-    if (hasUnknown) return '#06b6d4';
-    if (hasGreen) return '#22c55e';
-    
-    return rack.color || '#0f172a';
+  const getRackProps = (rack: any) => {
+    return computeRackFillProps(
+      rack,
+      viewMode,
+      articleMap,
+      inventoryRecords,
+      maxExits,
+      searchQuery,
+      selectedShapeIds
+    );
   };
 
   const branch = branches.find(b => b.id === activeBranchId);
@@ -224,76 +151,186 @@ export const LayoutEditor: React.FC = () => {
     setHasAutoZoomedInit(true);
   }, [branch, hasAutoZoomedInit, dimensions]);
 
+  const prevSearchQueryRef = useRef(searchQuery);
+
   // Auto zoom on search match
   React.useEffect(() => {
-    if (!searchQuery || !branch) return;
-    
-    // Find first matching rack
+    const prevQuery = prevSearchQueryRef.current;
+    prevSearchQueryRef.current = searchQuery;
+
+    if (!branch) return;
+
+    const trimmedQuery = (searchQuery || '').trim();
+
+    // If search was active and is now cleared, deselect rack
+    if (!trimmedQuery) {
+      if (prevQuery && prevQuery.trim()) {
+        setSelectedShapeId(null);
+      }
+      return;
+    }
+
+    const q = trimmedQuery.toLowerCase();
+
+    const checkRackMatch = (rack: any) => {
+      let hasMatch = false;
+      rack.cells?.forEach((cell: any) => {
+        const items = cell.items && cell.items.length > 0 ? cell.items : (cell.articleId ? [{ articleId: cell.articleId }] : []);
+        items.forEach((item: any) => {
+          if (item.articleId && item.articleId.toLowerCase().includes(q)) {
+            hasMatch = true;
+          }
+          const art = articleMap.get(item.articleId?.trim().toUpperCase());
+          if (art && art.description && art.description.toLowerCase().includes(q)) {
+            hasMatch = true;
+          }
+        });
+      });
+      return hasMatch;
+    };
+
+    const getRackAbsCoords = (r: any, rack: any) => {
+      let absX = (r.x || 50);
+      let absY = (r.y || 50);
+      const parentArea = r.areas.find((a: any) => a.racks.some((ar: any) => ar.id === rack.id));
+      if (parentArea) {
+        absX += parentArea.x;
+        absY += parentArea.y;
+      }
+      absX += rack.x;
+      absY += rack.y;
+      return { absX, absY };
+    };
+
     let targetRack: any = null;
+    let targetRoom: any = null;
     let targetRackAbsX = 0;
     let targetRackAbsY = 0;
 
-    for (const r of branch.rooms.filter(room => (room.level || 0) === activeLevel)) {
-      const allRacks = [...r.racks];
-      r.areas.forEach(a => allRacks.push(...a.racks));
-      
-      for (const rack of allRacks) {
-        let hasMatch = false;
-        rack.cells?.forEach((cell: any) => {
-          const items = cell.items && cell.items.length > 0 ? cell.items : (cell.articleId ? [{ articleId: cell.articleId }] : []);
-          items.forEach((item: any) => {
-            if (item.articleId && item.articleId.toLowerCase().includes(searchQuery.toLowerCase())) {
-              hasMatch = true;
-            }
-            const art = articleMap.get(item.articleId?.trim().toUpperCase());
-            if (art && art.description && art.description.toLowerCase().includes(searchQuery.toLowerCase())) {
-              hasMatch = true;
-            }
-          });
-        });
-
-        if (hasMatch) {
-          targetRack = rack;
-          // Calculate absolute position roughly
-          // rack.x is relative to its parent (Room or Area)
-          // To be precise we need Area + Room or Room coords.
-          let absX = (r.x || 50);
-          let absY = (r.y || 50);
-          
-          // If rack is inside an area, add area coords
-          const parentArea = r.areas.find(a => a.racks.some(ar => ar.id === rack.id));
-          if (parentArea) {
-            absX += parentArea.x;
-            absY += parentArea.y;
-          }
-          absX += rack.x;
-          absY += rack.y;
-          
-          targetRackAbsX = absX;
-          targetRackAbsY = absY;
-          break; // Stop at first match
+    // 1. Check if the currently selected rack still matches
+    if (selectedShapeIds && selectedShapeIds.length > 0) {
+      const currentSelectedId = selectedShapeIds[selectedShapeIds.length - 1];
+      for (const r of branch.rooms) {
+        const allRacks = [...r.racks];
+        r.areas.forEach(a => allRacks.push(...a.racks));
+        const matched = allRacks.find(rk => rk.id === currentSelectedId);
+        if (matched && checkRackMatch(matched)) {
+          targetRack = matched;
+          targetRoom = r;
+          const coords = getRackAbsCoords(r, matched);
+          targetRackAbsX = coords.absX;
+          targetRackAbsY = coords.absY;
+          break;
         }
       }
-      if (targetRack) break;
+    }
+
+    // 2. Search other racks on current activeLevel
+    if (!targetRack) {
+      for (const r of branch.rooms.filter(room => (room.level || 0) === activeLevel)) {
+        const allRacks = [...r.racks];
+        r.areas.forEach(a => allRacks.push(...a.racks));
+        for (const rack of allRacks) {
+          if (checkRackMatch(rack)) {
+            targetRack = rack;
+            targetRoom = r;
+            const coords = getRackAbsCoords(r, rack);
+            targetRackAbsX = coords.absX;
+            targetRackAbsY = coords.absY;
+            break;
+          }
+        }
+        if (targetRack) break;
+      }
+    }
+
+    // 3. Search racks on other levels
+    if (!targetRack) {
+      for (const r of branch.rooms.filter(room => (room.level || 0) !== activeLevel)) {
+        const allRacks = [...r.racks];
+        r.areas.forEach(a => allRacks.push(...a.racks));
+        for (const rack of allRacks) {
+          if (checkRackMatch(rack)) {
+            targetRack = rack;
+            targetRoom = r;
+            const coords = getRackAbsCoords(r, rack);
+            targetRackAbsX = coords.absX;
+            targetRackAbsY = coords.absY;
+            break;
+          }
+        }
+        if (targetRack) break;
+      }
     }
 
     if (targetRack) {
-      // Zoom in
-      const newScale = 1.2;
-      setStageScale(newScale);
-      
-      // Center the rack in the viewport
-      const viewportW = containerRef.current ? containerRef.current.clientWidth : window.innerWidth;
-      const viewportH = containerRef.current ? containerRef.current.clientHeight : window.innerHeight;
-      
-      setStagePos({
-        x: (viewportW / 2) - (targetRackAbsX * newScale),
-        y: (viewportH / 2) - (targetRackAbsY * newScale)
-      });
-      
-      setSelectedShapeId(targetRack.id);
+      if (targetRoom && (targetRoom.level || 0) !== activeLevel) {
+        useStore.getState().setActiveLevel(targetRoom.level || 0);
+      }
+
+      const isAlreadySelected = selectedShapeIds && selectedShapeIds.length === 1 && selectedShapeIds[0] === targetRack.id;
+      if (!isAlreadySelected) {
+        const newScale = 1.2;
+        setStageScale(newScale);
+        
+        const viewportW = containerRef.current ? containerRef.current.clientWidth : window.innerWidth;
+        const viewportH = containerRef.current ? containerRef.current.clientHeight : window.innerHeight;
+        
+        setStagePos({
+          x: (viewportW / 2) - (targetRackAbsX * newScale),
+          y: (viewportH / 2) - (targetRackAbsY * newScale)
+        });
+        
+        setSelectedShapeId(targetRack.id);
+      }
+    } else {
+      // No match found: deselect rack in which match was previously approximated
+      setSelectedShapeId(null);
     }
   }, [searchQuery, branch, activeLevel, articles]);
+
+  // Direct CAD Navigation to focused Rack from Article360Modal or any table
+  React.useEffect(() => {
+    if (!targetNavCADLocation || !branch) return;
+    const { rackId, roomId, level } = targetNavCADLocation;
+
+    if (level !== undefined && level !== activeLevel) {
+      useStore.getState().setActiveLevel(level);
+    }
+    if (roomId) {
+      useStore.getState().setActiveRoom(roomId);
+    }
+
+    for (const r of branch.rooms) {
+      const allRacks = [...r.racks];
+      r.areas.forEach(a => allRacks.push(...a.racks));
+      const foundRack = allRacks.find(rk => rk.id === rackId);
+      if (foundRack) {
+        let absX = r.x || 50;
+        let absY = r.y || 50;
+        const parentArea = r.areas.find(a => a.racks.some(ar => ar.id === rackId));
+        if (parentArea) {
+          absX += parentArea.x;
+          absY += parentArea.y;
+        }
+        absX += foundRack.x;
+        absY += foundRack.y;
+
+        const newScale = 1.3;
+        setStageScale(newScale);
+        const viewportW = containerRef.current ? containerRef.current.clientWidth : window.innerWidth;
+        const viewportH = containerRef.current ? containerRef.current.clientHeight : window.innerHeight;
+
+        setStagePos({
+          x: (viewportW / 2) - (absX * newScale),
+          y: (viewportH / 2) - (absY * newScale)
+        });
+
+        setSelectedShapeId(rackId);
+        break;
+      }
+    }
+  }, [targetNavCADLocation, branch, activeLevel]);
 
   // Keyboard navigation
   React.useEffect(() => {
@@ -560,7 +597,9 @@ export const LayoutEditor: React.FC = () => {
                   )}
                   
                   {/* Racks in Area */}
-                  {area.racks.map(rack => (
+                  {area.racks.map(rack => {
+                    const fillProps = getRackProps(rack);
+                    return (
                       <Group
                         key={rack.id}
                         id={rack.id}
@@ -647,19 +686,49 @@ export const LayoutEditor: React.FC = () => {
                         <Rect
                           width={rack.width}
                           height={rack.depth}
-                          fill={getRackStatusColor(rack)}
+                          fill={fillProps.fill}
+                          fillPriority={fillProps.fillPriority}
+                          fillLinearGradientStartPoint={fillProps.fillLinearGradientStartPoint}
+                          fillLinearGradientEndPoint={fillProps.fillLinearGradientEndPoint}
+                          fillLinearGradientColorStops={fillProps.fillLinearGradientColorStops}
                         />
-                        <Text x={5} y={5} text={`${rack.name}${rack.notes ? ' 📝' : ''}`} fontSize={14} fill="#ffffff" />
+                        <Text 
+                          x={5} 
+                          y={5} 
+                          text={`${rack.name}${rack.notes ? ' 📝' : ''}`} 
+                          fontSize={13} 
+                          fill="#ffffff" 
+                          fontStyle="bold"
+                          shadowColor="#000000"
+                          shadowBlur={3}
+                          shadowOpacity={0.8}
+                        />
+                        {fillProps.subtitle && (
+                          <Text 
+                            x={5} 
+                            y={20} 
+                            text={fillProps.subtitle} 
+                            fontSize={9} 
+                            fill="#ffffff" 
+                            fontStyle="bold"
+                            shadowColor="#000000"
+                            shadowBlur={3}
+                            shadowOpacity={0.8}
+                          />
+                        )}
                         {selectedShapeIds.includes(rack.id) && (
                           <Text x={0} y={-20} text={`L: ${Math.round(rack.width)}cm x F: ${Math.round(rack.depth)}cm | Rot: ${Math.round(rack.rotation)}°`} fontSize={12} fill="#ef4444" fontStyle="bold" />
                         )}
                       </Group>
-                  ))}
+                    );
+                  })}
                 </Group>
               ))}
 
               {/* Racks outside areas but in room */}
-              {room.racks.map(rack => (
+              {room.racks.map(rack => {
+                 const fillProps = getRackProps(rack);
+                 return (
                  <Group
                  key={rack.id}
                  id={rack.id}
@@ -732,14 +801,42 @@ export const LayoutEditor: React.FC = () => {
                  <Rect
                    width={rack.width}
                    height={rack.depth}
-                   fill={getRackStatusColor(rack)}
+                   fill={fillProps.fill}
+                   fillPriority={fillProps.fillPriority}
+                   fillLinearGradientStartPoint={fillProps.fillLinearGradientStartPoint}
+                   fillLinearGradientEndPoint={fillProps.fillLinearGradientEndPoint}
+                   fillLinearGradientColorStops={fillProps.fillLinearGradientColorStops}
                  />
-                 <Text x={5} y={5} text={rack.name} fontSize={14} fill="#ffffff" />
+                 <Text 
+                   x={5} 
+                   y={5} 
+                   text={`${rack.name}${rack.notes ? ' 📝' : ''}`} 
+                   fontSize={13} 
+                   fill="#ffffff" 
+                   fontStyle="bold"
+                   shadowColor="#000000"
+                   shadowBlur={3}
+                   shadowOpacity={0.8}
+                 />
+                 {fillProps.subtitle && (
+                   <Text 
+                     x={5} 
+                     y={20} 
+                     text={fillProps.subtitle} 
+                     fontSize={9} 
+                     fill="#ffffff" 
+                     fontStyle="bold"
+                     shadowColor="#000000"
+                     shadowBlur={3}
+                     shadowOpacity={0.8}
+                   />
+                 )}
                  {selectedShapeIds.includes(rack.id) && (
                    <Text x={0} y={-20} text={`L: ${Math.round(rack.width)}cm x F: ${Math.round(rack.depth)}cm | Rot: ${Math.round(rack.rotation)}°`} fontSize={12} fill="#ef4444" fontStyle="bold" />
                  )}
                </Group>
-              ))}
+              );
+              })}
             </Group>
             );
           })}
@@ -815,14 +912,16 @@ export const LayoutEditor: React.FC = () => {
                 {room.areas.map(area => (
                   <Group key={`mini-${area.id}`} x={area.x} y={area.y}>
                     <Rect width={area.width} height={area.height} fill={area.color || "rgba(255, 255, 0, 0.2)"} />
-                    {area.racks.map(rack => (
-                      <Rect key={`mini-${rack.id}`} x={rack.x} y={rack.y} rotation={rack.rotation} width={rack.width} height={rack.depth} fill={getRackStatusColor(rack)} />
-                    ))}
+                    {area.racks.map(rack => {
+                      const fp = getRackProps(rack);
+                      return <Rect key={`mini-${rack.id}`} x={rack.x} y={rack.y} rotation={rack.rotation} width={rack.width} height={rack.depth} fill={fp.fill} fillPriority={fp.fillPriority} fillLinearGradientStartPoint={fp.fillLinearGradientStartPoint} fillLinearGradientEndPoint={fp.fillLinearGradientEndPoint} fillLinearGradientColorStops={fp.fillLinearGradientColorStops} />;
+                    })}
                   </Group>
                 ))}
-                {room.racks.map(rack => (
-                  <Rect key={`mini-${rack.id}`} x={rack.x} y={rack.y} rotation={rack.rotation} width={rack.width} height={rack.depth} fill={getRackStatusColor(rack)} />
-                ))}
+                {room.racks.map(rack => {
+                  const fp = getRackProps(rack);
+                  return <Rect key={`mini-${rack.id}`} x={rack.x} y={rack.y} rotation={rack.rotation} width={rack.width} height={rack.depth} fill={fp.fill} fillPriority={fp.fillPriority} fillLinearGradientStartPoint={fp.fillLinearGradientStartPoint} fillLinearGradientEndPoint={fp.fillLinearGradientEndPoint} fillLinearGradientColorStops={fp.fillLinearGradientColorStops} />;
+                })}
               </Group>
             ))}
             
@@ -837,6 +936,18 @@ export const LayoutEditor: React.FC = () => {
               strokeWidth={4 / Math.min(200 / branchWidth, 150 / branchHeight)}
               fill="rgba(239, 68, 68, 0.2)"
               draggable
+              onDragMove={(e) => {
+                setStagePos({
+                  x: -e.target.x() * stageScale,
+                  y: -e.target.y() * stageScale
+                });
+              }}
+              onDragEnd={(e) => {
+                setStagePos({
+                  x: -e.target.x() * stageScale,
+                  y: -e.target.y() * stageScale
+                });
+              }}
               dragBoundFunc={(pos) => {
                 return {
                    x: pos.x,

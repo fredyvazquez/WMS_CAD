@@ -4,23 +4,45 @@ import { RackFrontalView } from './components/RackFrontalView';
 import { InventoryAnalyzer } from './components/InventoryAnalyzer';
 import { InventoryList } from './components/InventoryList';
 import { CameraScanner } from './components/CameraScanner';
-import { useStore } from './store/useStore';
-import { initRealtimeSync } from './lib/realtime';
+import { QuickScanOperatorView } from './components/QuickScanOperatorView';
+import { ExcelMappingModal } from './components/ExcelMappingModal';
+import { PickingRouteModal } from './components/PickingRouteModal';
+import { KardexView } from './components/KardexView';
+import { DailyCycleCount } from './components/DailyCycleCount';
+import { RackBoxFloatingPanel } from './components/RackBoxFloatingPanel';
+import { FindingsView } from './components/FindingsView';
+import { ValleysAndSpecialOrdersView } from './components/ValleysAndSpecialOrdersView';
+import { KardexTimelineView } from './components/KardexTimelineView';
+import { Article360Modal } from './components/Article360Modal';
+import { useStore, scheduleAutoSave } from './store/useStore';
+import { initRealtimeSync, subscribeRealtimeStatus } from './lib/realtime';
+import type { RealtimeConnectionState } from './lib/realtime';
 import { 
-  Layers, Search, Package, Map, Lock, Unlock, Trash2, CloudUpload, CloudDownload, 
+  Layers, Search, Package, Map as MapIcon, Lock, Unlock, Trash2, CloudUpload, CloudDownload, 
   X, Activity, User, Copy, List, Camera, RefreshCw, ChevronLeft, ChevronRight, 
-  ChevronsLeft, ChevronsRight, Loader2, Filter, StickyNote 
+  ChevronsLeft, ChevronsRight, Loader2, Filter, StickyNote, ScanBarcode,
+  ShieldAlert, WifiOff, History, ClipboardCheck, Smartphone, Calculator, Clock,
+  Download, Upload, Settings, LayoutGrid, Table as TableIcon
 } from 'lucide-react';
+import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from './utils/codeStatus';
+import { ModuleSettingsModal, getStoredModuleConfig, type ModuleConfig } from './components/ModuleSettingsModal';
+import type { Article } from './types';
 
 function App() {
-  const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY'>('LAYOUT');
+  const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE'>('LAYOUT');
+  const [moduleConfig, setModuleConfig] = useState<ModuleConfig>(() => getStoredModuleConfig());
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPanel, setShowPanel] = useState(window.innerWidth >= 768);
   const [showGlobalScanner, setShowGlobalScanner] = useState(false);
+  const [showPickingModal, setShowPickingModal] = useState(false);
+  const [realtimeState, setRealtimeState] = useState<RealtimeConnectionState>('CONNECTING');
   const articles = useStore(state => state.articles);
   const branches = useStore(state => state.branches);
   const activeBranchId = useStore(state => state.activeBranchId);
   const activeRoomId = useStore(state => state.activeRoomId);
   const selectedShapeId = useStore(state => state.selectedShapeId);
+  const offlineQueueCount = useStore(state => state.offlineQueueCount);
+  const flushOfflineQueueNow = useStore(state => state.flushOfflineQueueNow);
   const setActiveBranch = useStore(state => state.setActiveBranch);
   const setActiveRoom = useStore(state => state.setActiveRoom);
   const addRoom = useStore(state => state.addRoom);
@@ -37,6 +59,7 @@ function App() {
   const deleteArea = useStore(state => state.deleteArea);
   const deleteRoom = useStore(state => state.deleteRoom);
   const syncStatus = useStore(state => state.syncStatus);
+  const hasPendingLocalChanges = useStore(state => state.hasPendingLocalChanges);
   const saveToCloud = useStore(state => state.saveToCloud);
   const loadFromCloud = useStore(state => state.loadFromCloud);
   const activeLevel = useStore(state => state.activeLevel);
@@ -51,34 +74,102 @@ function App() {
   const userBranchScope = useStore(state => state.userBranchScope);
   const setUserBranchScope = useStore(state => state.setUserBranchScope);
   
+  const handleSaveModuleConfig = (newCfg: ModuleConfig) => {
+    setModuleConfig(newCfg);
+    const viewMapping: Record<string, keyof ModuleConfig> = {
+      LAYOUT: 'layout',
+      INVENTORY: 'inventory',
+      COUNT: 'count',
+      KARDEX: 'kardex',
+      FINDINGS: 'findings',
+      SPECIAL_AUDIT: 'specialAudit',
+      TIMELINE: 'timeline',
+      DATA: 'data',
+      ANALYZER: 'analyzer',
+      SCANNER: 'scanner',
+    };
+    const currentKey = viewMapping[view];
+    if (currentKey && !newCfg[currentKey]) {
+      setView('LAYOUT');
+    }
+  };
+
   // Articles view state (search, pagination, filters, loading)
   const [articleSearch, setArticleSearch] = useState('');
   const [articleStatusFilter, setArticleStatusFilter] = useState('ALL');
+  const [codeStatusFilter, setCodeStatusFilter] = useState('ALL');
+  const [warehouseFilter, setWarehouseFilter] = useState('ALL');
+  const [omitRefacciones, setOmitRefacciones] = useState(false);
+  const [omitTitlesAndDashes, setOmitTitlesAndDashes] = useState(true); // Default true: limpia títulos y guiones
+  const [omitNoStockCode, setOmitNoStockCode] = useState(false); // Omitir @ (sin existencia en Edison)
+  const [selectedStatusModalInfo, setSelectedStatusModalInfo] = useState<{ symbol: string; def: any; articleId: string; description?: string } | null>(null);
   const [articlePage, setArticlePage] = useState(1);
   const [articlePageSize, setArticlePageSize] = useState(50);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const [catalogViewMode, setCatalogViewMode] = useState<'cards' | 'table'>(() => {
+    return typeof window !== 'undefined' && window.innerWidth >= 768 ? 'table' : 'cards';
+  });
 
   const filteredArticles = useMemo(() => {
     if (!Array.isArray(articles)) return [];
     const q = articleSearch.trim().toLowerCase();
     return articles.filter(a => {
       if (!a) return false;
+
+      // 1. Omitir Refacciones
+      if (omitRefacciones) {
+        const isRefac = a.warehouseType === 'REFACCIONES' || a.almacenCode === 'C' || a.dpto === 'REFACCIONES';
+        if (isRefac) return false;
+      }
+
+      // 2. Omitir Títulos y Guiones (T, G)
+      if (omitTitlesAndDashes) {
+        if (a.codeStatus === 'T' || a.codeStatus === 'G' || a.dpto === 'TITULOS' || a.dpto === 'GUIONES') {
+          return false;
+        }
+      }
+
+      // 3. Omitir Sin Existencia en Edison (@)
+      if (omitNoStockCode) {
+        if (a.codeStatus === '@') return false;
+      }
+
+      // 4. Filtro por tipo de Almacén (Bodega, Ferretería, Refacciones, Taller)
+      if (warehouseFilter !== 'ALL') {
+        const artWh = a.warehouseType || (a.almacenCode === 'C' ? 'REFACCIONES' : a.almacenCode === 'B' ? 'BODEGA' : a.almacenCode === 'A' ? 'FERRETERIA' : 'GENERAL');
+        if (artWh !== warehouseFilter) return false;
+      }
+
+      // 5. Filtro por Estatus de Código del ERP
+      if (codeStatusFilter === 'ONLY_SPECIAL') {
+        if (!a.codeStatus || a.codeStatus === ' ' || a.codeStatus === 'T' || a.codeStatus === 'G') return false;
+      } else if (codeStatusFilter === 'NONE_OR_ACTIVE') {
+        if (a.codeStatus && a.codeStatus !== ' ' && a.codeStatus !== 'T' && a.codeStatus !== 'G') return false;
+      } else if (codeStatusFilter !== 'ALL') {
+        if (a.codeStatus !== codeStatusFilter) return false;
+      }
+
+      // 6. Filtro por Estado General de Material
       if (articleStatusFilter === 'WITH_STOCK') {
         const hasStock = a.stock && Object.keys(a.stock).some(k => (a.stock[k] || 0) > 0);
         if (!hasStock) return false;
       } else if (articleStatusFilter !== 'ALL' && a.status !== articleStatusFilter) {
         return false;
       }
+
+      // 7. Búsqueda de texto
       if (!q) return true;
       return (
         (a.id && a.id.toLowerCase().includes(q)) ||
         (a.description && a.description.toLowerCase().includes(q)) ||
         (a.category && a.category.toLowerCase().includes(q)) ||
-        (a.provider && a.provider.toLowerCase().includes(q))
+        (a.provider && a.provider.toLowerCase().includes(q)) ||
+        (a.codeStatus && a.codeStatus.toLowerCase().includes(q)) ||
+        (a.codeStatusDesc && a.codeStatusDesc.toLowerCase().includes(q))
       );
     });
-  }, [articles, articleSearch, articleStatusFilter]);
+  }, [articles, articleSearch, articleStatusFilter, codeStatusFilter, warehouseFilter, omitRefacciones, omitTitlesAndDashes, omitNoStockCode]);
 
   const totalArticlePages = Math.max(1, Math.ceil(filteredArticles.length / articlePageSize));
 
@@ -89,7 +180,7 @@ function App() {
 
   useEffect(() => {
     setArticlePage(1);
-  }, [articleSearch, articleStatusFilter, articlePageSize]);
+  }, [articleSearch, articleStatusFilter, codeStatusFilter, warehouseFilter, omitRefacciones, omitTitlesAndDashes, omitNoStockCode, articlePageSize]);
 
   const handleReloadCatalog = async () => {
     setIsLoadingCatalog(true);
@@ -103,76 +194,201 @@ function App() {
     }
   };
 
+  const [pendingExcelFile, setPendingExcelFile] = useState<File | null>(null);
+  const [excelInspection, setExcelInspection] = useState<any | null>(null);
+
   const handleExcelImport = async (file: File) => {
     setIsImportingExcel(true);
     try {
-      const { parseExcelData } = await import('./utils/excelParser');
-      const data = await parseExcelData(file);
-      useStore.getState().setArticles(data);
-      alert(`¡Excel importado con éxito! Se cargaron ${data.length.toLocaleString()} artículos.`);
+      const { inspectExcelStructure } = await import('./utils/excelParser');
+      const inspection = await inspectExcelStructure(file);
+      setPendingExcelFile(file);
+      setExcelInspection(inspection);
     } catch (err: any) {
       console.error(err);
-      alert('Error al importar Excel: ' + (err?.message || 'Archivo no compatible'));
+      alert('Error al analizar archivo Excel: ' + (err?.message || 'Archivo no compatible'));
     } finally {
       setIsImportingExcel(false);
     }
   };
 
-  const handleLogin = () => {
-    const pw = passwordInput.toLowerCase().trim();
-    if (pw === 'admin123') {
-      setCurrentUserRole('ADMIN');
-      setUserBranchScope(null);
-      return;
+  const handleConfirmExcelMapping = async (importedArticles: any[]) => {
+    setIsImportingExcel(true);
+    try {
+      const storeState = useStore.getState();
+      const currentArticles = storeState.articles;
+      const currentMap = new Map(currentArticles.map(a => [a.id.trim().toUpperCase(), a]));
+      const importedMap = new Map(importedArticles.map(a => [a.id.trim().toUpperCase(), a]));
+
+      let updatedCount = 0;
+      let newCount = 0;
+      const finalArticles: Article[] = [];
+
+      // 1. Actualizar artículos existentes con el nuevo saldo teórico preservando sus metadatos
+      for (const curr of currentArticles) {
+        const key = curr.id.trim().toUpperCase();
+        const imp = importedMap.get(key);
+        if (imp) {
+          updatedCount++;
+          const mergedStock = { ...(curr.stock || {}), ...(imp.stock || {}) };
+
+          // Recalcular saldo total de existencia si se mapearon sucursales
+          let totalEx = 0;
+          let hasMultiBranch = false;
+          for (const b of ['CELAYA', 'LEON', 'QRO', 'NOVOPARK', 'BODEGA LEON', 'BODEGA QRO']) {
+            if (mergedStock[b] !== undefined) {
+              hasMultiBranch = true;
+              totalEx += Number(mergedStock[b]) || 0;
+            }
+          }
+          if (hasMultiBranch) {
+            mergedStock['EXISTENCIA'] = totalEx;
+          } else if (imp.stock?.['EXISTENCIA'] !== undefined) {
+            mergedStock['EXISTENCIA'] = imp.stock['EXISTENCIA'];
+          }
+
+          const isDescReal = imp.description && imp.description !== '-' && imp.description !== imp.id;
+          finalArticles.push({
+            ...curr,
+            description: isDescReal ? imp.description : curr.description,
+            category: imp.category || curr.category,
+            provider: imp.provider || curr.provider,
+            codeStatus: imp.codeStatus || curr.codeStatus,
+            codeStatusDesc: imp.codeStatusDesc || curr.codeStatusDesc,
+            codeStatusObs: imp.codeStatusObs || curr.codeStatusObs,
+            warehouseType: imp.warehouseType || curr.warehouseType,
+            almacenCode: imp.almacenCode || curr.almacenCode,
+            dpto: imp.dpto || curr.dpto,
+            stock: mergedStock,
+            status: imp.status !== 'ACTIVE' ? imp.status : curr.status,
+            lastRevision: imp.lastRevision || new Date().toISOString().slice(0, 10),
+            auditFlags: imp.auditFlags || curr.auditFlags
+          });
+        } else {
+          finalArticles.push(curr);
+        }
+      }
+
+      // 2. Incorporar artículos nuevos que venían en el archivo
+      for (const imp of importedArticles) {
+        const key = imp.id.trim().toUpperCase();
+        if (!currentMap.has(key)) {
+          newCount++;
+          finalArticles.push(imp);
+        }
+      }
+
+      // 3. Aplicar al store sin tocar ninguna celda ni rack físico
+      storeState.setArticles(finalArticles);
+      setPendingExcelFile(null);
+      setExcelInspection(null);
+
+      // 4. Guardar snapshot en la nube (PostgreSQL layout_state)
+      await storeState.saveToCloud();
+
+      // 5. Sincronizar en segundo plano con la tabla relacional articles de PostgreSQL
+      const { syncUpsertArticlesBatch } = await import('./utils/offlineQueue');
+      syncUpsertArticlesBatch(importedArticles).catch(err => {
+        console.warn('⚡ [handleConfirmExcelMapping] Error sincronizando articles en PostgreSQL:', err);
+      });
+
+      alert(
+        `✔ ¡Existencias Teóricas Actualizadas y Respaldadas!\n\n` +
+        `• Artículos con saldo teórico actualizado: ${updatedCount.toLocaleString()}\n` +
+        `• Artículos nuevos incorporados: ${newCount.toLocaleString()}\n` +
+        `• Total de artículos en catálogo: ${finalArticles.length.toLocaleString()}\n\n` +
+        `🛡️ INVENTARIO FÍSICO PROTEGIDO:\n` +
+        `Las existencias físicas y ubicaciones que ya acomodaste en los Racks permanecen 100% intactas.\n` +
+        `A partir de este momento, tus existencias teóricas se moverán con las cargas de movimientos de Kardex.`
+      );
+    } catch (err: any) {
+      console.error('Error aplicando existencias teóricas:', err);
+      alert('Error al guardar existencias teóricas: ' + (err?.message || 'Error desconocido'));
+    } finally {
+      setIsImportingExcel(false);
     }
-    
-    // Match admin[sucursal], almacen[sucursal] or ventas[sucursal]
-    if (pw.startsWith('admin') || pw.startsWith('almacen') || pw.startsWith('ventas')) {
-      let role: any = 'ADMIN';
-      let branchQuery = pw.replace('admin', '').trim();
-      
-      if (pw.startsWith('almacen')) {
-         role = 'ALMACEN';
-         branchQuery = pw.replace('almacen', '').trim();
-      } else if (pw.startsWith('ventas')) {
-         role = 'VENTAS';
-         branchQuery = pw.replace('ventas', '').trim();
-      }
-      
-      if (!branchQuery || branchQuery === '123') {
-         // Legacy generic login
-         setCurrentUserRole(role);
-         setUserBranchScope(null);
-         return;
-      }
-      
-      // Handle alias for queretaro -> qro
-      let normalizedQuery = branchQuery;
-      if (normalizedQuery === 'qro') normalizedQuery = 'queretaro';
-      
-      // Look for a branch that matches this name (e.g. 'leon', 'queretaro', 'celaya')
-      const matchedBranch = branches.find(b => b.name.toLowerCase().includes(normalizedQuery));
-      if (matchedBranch) {
-         setCurrentUserRole(role);
-         setUserBranchScope(matchedBranch.id);
-         setActiveBranch(matchedBranch.id);
-         return;
-      } else {
-         alert(`No se encontró la sucursal: ${branchQuery}`);
-         return;
-      }
-    }
-    
-    alert('Contraseña incorrecta');
   };
 
-  const [passwordInput, setPasswordInput] = useState('');
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isRackPanelMinimized, setIsRackPanelMinimized] = useState(false);
+
+  // Auto-expand rack panel when searching to ensure matched article is visible
+  useEffect(() => {
+    if (searchQuery && searchQuery.trim() && isRackPanelMinimized) {
+      setIsRackPanelMinimized(false);
+    }
+  }, [searchQuery, isRackPanelMinimized]);
 
   const lastSyncStateRef = useRef<string>('');
   const isSyncingRef = useRef<boolean>(false);
 
-  // Realtime WebSocket & Cloud Synchronization Hook
+  // Intentar restaurar sesión activa de Supabase al cargar
+  useEffect(() => {
+    let isMounted = true;
+    (async () => {
+      try {
+        const { getCurrentUserProfile } = await import('./lib/supabase');
+        const profile = await getCurrentUserProfile();
+        if (profile && isMounted) {
+          setCurrentUserRole(profile.role);
+          setUserBranchScope(profile.branch_id);
+          if (profile.branch_id) {
+            setActiveBranch(profile.branch_id);
+          }
+        }
+      } catch (err) {
+        console.warn('Error verificando sesión inicial de Supabase:', err);
+      }
+    })();
+    return () => { isMounted = false; };
+  }, [setCurrentUserRole, setUserBranchScope, setActiveBranch]);
+
+  const handleLogin = async () => {
+    if (!loginIdentifier.trim() || !loginPassword) {
+      setLoginError('Por favor ingresa usuario y contraseña.');
+      return;
+    }
+    
+    setIsLoggingIn(true);
+    setLoginError(null);
+    try {
+      const { loginUser } = await import('./lib/supabase');
+      const { profile, error } = await loginUser(loginIdentifier, loginPassword);
+      
+      if (error || !profile) {
+        setLoginError(error || 'Credenciales inválidas.');
+        return;
+      }
+
+      setCurrentUserRole(profile.role);
+      setUserBranchScope(profile.branch_id);
+      if (profile.branch_id) {
+        setActiveBranch(profile.branch_id);
+      }
+    } catch (err: any) {
+      setLoginError(err?.message || 'Error de autenticación.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (confirm('¿Cerrar sesión en WMS Edison?')) {
+      try {
+        const { logoutUser } = await import('./lib/supabase');
+        await logoutUser();
+      } catch (e) {
+        console.warn('Error durante logout:', e);
+      }
+      setCurrentUserRole(null);
+      setUserBranchScope(null);
+    }
+  };
+
+  // Realtime WebSocket & Cloud Synchronization Hook (Event-Driven, Sin Polling)
   useEffect(() => {
     // 1. Initial load: master catalog + cloud baseline
     isSyncingRef.current = true;
@@ -190,6 +406,9 @@ function App() {
 
     // 2. Initialize Realtime WebSocket connection (instant < 100ms sync across devices)
     initRealtimeSync();
+    const unsubRealtime = subscribeRealtimeStatus((status) => {
+      setRealtimeState(status);
+    });
 
     // 3. Immediately flush unsaved changes to cloud when app is minimized or phone is locked
     const handleVisibilityChange = () => {
@@ -201,24 +420,33 @@ function App() {
         }
       } else if (document.visibilityState === 'visible') {
         if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving') {
-          console.log('⚡ [App] Aplicación en primer plano, sincronizando...');
+          console.log('⚡ [App] Aplicación en primer plano, sincronizando inmediatamente...');
           store.loadFromCloud();
         }
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // 4. Passive safety interval (every 30s, ONLY pulls if NO local changes are pending)
-    const backupIntervalId = setInterval(() => {
+    const handleFocus = () => {
       const store = useStore.getState();
       if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving') {
         store.loadFromCloud();
       }
-    }, 30000);
+    };
+    window.addEventListener('focus', handleFocus);
+
+    // 4. Sincronización periódica ultra rápida (cada 4.5s en vez de 45s) para reflejo instantáneo entre celulares y terminales
+    const autoSyncInterval = setInterval(() => {
+      const store = useStore.getState();
+      if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving' && document.visibilityState === 'visible') {
+        store.loadFromCloud();
+      }
+    }, 4500);
 
     return () => {
+      unsubRealtime();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearInterval(backupIntervalId);
+      window.removeEventListener('focus', handleFocus);
+      clearInterval(autoSyncInterval);
     };
   }, []);
 
@@ -241,32 +469,127 @@ function App() {
     }
   }, [activeLevel, activeBranchId, branches, activeRoomId, setActiveRoom]);
 
+  // Bloquear y forzar activeBranchId a userBranchScope si el usuario tiene asignada una sucursal específica (otras plazas)
+  useEffect(() => {
+    if (userBranchScope && activeBranchId !== userBranchScope) {
+      setActiveBranch(userBranchScope);
+    }
+  }, [userBranchScope, activeBranchId, setActiveBranch]);
+
+  // Escuchar eventos globales de navegación y salto al CAD 2D
+  useEffect(() => {
+    const handleNavCAD = (e: any) => {
+      const loc = e.detail;
+      setView('LAYOUT');
+      if (loc?.branchId) setActiveBranch(loc.branchId);
+      if (loc?.roomId) setActiveRoom(loc.roomId);
+      if (loc?.level !== undefined) setActiveLevel(loc.level);
+      if (loc?.rackId) {
+        if (loc?.articleId) {
+          useStore.getState().openRackWithArticleInspection({
+            rackId: loc.rackId,
+            articleId: loc.articleId,
+            cellRow: loc.row ?? loc.cellRow,
+            cellCol: loc.col ?? loc.cellCol,
+            branchId: loc.branchId,
+            roomId: loc.roomId,
+            roomLevel: loc.level,
+            locations: loc.locations,
+            locationIndex: loc.locationIndex
+          });
+        } else {
+          useStore.getState().setSelectedShapeId(loc.rackId);
+          useStore.getState().setActiveRack(loc.rackId);
+        }
+      }
+    };
+
+    const handleSwitch = (e: any) => {
+      const target = e.detail;
+      if (target) {
+        setView(target);
+      }
+    };
+
+    window.addEventListener('wms:navigate-to-cad', handleNavCAD);
+    window.addEventListener('wms:switch-view', handleSwitch);
+    return () => {
+      window.removeEventListener('wms:navigate-to-cad', handleNavCAD);
+      window.removeEventListener('wms:switch-view', handleSwitch);
+    };
+  }, [setActiveBranch, setActiveRoom, setActiveLevel]);
+
   if (!currentUserRole) {
     return (
-      <div className="flex h-screen w-screen bg-slate-100 items-center justify-center">
-        <div className="bg-white p-8 rounded-xl shadow-xl w-96 flex flex-col items-center">
-          <Layers size={48} className="text-blue-600 mb-4" />
-          <h1 className="text-2xl font-black text-slate-800 mb-6">WMS Login</h1>
-          
-          <input 
-            type="password"
-            placeholder="Contraseña"
-            className="w-full p-3 border border-slate-300 rounded mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500 text-center text-lg tracking-widest"
-            value={passwordInput}
-            onChange={e => setPasswordInput(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') handleLogin();
-            }}
-          />
-          <div className="flex w-full gap-2 mt-2">
+      <div className="flex h-screen w-screen bg-slate-100 items-center justify-center p-4">
+        <div className="bg-white p-8 rounded-2xl shadow-2xl w-full max-w-sm flex flex-col items-center border border-slate-200">
+          <div className="w-14 h-14 bg-blue-50 rounded-2xl flex items-center justify-center mb-3 text-blue-600 shadow-inner">
+            <Layers size={32} />
+          </div>
+          <h1 className="text-2xl font-black text-slate-800 tracking-tight">WMS Edison</h1>
+          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.1</span></p>
+
+          {loginError && (
+            <div className="w-full mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium animate-shake">
+              {loginError}
+            </div>
+          )}
+
+          <div className="w-full space-y-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                Usuario / Correo
+              </label>
+              <input 
+                type="text"
+                placeholder="ej. admin o correo@empresa.com"
+                className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium"
+                value={loginIdentifier}
+                onChange={e => setLoginIdentifier(e.target.value)}
+                disabled={isLoggingIn}
+                autoComplete="username"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                Contraseña / PIN
+              </label>
+              <input 
+                type="password"
+                placeholder="••••••••"
+                className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium tracking-wider"
+                value={loginPassword}
+                onChange={e => setLoginPassword(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleLogin();
+                }}
+                disabled={isLoggingIn}
+                autoComplete="current-password"
+              />
+            </div>
+
             <button 
-              className="flex-1 bg-slate-800 text-white py-2 rounded font-bold hover:bg-slate-700"
+              className="w-full mt-2 bg-slate-900 text-white py-3 rounded-xl font-bold hover:bg-slate-800 active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-lg disabled:opacity-50"
               onClick={handleLogin}
+              disabled={isLoggingIn}
             >
-              Ingresar
+              {isLoggingIn ? (
+                <>
+                  <Loader2 size={18} className="animate-spin text-white" />
+                  <span>Validando acceso...</span>
+                </>
+              ) : (
+                <span>Ingresar al Sistema</span>
+              )}
             </button>
           </div>
-          <p className="text-xs text-slate-400 mt-4 text-center">Ejemplos: admin123, ventasleon, almacenqro</p>
+
+          <div className="mt-6 pt-4 border-t border-slate-100 w-full text-center">
+            <span className="text-[11px] text-slate-400 font-mono">
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.1</strong>
+            </span>
+          </div>
         </div>
       </div>
     );
@@ -278,98 +601,347 @@ function App() {
   return (
     <div className="flex flex-col md:flex-row h-[100dvh] w-full bg-white text-slate-800 font-sans overflow-hidden">
       {/* Sidebar */}
-      <div className="w-full md:w-16 h-16 md:h-full bg-slate-900 text-white flex flex-row md:flex-col items-center py-2 md:py-4 px-2 md:px-0 md:space-y-8 z-50 order-last md:order-first justify-around md:justify-start overflow-x-auto flex-shrink-0">
-        <button className={`p-2 rounded-lg flex-shrink-0 ${view === 'LAYOUT' ? 'bg-blue-600' : 'hover:bg-slate-800'}`} title="Mapa 2D" onClick={() => setView('LAYOUT')}>
-          <Map size={24} />
-        </button>
-        {!isVentas && (
-          <>
-            <button className={`p-2 rounded-lg flex-shrink-0 ${view === 'INVENTORY' ? 'bg-blue-600' : 'hover:bg-slate-800'}`} title="Inventario Físico" onClick={() => setView('INVENTORY')}>
-              <List size={24} />
-            </button>
-            <button className={`p-2 rounded-lg flex-shrink-0 ${view === 'DATA' ? 'bg-blue-600' : 'hover:bg-slate-800'}`} title="Catálogo Maestro (Artículos)" onClick={() => setView('DATA')}>
-              <Package size={24} />
-            </button>
-          </>
-        )}
-        {isAdmin && (
-          <button className={`p-2 rounded-lg flex-shrink-0 ${view === 'ANALYZER' ? 'bg-blue-600' : 'hover:bg-slate-800'}`} title="Analizador" onClick={() => setView('ANALYZER')}>
-            <Activity size={24} />
+      <div className="w-full md:w-16 h-14 md:h-full bg-slate-900 text-white flex flex-row md:flex-col items-center py-1.5 md:py-3 px-2 md:px-0 z-50 order-last md:order-first justify-around md:justify-start overflow-x-auto md:overflow-x-hidden md:overflow-y-auto flex-shrink-0 select-none md:gap-1.5 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-700/80 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent">
+        {moduleConfig.layout && (
+          <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'LAYOUT' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Mapa 2D" onClick={() => setView('LAYOUT')}>
+            <MapIcon size={20} />
           </button>
         )}
-        <button className="p-2 hover:bg-slate-800 rounded-lg flex-shrink-0" title="Buscador" onClick={() => {
+        {!isVentas && (
+          <>
+            {moduleConfig.scanner && (
+              <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'SCANNER' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Modo Pistola / Escáner Rápido" onClick={() => setView('SCANNER')}>
+                <ScanBarcode size={20} />
+              </button>
+            )}
+            {moduleConfig.inventory && (
+              <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'INVENTORY' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Inventario Físico" onClick={() => setView('INVENTORY')}>
+                <List size={20} />
+              </button>
+            )}
+            {moduleConfig.count && (
+              <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'COUNT' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Conteo Diario y Cuadre de Inventario Físico" onClick={() => setView('COUNT')}>
+                <ClipboardCheck size={20} />
+              </button>
+            )}
+            {moduleConfig.kardex && (
+              <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'KARDEX' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Kardex Transaccional (Bitácora de Movimientos)" onClick={() => setView('KARDEX')}>
+                <History size={20} />
+              </button>
+            )}
+            {moduleConfig.findings && (
+              <button 
+                className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all relative ${view === 'FINDINGS' ? 'bg-rose-600 text-white shadow-sm' : 'hover:bg-slate-800 text-rose-400 hover:text-rose-300'}`} 
+                title="Centro de Hallazgos y Auditoría de Inventario (5,224 hallazgos)" 
+                onClick={() => setView('FINDINGS')}
+              >
+                <ShieldAlert size={20} />
+                <span className="absolute top-1 right-1 flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+                </span>
+              </button>
+            )}
+            {moduleConfig.specialAudit && (
+              <button 
+                className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all relative ${view === 'SPECIAL_AUDIT' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:bg-slate-800 text-indigo-400 hover:text-indigo-300'}`} 
+                title="Auditoría de Valles Negativos & Pedidos Especiales (Calibración Cero Real)" 
+                onClick={() => setView('SPECIAL_AUDIT')}
+              >
+                <Calculator size={20} />
+                <span className="absolute top-1 right-1 flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500"></span>
+                </span>
+              </button>
+            )}
+            {moduleConfig.timeline && (
+              <button 
+                className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all relative ${view === 'TIMELINE' ? 'bg-emerald-600 text-white shadow-sm' : 'hover:bg-slate-800 text-emerald-400 hover:text-emerald-300'}`} 
+                title="Línea del Tiempo con Entradas y Salidas (Piso Cero)" 
+                onClick={() => setView('TIMELINE')}
+              >
+                <Clock size={20} />
+              </button>
+            )}
+            {moduleConfig.data && (
+              <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'DATA' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Catálogo Maestro (Artículos)" onClick={() => setView('DATA')}>
+                <Package size={20} />
+              </button>
+            )}
+          </>
+        )}
+        {!isVentas && moduleConfig.analyzer && (
+          <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'ANALYZER' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Ingeniería de Inventarios & Kardex" onClick={() => setView('ANALYZER')}>
+            <Activity size={20} />
+          </button>
+        )}
+        <button className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-white transition-all" title="Buscador" onClick={() => {
           setView('LAYOUT');
           setTimeout(() => document.getElementById('main-search-input')?.focus(), 100);
         }}>
-          <Search size={24} />
+          <Search size={20} />
         </button>
-        {view === 'LAYOUT' && (
-          <button className={`hidden md:block p-2 rounded-lg flex-shrink-0 hover:bg-slate-800 ${showPanel ? 'text-blue-400' : 'text-slate-400'}`} title="Mostrar/Ocultar Panel Lateral" onClick={() => setShowPanel(!showPanel)}>
-            <Layers size={24} />
+        {view === 'LAYOUT' && isAdmin && (
+          <button className={`hidden md:flex w-10 h-10 items-center justify-center rounded-lg flex-shrink-0 hover:bg-slate-800 transition-all ${showPanel ? 'text-blue-400' : 'text-slate-400'}`} title="Mostrar/Ocultar Panel Lateral" onClick={() => setShowPanel(!showPanel)}>
+            <Layers size={20} />
           </button>
         )}
-        <div className="hidden md:block flex-grow"></div>
-        <div className="flex flex-row md:flex-col gap-2 md:mb-4 md:border-b md:border-slate-700 md:pb-4 border-l md:border-l-0 pl-2 md:pl-0 border-slate-700">
-          {!isVentas && (
+        <div className="hidden md:block flex-grow min-h-2"></div>
+        <div className="flex flex-row md:flex-col gap-1 md:my-1 md:border-t md:border-b md:border-slate-800 md:py-1.5 border-l md:border-l-0 pl-1.5 md:pl-0 border-slate-700 items-center w-full">
+          {offlineQueueCount > 0 && (
             <button 
-              className={`p-2 rounded-lg flex-shrink-0 ${syncStatus === 'saving' ? 'animate-pulse text-blue-400' : syncStatus === 'saved' ? 'text-emerald-400' : 'hover:bg-slate-800'}`} 
-              title="Guardar en la Nube" 
-              onClick={() => {
-                saveToCloud().then(() => {
-                  if (useStore.getState().syncStatus === 'saved') {
-                    alert('¡Guardado en la nube exitoso!');
-                  } else if (useStore.getState().syncStatus === 'error') {
-                    alert('No se pudo guardar. Verifica la conexión o configuración de la base de datos.');
-                  }
-                });
+              className="w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 border border-amber-500/40 relative active:scale-95 transition-all"
+              title={`Cola Offline: ${offlineQueueCount} transacciones pendientes. Clic para sincronizar ahora.`}
+              onClick={async () => {
+                const res = await flushOfflineQueueNow();
+                if (res.processed > 0) {
+                  alert(`✔ Se sincronizaron exitosamente ${res.processed} movimientos offline.`);
+                }
               }}
             >
-              <CloudUpload size={24} />
+              <WifiOff size={19} />
+              <span className="absolute -top-1 -right-1 bg-amber-500 text-slate-950 font-black text-[9px] w-4 h-4 rounded-full flex items-center justify-center">
+                {offlineQueueCount}
+              </span>
             </button>
           )}
-          <button className="p-2 hover:bg-slate-800 rounded-lg flex-shrink-0" title="Cargar desde la Nube" onClick={() => {
-            loadFromCloud().then(() => alert('¡Datos cargados desde la nube! (si había algo guardado)'));
-          }}>
-            <CloudDownload size={24} />
-          </button>
+
+          {/* Indicador de WebSocket En Vivo (Visible para todos los usuarios) */}
+          <div 
+            className="w-10 h-6 flex items-center justify-center relative cursor-help flex-shrink-0"
+            title={
+              realtimeState === 'CONNECTED'
+                ? "⚡ WebSocket En Vivo: Conectado. Sincronización instantánea activa entre dispositivos."
+                : realtimeState === 'CONNECTING'
+                ? "⚡ WebSocket: Conectando..."
+                : "⚡ WebSocket: Desconectado. Reintentando reconexión..."
+            }
+          >
+            <span className="relative flex h-3 w-3 items-center justify-center">
+              {realtimeState === 'CONNECTED' ? (
+                <>
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
+                </>
+              ) : realtimeState === 'CONNECTING' ? (
+                <>
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                </>
+              ) : (
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+              )}
+            </span>
+          </div>
+
+          {/* Badge de versión actual (Visible para todos los usuarios) */}
+          <span 
+            className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0" 
+            title="WMS Edison v1.2.1 - Sincronización ultraligera optimizada"
+          >
+            v1.2.1
+          </span>
+
+          {/* Badge informativo de cambios pendientes (Solo Admin) */}
+          {isAdmin && hasPendingLocalChanges && (
+            <span 
+              className="px-1 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse text-center leading-none max-w-[54px] truncate flex-shrink-0" 
+              title="Tus modificaciones están guardadas en este dispositivo. Toca la nube para subirlas a los demás celulares."
+            >
+              Pendiente
+            </span>
+          )}
+
+          {/* Botón Guardar en la Nube (Solo Administrador) */}
+          {isAdmin && moduleConfig.cloudActions && (
+            <button 
+              className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${
+                syncStatus === 'saving' 
+                  ? 'animate-pulse text-blue-400 bg-blue-500/10' 
+                  : syncStatus === 'saved' 
+                  ? 'text-emerald-400 hover:bg-slate-800' 
+                  : syncStatus === 'error'
+                  ? 'text-rose-400 bg-rose-500/10 hover:bg-slate-800 ring-1 ring-rose-500/50'
+                  : 'hover:bg-slate-800 text-slate-400'
+              }`} 
+              title={
+                syncStatus === 'saving' 
+                  ? "Subiendo cambios a la nube..." 
+                  : syncStatus === 'saved'
+                  ? "Guardado al día en la nube. Sincronizado con todos los celulares."
+                  : syncStatus === 'error'
+                  ? "Error de conexión temporal. Toca para forzar guardado en la nube."
+                  : "Guardado automático activo. Toca para forzar respaldo en la nube."
+              }
+              onClick={async () => {
+                const res = await saveToCloud();
+                if (res.success) {
+                  alert('¡Guardado en la nube exitoso!\nLos cambios se sincronizaron con todos los dispositivos.');
+                } else {
+                  alert(`No se pudo subir a la nube en este momento.\n${res.error ? `Motivo: ${res.error}\n` : ''}Tus datos siguen SEGUROS en la memoria de este celular. Puedes descargar una copia de seguridad con el botón de descarga.`);
+                }
+              }}
+            >
+              <CloudUpload size={20} />
+            </button>
+          )}
+
+          {/* Botón de Respaldo de Emergencia Local (.JSON) (Solo Administrador) */}
+          {isAdmin && moduleConfig.jsonActions && (
+            <button 
+              className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-amber-400 transition-colors" 
+              title="Descargar copia de seguridad (.JSON) de tus racks al celular" 
+              onClick={() => {
+                const currentBranches = useStore.getState().branches;
+                const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(currentBranches, null, 2));
+                const downloadAnchor = document.createElement('a');
+                const now = new Date();
+                const dateTag = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}`;
+                downloadAnchor.setAttribute("href", dataStr);
+                downloadAnchor.setAttribute("download", `respaldo_wms_bodega_${dateTag}.json`);
+                document.body.appendChild(downloadAnchor);
+                downloadAnchor.click();
+                downloadAnchor.remove();
+              }}
+            >
+              <Download size={19} />
+            </button>
+          )}
+
+          {/* Botón para Restaurar / Importar Respaldo Local (.JSON) (Solo Administrador) */}
+          {isAdmin && moduleConfig.jsonActions && (
+            <label 
+              className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer" 
+              title="Restaurar racks desde archivo (.JSON)"
+            >
+              <Upload size={19} />
+              <input 
+                type="file" 
+                accept=".json" 
+                className="hidden" 
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = (evt) => {
+                    try {
+                      const parsed = JSON.parse(evt.target?.result as string);
+                      if (Array.isArray(parsed) && parsed.length > 0) {
+                        useStore.setState({ branches: parsed, hasPendingLocalChanges: true });
+                        scheduleAutoSave(500);
+                        alert('¡Respaldo JSON cargado con éxito! Se sincronizará automáticamente con la nube.');
+                      } else {
+                        alert('El archivo seleccionado no tiene el formato de layout válido.');
+                      }
+                    } catch (err: any) {
+                      alert('Error al leer el archivo JSON: ' + (err?.message || err));
+                    }
+                  };
+                  reader.readAsText(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          )}
+
+          {/* Botón Cargar / Refrescar desde la Nube (Solo Administrador) */}
+          {isAdmin && moduleConfig.cloudActions && (
+            <button 
+              className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-slate-200 transition-colors" 
+              title="Cargar / Refrescar desde la Nube" 
+              onClick={async () => {
+                const store = useStore.getState();
+                if (store.hasPendingLocalChanges) {
+                  const proceed = window.confirm(
+                    '⚠️ ATENCIÓN: Tienes modificaciones locales en este celular que aún no se han subido a la nube.\n\n' +
+                    'Si descargas desde la nube ahora, tus cambios no guardados podrían ser reemplazados.\n\n' +
+                    '¿Deseas descargar de la nube de todos modos?'
+                  );
+                  if (!proceed) return;
+                }
+                const res = await loadFromCloud({ force: true });
+                if (res.success) {
+                  alert('¡Datos cargados y sincronizados desde la nube exitosamente!');
+                } else {
+                  alert(`No se pudieron cargar los datos de la nube.\n${res.error ? `Detalle: ${res.error}` : 'Verifica tu conexión a internet.'}`);
+                }
+              }}
+            >
+              <CloudDownload size={20} />
+            </button>
+          )}
+
+          {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
+          {moduleConfig.apkDownload && (
+            <a
+              href="/wms_cad_v1.2.1.apk"
+              download="wms_cad_v1.2.1.apk"
+              className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
+              title="Descargar App Android (APK v1.2.1 - Ultraligera) para pistolas lectoras y celulares"
+            >
+              <Smartphone size={20} />
+            </a>
+          )}
+
+          {/* Botón de Engrane para Configurar Módulos y Herramientas (Solo Administrador) */}
+          {isAdmin && (
+            <button 
+              className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-amber-400 transition-colors" 
+              title="Configurar Módulos Visibles y Herramientas" 
+              onClick={() => setShowSettingsModal(true)}
+            >
+              <Settings size={20} />
+            </button>
+          )}
         </div>
-        <button className="p-2 hover:bg-slate-800 rounded-lg flex-shrink-0 text-red-400" title="Cerrar Sesión" onClick={() => {
-          if (confirm('¿Cerrar sesión?')) setCurrentUserRole(null);
-        }}>
-          <X size={24} />
+        <button className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-red-400 transition-colors md:mt-1" title="Cerrar Sesión" onClick={handleLogout}>
+          <X size={20} />
         </button>
       </div>
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col md:flex-row relative overflow-hidden min-w-0">
-        {(view === 'LAYOUT' || isVentas) ? (
+        {view === 'LAYOUT' ? (
           <>
-            {/* Mobile Panel Toggle */}
-            <button
-              className="md:hidden absolute bottom-20 md:bottom-4 right-4 z-50 bg-blue-600 text-white p-3 rounded-full shadow-lg"
-              onClick={() => setShowPanel(!showPanel)}
-            >
-              {showPanel ? <X size={24} /> : <Layers size={24} />}
-            </button>
+            {/* Mobile Panel Toggle - Solo Administrador */}
+            {isAdmin && (
+              <button
+                className="md:hidden absolute bottom-20 md:bottom-4 right-4 z-50 bg-blue-600 text-white p-3 rounded-full shadow-lg"
+                onClick={() => setShowPanel(!showPanel)}
+              >
+                {showPanel ? <X size={24} /> : <Layers size={24} />}
+              </button>
+            )}
             
-            {/* Context Panel */}
-            <div className={`absolute md:relative z-40 h-full bg-slate-50 flex flex-col overflow-y-auto w-72 md:w-80 flex-shrink-0 transform transition-all duration-300 ${showPanel ? 'translate-x-0 border-r border-slate-200 p-3 md:ml-0' : '-translate-x-full md:translate-x-0 md:-ml-80 border-r-0 p-3 md:p-0'}`}>
+            {/* Context Panel Estructura - Solo Administrador */}
+            {isAdmin && (
+              <div className={`absolute md:relative z-40 h-full bg-slate-50 flex flex-col overflow-y-auto w-72 md:w-80 flex-shrink-0 transform transition-all duration-300 ${showPanel ? 'translate-x-0 border-r border-slate-200 p-3 md:ml-0' : '-translate-x-full md:translate-x-0 md:-ml-80 border-r-0 p-3 md:p-0'}`}>
               <div className="flex items-center justify-between mb-2">
                 <h2 className="text-lg font-bold flex items-center gap-2">
                   <Layers size={20} /> Estructura
                 </h2>
-                {isAdmin && (
-                  <button 
-                    onClick={() => setIsEditMode(!isEditMode)}
-                    className={`flex items-center gap-1 px-3 py-1.5 rounded text-xs font-bold transition-colors ${
-                      isEditMode ? 'bg-red-100 text-red-700 hover:bg-red-200' : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
-                    }`}
-                    title={isEditMode ? "Bloquear Plano (Modo Lectura)" : "Desbloquear Plano (Modo Edición)"}
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setShowSettingsModal(true)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
+                    title="Personalizar Módulos y Herramientas"
                   >
-                    {isEditMode ? <Unlock size={14} /> : <Lock size={14} />}
-                    {isEditMode ? 'Desbloqueado' : 'Bloqueado'}
+                    <Settings size={16} />
                   </button>
-                )}
+                  {isAdmin && (
+                    <button 
+                      onClick={() => setIsEditMode(!isEditMode)}
+                      className={`flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-bold transition-colors ${
+                        isEditMode ? 'bg-red-100 text-red-700 hover:bg-red-200' : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                      }`}
+                      title={isEditMode ? "Bloquear Plano (Modo Lectura)" : "Desbloquear Plano (Modo Edición)"}
+                    >
+                      {isEditMode ? <Unlock size={14} /> : <Lock size={14} />}
+                      {isEditMode ? 'Desbloqueado' : 'Bloqueado'}
+                    </button>
+                  )}
+                </div>
               </div>
               
 
@@ -659,6 +1231,7 @@ function App() {
               )}
 
             </div>
+            )}
             
             {/* Canvas */}
             <div className="flex-1 relative min-w-0">
@@ -683,65 +1256,12 @@ function App() {
                 
                 if (!rack) return null;
 
-                const codes = new Set<string>();
-                (rack.cells || []).forEach((c: any) => {
-                  const items = c.items && c.items.length > 0 ? c.items : (c.articleId ? [{articleId: c.articleId}] : []);
-                  items.forEach((i: any) => { if (i.articleId) codes.add(i.articleId) });
-                });
-
                 return (
-                  <div className={`absolute right-4 bottom-4 w-64 ${isRackPanelMinimized ? 'h-auto' : 'max-h-64 md:max-h-[calc(100vh-6rem)]'} bg-slate-50 shadow-2xl border border-slate-200 rounded-xl pointer-events-auto flex flex-col z-20 overflow-hidden transition-all duration-300`}>
-                    <div className="bg-slate-800 text-white p-2 md:p-3 font-bold text-sm flex justify-between items-center shadow-sm cursor-pointer" onClick={() => setIsRackPanelMinimized(!isRackPanelMinimized)}>
-                      <span className="truncate pr-2">Caja: {rack.name}</span>
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        <span className="bg-slate-700 px-2 py-0.5 rounded-full text-xs">{codes.size} art.</span>
-                        <span>{isRackPanelMinimized ? '+' : '-'}</span>
-                      </div>
-                    </div>
-                    {!isRackPanelMinimized && (
-                      <div className="p-2 md:p-3 overflow-y-auto flex-1 space-y-1.5 bg-slate-50">
-                        {rack.notes && (
-                          <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs mb-1.5 flex items-start gap-1.5 shadow-sm">
-                            <StickyNote size={13} className="text-amber-600 shrink-0 mt-0.5" />
-                            <div className="min-w-0">
-                              <span className="font-bold block text-[10px] text-amber-800">Nota del Rack:</span>
-                              <span className="text-[11px] leading-tight break-words">{rack.notes}</span>
-                            </div>
-                          </div>
-                        )}
-                        {codes.size === 0 ? (
-                          <div className="text-sm text-slate-400 italic text-center mt-2">Rack vacío</div>
-                        ) : (
-                          Array.from(codes).map(code => {
-                            const isMatch = searchQuery && code.toLowerCase().includes(searchQuery.toLowerCase());
-                            return (
-                              (() => {
-                                const matchedItemNote = (rack.cells || []).flatMap((c: any) => c.items || []).find((i: any) => i.articleId === code && i.notes)?.notes;
-                                return (
-                                  <button 
-                                    key={code} 
-                                    className={`w-full text-left text-xs md:text-sm border px-2 py-1 rounded md:rounded-lg font-mono shadow-sm cursor-pointer transition-colors flex items-center justify-between gap-1 ${isMatch ? 'bg-purple-100 border-purple-300 text-purple-800' : 'bg-white border-slate-200 text-slate-700 hover:bg-blue-50 hover:border-blue-200'}`}
-                                    onClick={() => { 
-                                      setSearchQuery(code);
-                                      useStore.getState().setActiveRack(rack.id); 
-                                    }}
-                                    title="Abrir vista frontal"
-                                  >
-                                    <span className="truncate">{code}</span>
-                                    {matchedItemNote && (
-                                      <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-bold bg-amber-100 text-amber-900 border border-amber-300 px-1 py-0.2 rounded truncate max-w-[100px]" title={matchedItemNote}>
-                                        <StickyNote size={8} /> {matchedItemNote}
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })()
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <RackBoxFloatingPanel 
+                    rack={rack} 
+                    isMinimized={isRackPanelMinimized} 
+                    onToggleMinimize={() => setIsRackPanelMinimized(!isRackPanelMinimized)} 
+                  />
                 );
               })()}
 
@@ -781,6 +1301,26 @@ function App() {
                 </div>
                 {/* Right Side Controls */}
                 <div className="flex gap-2 pointer-events-auto w-full md:w-auto flex-wrap md:flex-nowrap items-center">
+                  {/* Selector de Sucursal para Ventas o Administrador */}
+                  {!userBranchScope && branches.length > 1 && (
+                    <select 
+                      className="bg-white/90 backdrop-blur shadow-md rounded-lg p-2 text-xs md:text-sm font-bold text-slate-800 outline-none cursor-pointer flex-1 min-w-[130px] md:flex-none border border-slate-200"
+                      value={activeBranchId || ''}
+                      onChange={(e) => setActiveBranch(e.target.value)}
+                      title="Seleccionar Sucursal"
+                    >
+                      {branches.map(b => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </select>
+                  )}
+                  {/* Etiqueta de Sucursal Fija para Almacenes de otras plazas */}
+                  {userBranchScope && (
+                    <div className="bg-white/90 backdrop-blur shadow-md rounded-lg px-2.5 py-2 text-xs font-black text-slate-700 border border-slate-200 flex items-center gap-1.5 flex-1 min-w-[120px] md:flex-none">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                      <span className="truncate">{branches.find(b => b.id === userBranchScope)?.name || 'Mi Sucursal'}</span>
+                    </div>
+                  )}
                   {!isVentas && (
                     <select 
                       className="bg-white/90 backdrop-blur shadow-md rounded-lg p-2 text-xs md:text-sm font-bold text-slate-700 outline-none cursor-pointer flex-1 min-w-[130px] md:flex-none"
@@ -817,8 +1357,11 @@ function App() {
                     />
                     {searchQuery && (
                       <button 
-                        onClick={() => setSearchQuery('')}
-                        className="text-slate-400 hover:text-slate-600 p-0.5 rounded"
+                        onClick={() => {
+                          setSearchQuery('');
+                          useStore.getState().setSelectedShapeId(null);
+                        }}
+                        className="text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
                         title="Limpiar búsqueda"
                       >
                         <X size={14} />
@@ -849,31 +1392,35 @@ function App() {
             </div>
           </>
         ) : view === 'DATA' ? (
-          <div className="p-4 md:p-6 w-full bg-slate-50 overflow-auto flex flex-col gap-4">
+          <div className="p-2 sm:p-4 md:p-6 w-full max-w-full bg-slate-50 overflow-y-auto overflow-x-hidden flex flex-col gap-2.5 sm:gap-4 pb-28 md:pb-6">
             {/* Top Bar: Title & Actions */}
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5 sm:gap-4 bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-2xs">
               <div>
-                <h1 className="text-xl md:text-2xl font-bold text-slate-800">Catálogo de Artículos</h1>
-                <p className="text-xs text-slate-500 mt-0.5 font-medium">
+                <h1 className="text-base sm:text-xl md:text-2xl font-bold text-slate-800 flex items-center gap-2">
+                  <Package size={20} className="text-blue-600 sm:w-6 sm:h-6 shrink-0" />
+                  <span>Catálogo de Artículos</span>
+                </h1>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 font-medium">
                   {articles.length.toLocaleString()} artículos registrados en el catálogo maestro
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2 items-center w-full lg:w-auto">
+              <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 w-full sm:w-auto">
                 {/* Reload Master Catalog Button */}
                 <button
                   type="button"
                   disabled={isLoadingCatalog}
                   onClick={handleReloadCatalog}
-                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs md:text-sm flex items-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] sm:text-xs md:text-sm flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
                   title="Cargar el catálogo completo de 57,198 artículos de LUZ"
                 >
-                  <RefreshCw size={16} className={isLoadingCatalog ? 'animate-spin' : ''} />
-                  {isLoadingCatalog ? 'Cargando Catálogo...' : 'Recargar Catálogo LUZ (57,198)'}
+                  <RefreshCw size={13} className={isLoadingCatalog ? 'animate-spin shrink-0' : 'shrink-0'} />
+                  <span className="truncate">{isLoadingCatalog ? 'Cargando...' : 'Recargar'}</span>
+                  <span className="hidden sm:inline font-mono text-[10px] bg-emerald-700/60 px-1 rounded">57k</span>
                 </button>
 
                 {/* Cloud Backup Button */}
                 <button 
-                  className={`px-3.5 py-2 rounded-lg cursor-pointer flex items-center gap-2 text-xs md:text-sm font-medium transition-colors ${useStore.getState().syncStatus === 'saving' ? 'bg-slate-200 text-slate-500' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'}`}
+                  className={`px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg cursor-pointer flex items-center justify-center gap-1.5 text-[11px] sm:text-xs md:text-sm font-bold transition-colors shadow-2xs ${useStore.getState().syncStatus === 'saving' ? 'bg-slate-200 text-slate-500' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
                   onClick={() => {
                     useStore.getState().saveToCloud().then(() => {
                       if (useStore.getState().syncStatus === 'saved') {
@@ -883,15 +1430,19 @@ function App() {
                       }
                     });
                   }}
+                  title="Respaldar catálogo en PostgreSQL"
                 >
-                  <CloudUpload size={16} /> 
-                  {useStore.getState().syncStatus === 'saving' ? 'Subiendo...' : 'Respaldar en la Nube'}
+                  <CloudUpload size={13} className="shrink-0" /> 
+                  <span className="truncate">{useStore.getState().syncStatus === 'saving' ? 'Subiendo...' : 'Respaldar'}</span>
                 </button>
 
                 {/* Import Excel Button */}
-                <label className={`px-3.5 py-2 rounded-lg text-xs md:text-sm font-medium flex items-center gap-2 shadow-sm transition-colors cursor-pointer ${isImportingExcel ? 'bg-slate-300 text-slate-600 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 text-white'}`}>
-                  {isImportingExcel ? <Loader2 size={16} className="animate-spin" /> : <List size={16} />}
-                  {isImportingExcel ? 'Procesando Excel...' : 'Importar Excel'}
+                <label 
+                  className={`px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-[11px] sm:text-xs md:text-sm font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer ${isImportingExcel ? 'bg-slate-300 text-slate-600 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 text-white'}`}
+                  title="Cargar archivo de existencias teóricas del ERP para respaldo del Kardex (No modifica las existencias físicas en los racks)"
+                >
+                  {isImportingExcel ? <Loader2 size={13} className="animate-spin shrink-0" /> : <List size={13} className="shrink-0" />}
+                  <span className="truncate">{isImportingExcel ? 'Cargando...' : 'Existencias'}</span>
                   <input 
                     type="file" 
                     accept=".xlsx, .xls, .csv" 
@@ -910,38 +1461,159 @@ function App() {
             </div>
 
             {/* Filter & Search Bar */}
-            <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row gap-3 items-center justify-between">
-              <div className="relative w-full sm:w-96">
-                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Buscar por código, descripción, proveedor..."
-                  value={articleSearch}
-                  onChange={(e) => setArticleSearch(e.target.value)}
-                  className="w-full pl-9 pr-8 py-2 text-xs md:text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                />
-                {articleSearch && (
-                  <button 
-                    onClick={() => setArticleSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X size={14} />
-                  </button>
-                )}
+            <div className="bg-white p-3 sm:p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col gap-2.5 sm:gap-3">
+              <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 items-stretch sm:items-center justify-between">
+                <div className="relative w-full sm:w-80 md:w-96">
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Buscar código, descripción, proveedor..."
+                    value={articleSearch}
+                    onChange={(e) => setArticleSearch(e.target.value)}
+                    className="w-full pl-8 pr-8 py-1.5 sm:py-2 text-xs md:text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 focus:bg-white"
+                  />
+                  {articleSearch && (
+                    <button 
+                      onClick={() => setArticleSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Action Toggles & View Mode Switch */}
+                <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto flex-wrap">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 shrink-0 flex-nowrap">
+                    {/* Omitir Refacciones Button */}
+                    <button
+                      type="button"
+                      onClick={() => setOmitRefacciones(prev => !prev)}
+                      className={`shrink-0 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 transition-all cursor-pointer border shadow-2xs whitespace-nowrap ${
+                        omitRefacciones
+                          ? 'bg-red-600 text-white border-red-700 ring-2 ring-red-400/50'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                      title="Omitir artículos clasificados como refacciones"
+                    >
+                      <span>🚫 Omitir Refac.</span>
+                      {omitRefacciones && <span className="bg-red-800 text-[9px] px-1 rounded text-white">ON</span>}
+                    </button>
+
+                    {/* Omitir Títulos y Guiones (T, G) */}
+                    <button
+                      type="button"
+                      onClick={() => setOmitTitlesAndDashes(prev => !prev)}
+                      className={`shrink-0 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 transition-all cursor-pointer border shadow-2xs whitespace-nowrap ${
+                        omitTitlesAndDashes
+                          ? 'bg-slate-800 text-white border-slate-900 ring-2 ring-slate-400/50'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                      title="Omitir renglones de títulos (T) y guiones (G)"
+                    >
+                      <span>Omitir (T, G)</span>
+                      {omitTitlesAndDashes && <span className="bg-slate-600 text-[9px] px-1 rounded text-white">ON</span>}
+                    </button>
+
+                    {/* Omitir Sin Existencia (@) */}
+                    <button
+                      type="button"
+                      onClick={() => setOmitNoStockCode(prev => !prev)}
+                      className={`shrink-0 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center gap-1 transition-all cursor-pointer border shadow-2xs whitespace-nowrap ${
+                        omitNoStockCode
+                          ? 'bg-rose-700 text-white border-rose-800 ring-2 ring-rose-400/50'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                      title="Omitir artículos con estatus @ (Sin existencia en Edison)"
+                    >
+                      <span>Omitir @</span>
+                      {omitNoStockCode && <span className="bg-rose-900 text-[9px] px-1 rounded text-white">ON</span>}
+                    </button>
+                  </div>
+
+                  {/* View Mode Toggle: Cards vs Table */}
+                  <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 shadow-2xs shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setCatalogViewMode('cards')}
+                      className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold transition-all ${
+                        catalogViewMode === 'cards' 
+                          ? 'bg-blue-600 text-white shadow-2xs' 
+                          : 'text-slate-600 hover:bg-slate-200'
+                      }`}
+                      title="Vista de Tarjetas (Recomendado para celular)"
+                    >
+                      <LayoutGrid size={13} />
+                      <span className="hidden sm:inline">Tarjetas</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogViewMode('table')}
+                      className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-bold transition-all ${
+                        catalogViewMode === 'table' 
+                          ? 'bg-blue-600 text-white shadow-2xs' 
+                          : 'text-slate-600 hover:bg-slate-200'
+                      }`}
+                      title="Vista de Tabla Completa"
+                    >
+                      <TableIcon size={13} />
+                      <span className="hidden sm:inline">Tabla</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
-                {/* Status Filter */}
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <Filter size={14} className="text-slate-400" />
+              {/* Filters Dropdown Row */}
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+                {/* Almacén Filter */}
+                <div className="flex items-center gap-1 text-slate-600">
+                  <span className="font-semibold text-slate-500 shrink-0">Almacén:</span>
+                  <select
+                    value={warehouseFilter}
+                    onChange={(e) => setWarehouseFilter(e.target.value)}
+                    className="w-full border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="ALL">Todos los Almacenes</option>
+                    <option value="BODEGA">📦 Bodega (Maquinaria)</option>
+                    <option value="FERRETERIA">🔧 Ferretería</option>
+                    <option value="REFACCIONES">⚙️ Refacciones</option>
+                    <option value="TALLER">🛠️ Taller</option>
+                  </select>
+                </div>
+
+                {/* Estatus de Código Filter */}
+                <div className="flex items-center gap-1 text-slate-600">
+                  <span className="font-semibold text-slate-500 shrink-0">Estatus:</span>
+                  <select
+                    value={codeStatusFilter}
+                    onChange={(e) => setCodeStatusFilter(e.target.value)}
+                    className="w-full border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
+                  >
+                    <option value="ALL">Todos los estatus</option>
+                    <option value="ONLY_SPECIAL">Solo Especial</option>
+                    <option value="NONE_OR_ACTIVE">Activo / Sin Estatus</option>
+                    <option value="?">? - Otro proveedor</option>
+                    <option value="¿">¿ - Emergencia</option>
+                    <option value="{">&#123; - Modelo anterior</option>
+                    <option value="@">@ - Sin existencia</option>
+                    <option value="*">* - Descontinuado</option>
+                    <option value="#"># - Armado Edison</option>
+                    <option value="T">T - Título</option>
+                    <option value="G">G - Guiones</option>
+                  </select>
+                </div>
+
+                {/* General Status Filter */}
+                <div className="flex items-center gap-1 text-slate-600">
+                  <Filter size={13} className="text-slate-400 shrink-0" />
                   <select
                     value={articleStatusFilter}
                     onChange={(e) => setArticleStatusFilter(e.target.value)}
-                    className="border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
-                    <option value="ALL">Todos los estados</option>
+                    <option value="ALL">Cualquier existencia</option>
+                    <option value="WITH_STOCK">Con existencia (&gt; 0)</option>
                     <option value="ACTIVE">Activos</option>
-                    <option value="WITH_STOCK">Solo con existencia (&gt; 0)</option>
                     <option value="OFFLINE">Descontinuados</option>
                     <option value="SLOW">Lento movimiento</option>
                     <option value="DAMAGED">Dañados</option>
@@ -949,12 +1621,12 @@ function App() {
                 </div>
 
                 {/* Page Size Selector */}
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <span className="hidden md:inline">Filas:</span>
+                <div className="flex items-center gap-1 text-slate-600 sm:ml-auto">
+                  <span className="text-slate-400 shrink-0">Filas:</span>
                   <select
                     value={articlePageSize}
                     onChange={(e) => setArticlePageSize(Number(e.target.value))}
-                    className="border border-slate-200 rounded-lg px-2 py-1.5 text-xs bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     <option value={25}>25</option>
                     <option value={50}>50</option>
@@ -965,93 +1637,302 @@ function App() {
               </div>
             </div>
 
-            {/* Table Container */}
-            <div className="bg-white shadow rounded-xl border border-slate-200 overflow-hidden flex flex-col">
-              <div className="overflow-x-auto w-full max-h-[62vh]">
-                <table className="w-full text-left border-collapse min-w-[750px]">
-                  <thead className="sticky top-0 bg-slate-100 z-10 border-b border-slate-200 shadow-xs">
-                    <tr>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-36">Clave</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700">Descripción</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-36 hidden md:table-cell">Categoría</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-28 hidden lg:table-cell">Proveedor</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-24 text-right">León</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-24 text-right">Celaya</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-24 text-right hidden sm:table-cell">Querétaro</th>
-                      <th className="p-3 font-semibold text-xs md:text-sm text-slate-700 w-24 text-center">Estado</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {paginatedArticles.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="p-8 text-center text-slate-500 text-sm">
-                          {articles.length === 0 ? (
-                            <div className="flex flex-col items-center gap-3">
-                              <Package size={36} className="text-slate-300" />
-                              <p className="font-medium text-slate-600">No hay artículos cargados en memoria.</p>
+            {/* List Container: Cards vs Table */}
+            {catalogViewMode === 'cards' ? (
+              <div className="flex flex-col gap-2">
+                {paginatedArticles.length === 0 ? (
+                  <div className="p-8 bg-white rounded-xl border border-slate-200 text-center text-slate-500 text-sm">
+                    {articles.length === 0 ? (
+                      <div className="flex flex-col items-center gap-3">
+                        <Package size={36} className="text-slate-300" />
+                        <p className="font-medium text-slate-600">No hay artículos cargados en memoria.</p>
+                        <button
+                          type="button"
+                          onClick={handleReloadCatalog}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer shadow-sm"
+                        >
+                          Cargar Catálogo Maestro LUZ (57,198 artículos)
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="italic">No se encontraron artículos que coincidan con la búsqueda o filtro.</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5">
+                    {paginatedArticles.map((art: any) => {
+                      const celayaStock = Number(art?.stock?.['CELAYA'] || 0);
+                      const novoparkStock = Number(art?.stock?.['NOVOPARK'] || 0);
+                      const totalCelaya = celayaStock + novoparkStock;
+
+                      const leonStock = Number(art?.stock?.['LEON'] || 0);
+                      const bodegaLeonStock = Number(art?.stock?.['BODEGA LEON'] || 0);
+                      const totalLeon = leonStock + bodegaLeonStock;
+
+                      const qroStock = Number(art?.stock?.['QRO'] || art?.stock?.['QUERETARO'] || 0);
+                      const bodegaQroStock = Number(art?.stock?.['BODEGA QRO'] || art?.stock?.['BODEGA QUERETARO'] || 0);
+                      const totalQro = qroStock + bodegaQroStock;
+
+                      const totalStock = Number(art?.stock?.['EXISTENCIA'] ?? (totalCelaya + totalLeon + totalQro));
+                      const statusDef = art.codeStatus ? CODE_STATUS_DEFINITIONS[art.codeStatus] : null;
+
+                      const whType = art.warehouseType || (art.almacenCode === 'C' ? 'REFACCIONES' : art.almacenCode === 'B' ? 'BODEGA' : art.almacenCode === 'A' ? 'FERRETERIA' : 'GENERAL');
+                      const whMeta = WAREHOUSE_TYPE_LABELS[whType as keyof typeof WAREHOUSE_TYPE_LABELS] || WAREHOUSE_TYPE_LABELS['GENERAL'];
+
+                      return (
+                        <div 
+                          key={String(art?.id || Math.random())}
+                          className="bg-white p-2.5 sm:p-3 rounded-xl border border-slate-200 shadow-2xs hover:border-slate-300 transition-all flex flex-col justify-between gap-1.5"
+                        >
+                          {/* Top Row: Clave + Badges + Stock */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                               <button
                                 type="button"
-                                onClick={handleReloadCatalog}
-                                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer shadow-sm"
+                                onClick={() => useStore.getState().openArticle360(art.id)}
+                                className="font-mono font-black text-slate-900 text-sm hover:text-blue-600 hover:underline flex items-center gap-1 cursor-pointer select-all"
+                                title="Abrir Ficha Conectada 360°"
                               >
-                                Cargar Catálogo Maestro LUZ (57,198 artículos)
+                                <span>{String(art?.id || '')}</span>
+                                <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200 shadow-2xs">
+                                  360°
+                                </span>
                               </button>
-                            </div>
-                          ) : (
-                            <p className="italic">No se encontraron artículos que coincidan con la búsqueda o filtro.</p>
-                          )}
-                        </td>
-                      </tr>
-                    ) : (
-                      paginatedArticles.map((art: any) => {
-                        const leonStock = Number(art?.stock?.['LEON'] || art?.stock?.['BODEGA LEON'] || 0);
-                        const celayaStock = Number(art?.stock?.['CELAYA'] || 0);
-                        const qroStock = Number(art?.stock?.['QRO'] || art?.stock?.['BODEGA QRO'] || art?.stock?.['QUERETARO'] || 0);
-                        const status = art?.status || 'ACTIVE';
 
-                        return (
-                          <tr key={String(art?.id || Math.random())} className="hover:bg-slate-50 transition-colors">
-                            <td className="p-2.5 md:p-3 text-xs md:text-sm font-mono font-bold text-slate-900">
-                              {String(art?.id || '')}
-                            </td>
-                            <td className="p-2.5 md:p-3 text-xs md:text-sm text-slate-800 font-medium">
-                              {String(art?.description || art?.id || '-')}
-                            </td>
-                            <td className="p-2.5 md:p-3 text-xs text-slate-500 hidden md:table-cell truncate max-w-[140px]">
-                              {art?.category || '-'}
-                            </td>
-                            <td className="p-2.5 md:p-3 text-xs text-slate-500 hidden lg:table-cell">
-                              {art?.provider || '-'}
-                            </td>
-                            <td className={`p-2.5 md:p-3 text-xs md:text-sm text-right font-medium ${leonStock > 0 ? 'text-emerald-700 font-bold' : 'text-slate-400'}`}>
-                              {leonStock}
-                            </td>
-                            <td className={`p-2.5 md:p-3 text-xs md:text-sm text-right font-medium ${celayaStock > 0 ? 'text-emerald-700 font-bold' : 'text-slate-400'}`}>
-                              {celayaStock}
-                            </td>
-                            <td className={`p-2.5 md:p-3 text-xs md:text-sm text-right font-medium hidden sm:table-cell ${qroStock > 0 ? 'text-emerald-700 font-bold' : 'text-slate-400'}`}>
-                              {qroStock}
-                            </td>
-                            <td className="p-2.5 md:p-3 text-xs text-center">
-                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                status === 'OFFLINE' ? 'bg-slate-100 text-slate-700 border border-slate-200' :
-                                status === 'SLOW' ? 'bg-amber-100 text-amber-800 border border-amber-200' :
-                                status === 'DAMAGED' ? 'bg-rose-100 text-rose-800 border border-rose-200' :
-                                'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                              }`}>
-                                {status === 'ACTIVE' ? 'Activo' : status === 'OFFLINE' ? 'Descontinuado' : status === 'SLOW' ? 'Lento' : status}
+                              {statusDef && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedStatusModalInfo({
+                                    symbol: art.codeStatus,
+                                    def: statusDef,
+                                    articleId: art.id,
+                                    description: art.description
+                                  })}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border inline-flex items-center gap-0.5 cursor-pointer shadow-2xs ${statusDef.badgeBg} ${statusDef.badgeBorder}`}
+                                  title={`${statusDef.label}\nObservaciones: ${statusDef.observations}`}
+                                >
+                                  <span>[{art.codeStatus}]</span>
+                                  <span className="text-[9px] font-medium">{statusDef.label.split(' ')[0]}</span>
+                                </button>
+                              )}
+
+                              {whMeta && (
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${whMeta.badgeClass}`}>
+                                  {whMeta.icon} {whMeta.label.split(' ')[0]}
+                                </span>
+                              )}
+                            </div>
+
+                            <span className={`shrink-0 px-2 py-0.5 rounded-md font-mono font-black text-xs ${
+                              totalStock > 0 ? 'bg-emerald-700 text-white shadow-2xs' : totalStock < 0 ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-500 border border-slate-200'
+                            }`} title="Existencia total del artículo">
+                              {totalStock} pzas
+                            </span>
+                          </div>
+
+                          {/* Description */}
+                          <div className="text-xs text-slate-700 font-medium leading-snug line-clamp-2">
+                            {String(art?.description || art?.id || '-')}
+                          </div>
+
+                          {/* Branch Stocks Chips */}
+                          <div className="flex items-center gap-1 flex-wrap pt-1.5 border-t border-slate-100 text-[10px] font-mono">
+                            <span className={`px-1.5 py-0.5 rounded ${totalCelaya > 0 ? 'bg-blue-50 text-blue-800 font-bold border border-blue-200' : 'bg-slate-50 text-slate-400'}`}>
+                              Celaya: {totalCelaya}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded ${totalLeon > 0 ? 'bg-emerald-50 text-emerald-800 font-bold border border-emerald-200' : 'bg-slate-50 text-slate-400'}`}>
+                              León: {totalLeon}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded ${totalQro > 0 ? 'bg-amber-50 text-amber-800 font-bold border border-amber-200' : 'bg-slate-50 text-slate-400'}`}>
+                              Qro: {totalQro}
+                            </span>
+                            {art?.provider && (
+                              <span className="ml-auto text-slate-400 text-[9px] truncate max-w-[100px] font-sans" title={`Proveedor: ${art.provider}`}>
+                                {art.provider}
                               </span>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
+            ) : (
+              <div className="bg-white shadow-xs rounded-xl border border-slate-200 overflow-hidden flex flex-col">
+                <div className="overflow-x-auto w-full max-h-[62vh]">
+                  <table className="w-full text-left border-collapse min-w-[950px]">
+                    <thead className="sticky top-0 bg-slate-100 z-10 border-b border-slate-200 shadow-xs">
+                      <tr>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-32">Clave</th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-28 text-center">Estatus Cód.</th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 min-w-[220px]">Descripción</th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-28 text-center">Almacén</th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-28 text-right bg-blue-50/50">
+                          Celaya <span className="block text-[10px] text-slate-400 font-normal">Tienda | Novo</span>
+                        </th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-28 text-right bg-emerald-50/50">
+                          León <span className="block text-[10px] text-slate-400 font-normal">Tienda | Bodega</span>
+                        </th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-28 text-right bg-amber-50/50 hidden sm:table-cell">
+                          Querétaro <span className="block text-[10px] text-slate-400 font-normal">Tienda | Bodega</span>
+                        </th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-24 text-right">Existencia</th>
+                        <th className="p-2.5 font-semibold text-xs text-slate-700 w-24 text-center hidden md:table-cell">Revisión</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {paginatedArticles.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="p-8 text-center text-slate-500 text-sm">
+                            {articles.length === 0 ? (
+                              <div className="flex flex-col items-center gap-3">
+                                <Package size={36} className="text-slate-300" />
+                                <p className="font-medium text-slate-600">No hay artículos cargados en memoria.</p>
+                                <button
+                                  type="button"
+                                  onClick={handleReloadCatalog}
+                                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold cursor-pointer shadow-sm"
+                                >
+                                  Cargar Catálogo Maestro LUZ (57,198 artículos)
+                                </button>
+                              </div>
+                            ) : (
+                              <p className="italic">No se encontraron artículos que coincidan con la búsqueda o filtro.</p>
+                            )}
+                          </td>
+                        </tr>
+                      ) : (
+                        paginatedArticles.map((art: any) => {
+                          const celayaStock = Number(art?.stock?.['CELAYA'] || 0);
+                          const novoparkStock = Number(art?.stock?.['NOVOPARK'] || 0);
+                          const totalCelaya = celayaStock + novoparkStock;
+
+                          const leonStock = Number(art?.stock?.['LEON'] || 0);
+                          const bodegaLeonStock = Number(art?.stock?.['BODEGA LEON'] || 0);
+                          const totalLeon = leonStock + bodegaLeonStock;
+
+                          const qroStock = Number(art?.stock?.['QRO'] || art?.stock?.['QUERETARO'] || 0);
+                          const bodegaQroStock = Number(art?.stock?.['BODEGA QRO'] || art?.stock?.['BODEGA QUERETARO'] || 0);
+                          const totalQro = qroStock + bodegaQroStock;
+
+                          const totalStock = Number(art?.stock?.['EXISTENCIA'] ?? (totalCelaya + totalLeon + totalQro));
+                          const statusDef = art.codeStatus ? CODE_STATUS_DEFINITIONS[art.codeStatus] : null;
+
+                          const whType = art.warehouseType || (art.almacenCode === 'C' ? 'REFACCIONES' : art.almacenCode === 'B' ? 'BODEGA' : art.almacenCode === 'A' ? 'FERRETERIA' : 'GENERAL');
+                          const whMeta = WAREHOUSE_TYPE_LABELS[whType as keyof typeof WAREHOUSE_TYPE_LABELS] || WAREHOUSE_TYPE_LABELS['GENERAL'];
+
+                          return (
+                            <tr key={String(art?.id || Math.random())} className="hover:bg-slate-50 transition-colors">
+                              <td className="p-2.5 text-xs font-mono font-bold text-slate-900">
+                                <button
+                                  type="button"
+                                  onClick={() => useStore.getState().openArticle360(art.id)}
+                                  className="hover:text-blue-600 hover:underline flex items-center gap-1.5 cursor-pointer text-left font-mono font-bold"
+                                  title="Abrir Ficha Conectada 360°"
+                                >
+                                  <span>{String(art?.id || '')}</span>
+                                  <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200 shadow-2xs">
+                                    360°
+                                  </span>
+                                </button>
+                              </td>
+
+                              {/* Estatus de Código Badge */}
+                              <td className="p-2.5 text-xs text-center">
+                                {statusDef ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedStatusModalInfo({
+                                      symbol: art.codeStatus,
+                                      def: statusDef,
+                                      articleId: art.id,
+                                      description: art.description
+                                    })}
+                                    className={`px-2 py-0.5 rounded text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer transition-transform hover:scale-105 shadow-2xs ${statusDef.badgeBg} ${statusDef.badgeBorder}`}
+                                    title={`${statusDef.label}\nObservaciones: ${statusDef.observations}\n(Clic para ver detalle)`}
+                                  >
+                                    <span>{art.codeStatus}</span>
+                                    <span className="hidden xl:inline text-[10px] font-medium truncate max-w-[80px]">
+                                      {statusDef.label.split(' ')[0]}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400 font-normal">Normal</span>
+                                )}
+                              </td>
+
+                              {/* Descripción y Detalles */}
+                              <td className="p-2.5 text-xs text-slate-800 font-medium">
+                                <div className="line-clamp-2 leading-snug">
+                                  {String(art?.description || art?.id || '-')}
+                                </div>
+                                <div className="flex items-center gap-2 mt-0.5 text-[10px] text-slate-400 font-normal">
+                                  {art?.category && <span className="truncate max-w-[140px]">{art.category}</span>}
+                                  {art?.provider && <span>• Prov: {art.provider}</span>}
+                                </div>
+                              </td>
+
+                              {/* Tipo de Almacén Badge */}
+                              <td className="p-2.5 text-xs text-center">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${whMeta.badgeClass}`}>
+                                  {whMeta.icon} {whMeta.label.split(' ')[0]}
+                                </span>
+                              </td>
+
+                              {/* Celaya (Tienda | Novopark) */}
+                              <td className="p-2.5 text-xs text-right bg-blue-50/20">
+                                <div className={`font-bold ${totalCelaya > 0 ? 'text-blue-800' : 'text-slate-400'}`}>
+                                  {totalCelaya}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  T: {celayaStock} | N: {novoparkStock}
+                                </div>
+                              </td>
+
+                              {/* León (Tienda | Bodega) */}
+                              <td className="p-2.5 text-xs text-right bg-emerald-50/20">
+                                <div className={`font-bold ${totalLeon > 0 ? 'text-emerald-800' : 'text-slate-400'}`}>
+                                  {totalLeon}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  T: {leonStock} | B: {bodegaLeonStock}
+                                </div>
+                              </td>
+
+                              {/* Querétaro (Tienda | Bodega) */}
+                              <td className="p-2.5 text-xs text-right bg-amber-50/20 hidden sm:table-cell">
+                                <div className={`font-bold ${totalQro > 0 ? 'text-amber-800' : 'text-slate-400'}`}>
+                                  {totalQro}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  T: {qroStock} | B: {bodegaQroStock}
+                                </div>
+                              </td>
+
+                              {/* Existencia Total */}
+                              <td className={`p-2.5 text-xs text-right font-bold ${
+                                totalStock > 0 ? 'text-emerald-700' : totalStock < 0 ? 'text-rose-600 font-extrabold' : 'text-slate-400'
+                              }`}>
+                                {totalStock}
+                              </td>
+
+                              {/* Última Revisión */}
+                              <td className="p-2.5 text-[11px] text-center text-slate-500 font-mono hidden md:table-cell">
+                                {art?.lastRevision || '-'}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
               {/* Pagination Footer */}
-              <div className="bg-slate-50 border-t border-slate-200 p-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+              <div className="bg-white border border-slate-200 rounded-xl p-2.5 sm:p-3 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-600">
                 <div>
                   Mostrando{' '}
                   <span className="font-semibold text-slate-800">
@@ -1117,12 +1998,23 @@ function App() {
                   </button>
                 </div>
               </div>
-            </div>
           </div>
+        ) : view === 'SCANNER' ? (
+          <QuickScanOperatorView />
         ) : view === 'INVENTORY' ? (
           <InventoryList onNavigateToMap={() => setView('LAYOUT')} />
+        ) : view === 'COUNT' ? (
+          <DailyCycleCount />
         ) : view === 'ANALYZER' ? (
           <InventoryAnalyzer />
+        ) : view === 'KARDEX' ? (
+          <KardexView />
+        ) : view === 'FINDINGS' ? (
+          <FindingsView onImportTheoreticalStock={handleExcelImport} />
+        ) : view === 'SPECIAL_AUDIT' ? (
+          <ValleysAndSpecialOrdersView />
+        ) : view === 'TIMELINE' ? (
+          <KardexTimelineView standalone />
         ) : null}
       </div>
       <RackFrontalView />
@@ -1136,6 +2028,115 @@ function App() {
           onClose={() => setShowGlobalScanner(false)}
         />
       )}
+      {pendingExcelFile && excelInspection && (
+        <ExcelMappingModal
+          file={pendingExcelFile}
+          inspection={excelInspection}
+          onConfirm={handleConfirmExcelMapping}
+          onCancel={() => {
+            setPendingExcelFile(null);
+            setExcelInspection(null);
+          }}
+        />
+      )}
+      {selectedStatusModalInfo && (
+        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 space-y-4 animate-scale-up">
+            <div className="flex items-start justify-between">
+              <div className="flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg font-black border ${selectedStatusModalInfo.def.badgeBg} ${selectedStatusModalInfo.def.badgeBorder}`}>
+                  {selectedStatusModalInfo.symbol}
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-800">
+                    Estatus de Código: <span className="font-mono text-blue-600 font-extrabold">{selectedStatusModalInfo.symbol}</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 font-medium truncate max-w-[220px]">
+                    {selectedStatusModalInfo.articleId} {selectedStatusModalInfo.description ? `• ${selectedStatusModalInfo.description}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setSelectedStatusModalInfo(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Descripción Oficial</span>
+                <p className="text-xs font-semibold text-slate-800 mt-0.5">
+                  {selectedStatusModalInfo.def.label}
+                </p>
+              </div>
+
+              {selectedStatusModalInfo.def.observations && (
+                <div className="pt-2 border-t border-slate-200">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block flex items-center gap-1">
+                    <ShieldAlert size={12} /> Observaciones Operativas
+                  </span>
+                  <p className="text-xs font-medium text-slate-700 mt-0.5 bg-amber-50/80 p-2 rounded-lg border border-amber-200">
+                    {selectedStatusModalInfo.def.observations}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setSelectedStatusModalInfo(null)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Picking Route Optimizer Modal */}
+      <PickingRouteModal
+        isOpen={showPickingModal}
+        onClose={() => setShowPickingModal(false)}
+      />
+
+      {/* Panel de Configuración de Módulos y Herramientas (Solo Administrador) */}
+      <ModuleSettingsModal
+        isOpen={showSettingsModal && isAdmin}
+        onClose={() => setShowSettingsModal(false)}
+        config={moduleConfig}
+        onSaveConfig={handleSaveModuleConfig}
+      />
+
+      {/* Ficha Conectada 360° para cualquier artículo de cualquier módulo */}
+      <Article360Modal
+        onNavigateToCAD={(loc) => {
+          setView('LAYOUT');
+          if (loc?.branchId) setActiveBranch(loc.branchId);
+          if (loc?.roomId) setActiveRoom(loc.roomId);
+          if (loc?.level !== undefined) setActiveLevel(loc.level);
+          if (loc?.rackId) {
+            const current360Sku = useStore.getState().openedArticle360Id;
+            if (current360Sku) {
+              useStore.getState().openRackWithArticleInspection({
+                rackId: loc.rackId,
+                articleId: current360Sku,
+                cellRow: loc.row,
+                cellCol: loc.col,
+                branchId: loc.branchId,
+                roomId: loc.roomId,
+                roomLevel: loc.level
+              });
+            } else {
+              useStore.getState().setSelectedShapeId(loc.rackId);
+              useStore.getState().setActiveRack(loc.rackId);
+            }
+          }
+        }}
+      />
     </div>
   );
 }
