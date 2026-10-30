@@ -39,6 +39,7 @@ interface WMSStore extends LayoutState {
     locationIndex?: number;
   }) => void;
   setArticles: (articles: Article[]) => void;
+  applyImportedTheoreticalStock: (importedArticles: Article[]) => Promise<{ updatedCount: number; newCount: number; totalCount: number }>;
   updateArticleStock: (articleId: string, newTotalStock: number, branchName?: string) => void;
   setSelectedShapeId: (id: string | null) => void;
   selectedShapeIds: string[];
@@ -465,6 +466,85 @@ export const useStore = create<WMSStore>()(
     return { branches: newBranches };
   }),
   setArticles: (articles) => set({ articles }),
+  applyImportedTheoreticalStock: async (importedArticles: Article[]) => {
+    const storeState = useStore.getState();
+    const currentArticles = storeState.articles;
+    const currentMap = new Map(currentArticles.map(a => [a.id.trim().toUpperCase(), a]));
+    const importedMap = new Map(importedArticles.map(a => [a.id.trim().toUpperCase(), a]));
+
+    let updatedCount = 0;
+    let newCount = 0;
+    const finalArticles: Article[] = [];
+
+    // 1. Actualizar artículos existentes con el nuevo saldo teórico preservando sus metadatos
+    for (const curr of currentArticles) {
+      const key = curr.id.trim().toUpperCase();
+      const imp = importedMap.get(key);
+      if (imp) {
+        updatedCount++;
+        const mergedStock = { ...(curr.stock || {}), ...(imp.stock || {}) };
+
+        let totalEx = 0;
+        let hasMultiBranch = false;
+        for (const b of ['CELAYA', 'LEON', 'QRO', 'NOVOPARK', 'BODEGA LEON', 'BODEGA QRO']) {
+          if (mergedStock[b] !== undefined) {
+            hasMultiBranch = true;
+            totalEx += Number(mergedStock[b]) || 0;
+          }
+        }
+        if (hasMultiBranch) {
+          mergedStock['EXISTENCIA'] = totalEx;
+        } else if (imp.stock?.['EXISTENCIA'] !== undefined) {
+          mergedStock['EXISTENCIA'] = imp.stock['EXISTENCIA'];
+        }
+
+        const isDescReal = imp.description && imp.description !== '-' && imp.description !== imp.id;
+        finalArticles.push({
+          ...curr,
+          description: isDescReal ? imp.description : curr.description,
+          category: imp.category || curr.category,
+          provider: imp.provider || curr.provider,
+          codeStatus: imp.codeStatus || curr.codeStatus,
+          codeStatusDesc: imp.codeStatusDesc || curr.codeStatusDesc,
+          codeStatusObs: imp.codeStatusObs || curr.codeStatusObs,
+          warehouseType: imp.warehouseType || curr.warehouseType,
+          almacenCode: imp.almacenCode || curr.almacenCode,
+          dpto: imp.dpto || curr.dpto,
+          stock: mergedStock,
+          status: imp.status !== 'ACTIVE' ? imp.status : curr.status,
+          lastRevision: imp.lastRevision || new Date().toISOString().slice(0, 10),
+          auditFlags: imp.auditFlags || curr.auditFlags
+        });
+      } else {
+        finalArticles.push(curr);
+      }
+    }
+
+    // 2. Incorporar artículos nuevos
+    for (const imp of importedArticles) {
+      const key = imp.id.trim().toUpperCase();
+      if (!currentMap.has(key)) {
+        newCount++;
+        finalArticles.push(imp);
+      }
+    }
+
+    // 3. Aplicar al store sin alterar racks ni celdas físicas
+    set({ articles: finalArticles });
+
+    // 4. Guardar snapshot en PostgreSQL
+    await useStore.getState().saveToCloud();
+
+    // 5. Sincronizar en segundo plano con la tabla relacional articles
+    try {
+      const { syncUpsertArticlesBatch } = await import('../utils/offlineQueue');
+      syncUpsertArticlesBatch(importedArticles).catch(err => {
+        console.warn('⚡ [applyImportedTheoreticalStock] Error sincronizando articles en PostgreSQL:', err);
+      });
+    } catch { /* ignore */ }
+
+    return { updatedCount, newCount, totalCount: finalArticles.length };
+  },
   updateArticleStock: (articleId, newTotalStock, branchName) => set((state) => {
     const cleanId = articleId.trim().toUpperCase();
     const updatedArticles = state.articles.map(art => {

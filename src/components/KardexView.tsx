@@ -8,10 +8,12 @@ import {
   ArrowUpRight, ArrowDownLeft, ArrowRightLeft, 
   Calendar, Building2, Package, CheckCircle2, 
   ChevronLeft, ChevronRight, FileSpreadsheet, Loader2,
-  CloudUpload, ChevronDown, ChevronUp, Factory
+  CloudUpload, ChevronDown, ChevronUp, Factory, X
 } from 'lucide-react';
 import { KardexUploaderModal } from './KardexUploaderModal';
 import { InternalMovementsReconciliationModal } from './InternalMovementsReconciliationModal';
+import { ExcelMappingModal } from './ExcelMappingModal';
+import { inspectExcelStructure } from '../utils/excelParser';
 
 interface TransactionRecord {
   id: string;
@@ -45,6 +47,47 @@ export const KardexView: React.FC = () => {
   const [showInternalMovModal, setShowInternalMovModal] = useState(false);
   const [showUploadBanner, setShowUploadBanner] = useState(true);
   const [showKpis, setShowKpis] = useState(true);
+
+  // Existencias ERP Upload State
+  const [pendingStockFile, setPendingStockFile] = useState<File | null>(null);
+  const [stockInspection, setStockInspection] = useState<any | null>(null);
+  const [isImportingStock, setIsImportingStock] = useState(false);
+  const [stockSuccessToast, setStockSuccessToast] = useState<string | null>(null);
+
+  const handleStockFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsImportingStock(true);
+    try {
+      const inspection = await inspectExcelStructure(file);
+      setPendingStockFile(file);
+      setStockInspection(inspection);
+    } catch (err: any) {
+      console.error(err);
+      alert('Error al analizar archivo de existencias: ' + (err?.message || 'Archivo no compatible'));
+    } finally {
+      setIsImportingStock(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmStockMapping = async (importedArticles: any[]) => {
+    setIsImportingStock(true);
+    try {
+      const result = await useStore.getState().applyImportedTheoreticalStock(importedArticles);
+      setPendingStockFile(null);
+      setStockInspection(null);
+      setStockSuccessToast(`✔ ¡Existencias ERP actualizadas con éxito! Se actualizaron ${result.updatedCount.toLocaleString()} artículos y se añadieron ${result.newCount.toLocaleString()} artículos nuevos a la base de datos.`);
+      setTimeout(() => {
+        setStockSuccessToast(null);
+      }, 9000);
+    } catch (err: any) {
+      console.error(err);
+      alert('Error al actualizar existencias: ' + (err?.message || err));
+    } finally {
+      setIsImportingStock(false);
+    }
+  };
 
   // Pagination
   const [page, setPage] = useState(1);
@@ -361,19 +404,34 @@ export const KardexView: React.FC = () => {
           <button
             onClick={() => setShowUploadBanner(prev => !prev)}
             className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold text-slate-300 flex items-center gap-1.5 transition-colors cursor-pointer"
-            title={showUploadBanner ? "Minimizar banner de carga" : "Mostrar banner de carga"}
+            title={showUploadBanner ? "Minimizar panel de actualizaciones" : "Mostrar panel de actualizaciones"}
           >
             {showUploadBanner ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            <span>{showUploadBanner ? "Minimizar Banner" : "Banner ERP"}</span>
+            <span>{showUploadBanner ? "Minimizar Panel" : "Actualizaciones Diarias"}</span>
           </button>
           <button
             onClick={loadTransactions}
             disabled={isLoading}
-            className="p-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-slate-300 transition-colors"
+            className="p-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-slate-300 transition-colors cursor-pointer"
             title="Recargar transacciones"
           >
             <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
           </button>
+
+          {/* Subir Existencias ERP */}
+          <label className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-colors active:scale-95 cursor-pointer">
+            {isImportingStock ? <Loader2 size={16} className="animate-spin" /> : <Package size={16} />}
+            <span className="hidden sm:inline">Subir Existencias ERP</span>
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleStockFileSelect}
+              className="hidden"
+              disabled={isImportingStock}
+            />
+          </label>
+
+          {/* Cargar Kardex Excel */}
           <button
             onClick={() => setShowUploaderModal(true)}
             className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-colors active:scale-95 cursor-pointer"
@@ -382,6 +440,8 @@ export const KardexView: React.FC = () => {
             <CloudUpload size={16} />
             <span className="hidden sm:inline">Cargar Kardex Excel</span>
           </button>
+
+          {/* Movimientos Internos */}
           <button
             onClick={() => setShowInternalMovModal(true)}
             className="px-3.5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-colors active:scale-95 cursor-pointer"
@@ -390,9 +450,11 @@ export const KardexView: React.FC = () => {
             <Factory size={16} />
             <span className="hidden sm:inline">Movimientos Internos</span>
           </button>
+
+          {/* Exportar Excel */}
           <button
             onClick={handleExportExcel}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-colors cursor-pointer"
+            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-colors cursor-pointer"
             title="Exportar registros filtrados a archivo Excel (.xlsx)"
           >
             <FileSpreadsheet size={16} />
@@ -401,67 +463,177 @@ export const KardexView: React.FC = () => {
         </div>
       </div>
 
-      {/* Daily Kardex Upload Quick Banner (Collapsible) */}
+      {/* Daily ERP Updates & Reconciliation Banner (Collapsible) */}
       {showUploadBanner ? (
-        <div className="mx-4 md:mx-6 mt-4 p-4 bg-gradient-to-r from-blue-950/70 via-slate-900 to-indigo-950/70 border border-blue-500/30 rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0 shadow-inner">
-              <CloudUpload size={24} />
+        <div className="mx-4 md:mx-6 mt-4 p-4 bg-slate-950/80 border border-slate-800 rounded-2xl shadow-xl shrink-0 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-blue-500/20 text-blue-400 border border-blue-500/30 font-mono tracking-wider">
+                PANEL DE ACTUALIZACIÓN DIARIA ERP & MOVIMIENTOS
+              </span>
+              <span className="text-xs text-slate-400 hidden sm:inline">• Sincronización diaria con el ERP sin alterar racks físicos</span>
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-black text-white tracking-wide">
-                  Carga Diaria de Kardex ERP (Excel)
-                </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30 font-mono">
-                  ACTUALIZACIÓN DIARIA
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5 max-w-2xl leading-relaxed">
-                Sube aquí el archivo diario de Kardex (con columnas <code className="text-blue-300 font-mono">FECHA, ORIGEN, DESTINO, TIPO DOCUME, CLAVE, ENTRADAS, SALIDAS, SALDO</code>) para registrar movimientos y actualizar automáticamente las existencias en tiempo real.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
-            <button
-              onClick={() => setShowUploaderModal(true)}
-              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition-all active:scale-95 w-full md:w-auto cursor-pointer"
-            >
-              <CloudUpload size={16} />
-              <span>Subir Kardex Diario (.xlsx)</span>
-            </button>
             <button
               onClick={() => setShowUploadBanner(false)}
-              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
-              title="Minimizar este banner para tener más espacio"
+              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              title="Minimizar panel"
             >
-              <ChevronUp size={18} />
+              <ChevronUp size={16} />
             </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {/* Card 1: Subir Existencias ERP */}
+            <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/50 via-slate-900 to-emerald-950/30 border border-emerald-500/30 flex flex-col justify-between gap-3 shadow-md hover:border-emerald-500/50 transition-all">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+                    <Package size={20} />
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
+                    EXISTENCIAS ERP
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white tracking-wide">
+                    Carga Diaria de Existencias
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                    Sube el archivo diario de existencias ERP (<code className="text-emerald-300 font-mono">CLAVE, CELAYA, LEON, QRO, EXISTENCIA</code>) para actualizar saldos teóricos por sucursal sin tocar tus racks.
+                  </p>
+                </div>
+              </div>
+              <label className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 cursor-pointer">
+                {isImportingStock ? <Loader2 size={15} className="animate-spin" /> : <CloudUpload size={15} />}
+                <span>{isImportingStock ? 'Procesando archivo...' : 'Subir Existencias (.xlsx)'}</span>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleStockFileSelect}
+                  className="hidden"
+                  disabled={isImportingStock}
+                />
+              </label>
+            </div>
+
+            {/* Card 2: Subir Kardex Diario */}
+            <div className="p-4 rounded-xl bg-gradient-to-br from-blue-950/50 via-slate-900 to-indigo-950/30 border border-blue-500/30 flex flex-col justify-between gap-3 shadow-md hover:border-blue-500/50 transition-all">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400">
+                    <CloudUpload size={20} />
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30 font-mono">
+                    KARDEX MOVIMIENTOS
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white tracking-wide">
+                    Carga Diaria de Kardex
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                    Sube el archivo diario de movimientos Kardex (<code className="text-blue-300 font-mono">FECHA, ORIGEN, DESTINO, ENTRADAS, SALIDAS</code>) para auditoría inmutable de transacciones.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUploaderModal(true)}
+                className="w-full py-2.5 px-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 cursor-pointer"
+              >
+                <CloudUpload size={15} />
+                <span>Subir Kardex Diario (.xlsx)</span>
+              </button>
+            </div>
+
+            {/* Card 3: Movimientos Internos */}
+            <div className="p-4 rounded-xl bg-gradient-to-br from-amber-950/50 via-slate-900 to-amber-950/30 border border-amber-500/30 flex flex-col justify-between gap-3 shadow-md hover:border-amber-500/50 transition-all">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-xl bg-amber-600/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                    <Factory size={20} />
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono">
+                    CONCILIACIÓN TALLER
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white tracking-wide">
+                    Movimientos Internos
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                    Concilia órdenes de taller, ensambles y consumos internos para cuadrar tus existencias de almacén sin generar discrepancias fantasma.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInternalMovModal(true)}
+                className="w-full py-2.5 px-3 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 cursor-pointer"
+              >
+                <Factory size={15} />
+                <span>Conciliar Movimientos Internos</span>
+              </button>
+            </div>
           </div>
         </div>
       ) : (
-        <div className="mx-4 md:mx-6 mt-3 px-4 py-2 bg-slate-950/80 border border-blue-500/20 rounded-xl flex items-center justify-between text-xs text-slate-400 shrink-0">
+        <div className="mx-4 md:mx-6 mt-3 px-4 py-2.5 bg-slate-950/80 border border-slate-800 rounded-xl flex items-center justify-between text-xs text-slate-400 shrink-0 flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <CloudUpload size={14} className="text-blue-400" />
-            <span className="font-bold text-slate-300">Carga Diaria de Kardex ERP</span>
-            <span className="text-[10px] text-slate-500 hidden sm:inline">• Registra movimientos diarios</span>
+            <Package size={15} className="text-emerald-400" />
+            <span className="font-bold text-slate-200">Actualizaciones Diarias ERP:</span>
+            <span className="text-[11px] text-slate-400 hidden sm:inline">Existencias • Kardex • Movimientos Internos</span>
           </div>
           <div className="flex items-center gap-2">
+            <label className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer">
+              <Package size={12} />
+              <span>Subir Existencias</span>
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleStockFileSelect}
+                className="hidden"
+                disabled={isImportingStock}
+              />
+            </label>
             <button
               onClick={() => setShowUploaderModal(true)}
               className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
             >
-              <CloudUpload size={12} /> Subir Kardex
+              <CloudUpload size={12} />
+              <span>Subir Kardex</span>
+            </button>
+            <button
+              onClick={() => setShowInternalMovModal(true)}
+              className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Factory size={12} />
+              <span>Mov. Internos</span>
             </button>
             <button
               onClick={() => setShowUploadBanner(true)}
-              className="text-slate-400 hover:text-slate-200 p-1 rounded-lg"
-              title="Expandir banner completo"
+              className="text-slate-400 hover:text-slate-200 p-1 rounded-lg ml-1"
+              title="Expandir panel completo"
             >
               <ChevronDown size={14} />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Toast de confirmación de existencias */}
+      {stockSuccessToast && (
+        <div className="mx-4 md:mx-6 mt-3 p-3.5 bg-emerald-950/90 border border-emerald-500/50 rounded-xl flex items-center justify-between text-emerald-200 text-xs font-bold shadow-lg animate-in fade-in shrink-0">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+            <span>{stockSuccessToast}</span>
+          </div>
+          <button
+            onClick={() => setStockSuccessToast(null)}
+            className="p-1 hover:bg-emerald-900/60 rounded text-emerald-300"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
@@ -727,6 +899,19 @@ export const KardexView: React.FC = () => {
           loadTransactions();
         }}
       />
+
+      {/* Modal de Mapeo e Importación de Existencias ERP */}
+      {pendingStockFile && stockInspection && (
+        <ExcelMappingModal
+          file={pendingStockFile}
+          inspection={stockInspection}
+          onConfirm={handleConfirmStockMapping}
+          onCancel={() => {
+            setPendingStockFile(null);
+            setStockInspection(null);
+          }}
+        />
+      )}
 
     </div>
   );

@@ -8,9 +8,13 @@ import {
   Plus, Minus, RefreshCw, FileSpreadsheet, 
   Camera, Check, MapPin, 
   Tag, ArrowRight, X, ArrowDown, ArrowUp, Printer, Clock, Calendar,
-  ChevronLeft, ChevronRight, Shuffle, Layers, Save, Boxes
+  ChevronLeft, ChevronRight, Shuffle, Layers, Save, Boxes,
+  Package, Factory, Loader2
 } from 'lucide-react';
 import { printLocationLabels } from '../utils/barcodeGenerator';
+import { ExcelMappingModal } from './ExcelMappingModal';
+import { inspectExcelStructure } from '../utils/excelParser';
+import { InternalMovementsReconciliationModal } from './InternalMovementsReconciliationModal';
 
 export interface LocalCountState {
   physical: number;
@@ -219,6 +223,45 @@ export const DailyCycleCount: React.FC = () => {
   const [showConfirmReconcile, setShowConfirmReconcile] = useState(false);
   const [isReconciling, setIsReconciling] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+
+  // Daily Existencias ERP & Internal Movements
+  const [pendingStockFile, setPendingStockFile] = useState<File | null>(null);
+  const [stockInspection, setStockInspection] = useState<any | null>(null);
+  const [isImportingStock, setIsImportingStock] = useState(false);
+  const [showInternalMovModal, setShowInternalMovModal] = useState(false);
+
+  const handleDailyStockUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsImportingStock(true);
+    try {
+      const inspection = await inspectExcelStructure(file);
+      setPendingStockFile(file);
+      setStockInspection(inspection);
+    } catch (err: any) {
+      console.error(err);
+      alert('Error al analizar archivo de existencias: ' + (err?.message || 'Archivo no compatible'));
+    } finally {
+      setIsImportingStock(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmDailyStockMapping = async (importedArticles: any[]) => {
+    setIsImportingStock(true);
+    try {
+      const result = await useStore.getState().applyImportedTheoreticalStock(importedArticles);
+      setPendingStockFile(null);
+      setStockInspection(null);
+      setSuccessToast(`✔ ¡Existencias ERP actualizadas con éxito! Se actualizaron ${result.updatedCount.toLocaleString()} artículos y se agregaron ${result.newCount.toLocaleString()} nuevos artículos.`);
+      setTimeout(() => setSuccessToast(null), 8000);
+    } catch (err: any) {
+      console.error(err);
+      alert('Error al actualizar existencias: ' + (err?.message || err));
+    } finally {
+      setIsImportingStock(false);
+    }
+  };
 
   // Active branch object
   const currentBranch = useMemo(() => {
@@ -1623,6 +1666,33 @@ export const DailyCycleCount: React.FC = () => {
             <span>+ Hallazgo Físico</span>
           </button>
 
+          {/* Subir Existencias ERP */}
+          <label
+            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95 transition-all"
+            title="Actualizar existencias teóricas del ERP desde archivo Excel (.xlsx)"
+          >
+            {isImportingStock ? <Loader2 size={15} className="animate-spin text-emerald-700" /> : <Package size={15} className="text-emerald-700" />}
+            <span className="hidden sm:inline">Subir Existencias ERP</span>
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleDailyStockUpload}
+              className="hidden"
+              disabled={isImportingStock}
+            />
+          </label>
+
+          {/* Movimientos Internos */}
+          <button
+            type="button"
+            onClick={() => setShowInternalMovModal(true)}
+            className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95 transition-all"
+            title="Conciliar salidas y traspasos internos (taller, ensamble) para verificar discrepancias"
+          >
+            <Factory size={15} className="text-amber-700" />
+            <span className="hidden sm:inline">Mov. Internos</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowCamera(true)}
@@ -2830,6 +2900,28 @@ export const DailyCycleCount: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de Conciliación de Movimientos Internos */}
+      <InternalMovementsReconciliationModal
+        isOpen={showInternalMovModal}
+        onClose={() => setShowInternalMovModal(false)}
+        onReconciliationComplete={() => {
+          // Re-trigger layout sync or refresh if needed
+        }}
+      />
+
+      {/* Modal de Mapeo e Importación de Existencias ERP */}
+      {pendingStockFile && stockInspection && (
+        <ExcelMappingModal
+          file={pendingStockFile}
+          inspection={stockInspection}
+          onConfirm={handleConfirmDailyStockMapping}
+          onCancel={() => {
+            setPendingStockFile(null);
+            setStockInspection(null);
+          }}
+        />
       )}
     </div>
   );
