@@ -14,6 +14,7 @@ import { FindingsView } from './components/FindingsView';
 import { ValleysAndSpecialOrdersView } from './components/ValleysAndSpecialOrdersView';
 import { KardexTimelineView } from './components/KardexTimelineView';
 import { Article360Modal } from './components/Article360Modal';
+import { ArticleSearchView } from './components/ArticleSearchView';
 import { useStore, scheduleAutoSave } from './store/useStore';
 import { initRealtimeSync, subscribeRealtimeStatus } from './lib/realtime';
 import type { RealtimeConnectionState } from './lib/realtime';
@@ -29,7 +30,7 @@ import { ModuleSettingsModal, getStoredModuleConfig, type ModuleConfig } from '.
 import type { Article } from './types';
 
 function App() {
-  const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE'>('LAYOUT');
+  const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE' | 'SEARCH'>('LAYOUT');
   const [moduleConfig, setModuleConfig] = useState<ModuleConfig>(() => getStoredModuleConfig());
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPanel, setShowPanel] = useState(window.innerWidth >= 768);
@@ -527,7 +528,7 @@ function App() {
             <Layers size={32} />
           </div>
           <h1 className="text-2xl font-black text-slate-800 tracking-tight">WMS Edison</h1>
-          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.1</span></p>
+          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.2</span></p>
 
           {loginError && (
             <div className="w-full mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium animate-shake">
@@ -587,7 +588,7 @@ function App() {
 
           <div className="mt-6 pt-4 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.1</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.2</strong>
             </span>
           </div>
         </div>
@@ -602,6 +603,19 @@ function App() {
     <div className="flex flex-col md:flex-row h-[100dvh] w-full bg-white text-slate-800 font-sans overflow-hidden">
       {/* Sidebar */}
       <div className="w-full md:w-16 h-14 md:h-full bg-slate-900 text-white flex flex-row md:flex-col items-center py-1.5 md:py-3 px-2 md:px-0 z-50 order-last md:order-first justify-around md:justify-start overflow-x-auto md:overflow-x-hidden md:overflow-y-auto flex-shrink-0 select-none md:gap-1.5 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-700/80 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent">
+        {/* Buscador de Artículos (PUESTO EN LA PARTE DE ARRIBA) */}
+        <button 
+          className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${
+            view === 'SEARCH' 
+              ? 'bg-blue-600 text-white shadow-md ring-2 ring-blue-400/50' 
+              : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+          }`} 
+          title="Buscador de Artículos (Ficha, Costo, Existencias y Ubicaciones 2D/Frontal)" 
+          onClick={() => setView('SEARCH')}
+        >
+          <Search size={20} />
+        </button>
+
         {moduleConfig.layout && (
           <button className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all ${view === 'LAYOUT' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-slate-800 text-slate-400 hover:text-white'}`} title="Mapa 2D" onClick={() => setView('LAYOUT')}>
             <MapIcon size={20} />
@@ -676,12 +690,6 @@ function App() {
             <Activity size={20} />
           </button>
         )}
-        <button className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-white transition-all" title="Buscador" onClick={() => {
-          setView('LAYOUT');
-          setTimeout(() => document.getElementById('main-search-input')?.focus(), 100);
-        }}>
-          <Search size={20} />
-        </button>
         {view === 'LAYOUT' && isAdmin && (
           <button className={`hidden md:flex w-10 h-10 items-center justify-center rounded-lg flex-shrink-0 hover:bg-slate-800 transition-all ${showPanel ? 'text-blue-400' : 'text-slate-400'}`} title="Mostrar/Ocultar Panel Lateral" onClick={() => setShowPanel(!showPanel)}>
             <Layers size={20} />
@@ -738,9 +746,9 @@ function App() {
           {/* Badge de versión actual (Visible para todos los usuarios) */}
           <span 
             className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0" 
-            title="WMS Edison v1.2.1 - Sincronización ultraligera optimizada"
+            title="WMS Edison v1.2.2 - Sincronización ultraligera optimizada"
           >
-            v1.2.1
+            v1.2.2
           </span>
 
           {/* Badge informativo de cambios pendientes (Solo Admin) */}
@@ -875,10 +883,10 @@ function App() {
           {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
           {moduleConfig.apkDownload && (
             <a
-              href="/wms_cad_v1.2.1.apk"
-              download="wms_cad_v1.2.1.apk"
+              href="/wms_cad_v1.2.2.apk"
+              download="wms_cad_v1.2.2.apk"
               className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
-              title="Descargar App Android (APK v1.2.1 - Ultraligera) para pistolas lectoras y celulares"
+              title="Descargar App Android (APK v1.2.2 - Ultraligera) para pistolas lectoras y celulares"
             >
               <Smartphone size={20} />
             </a>
@@ -1345,8 +1353,15 @@ function App() {
                   </select>
 
                   {/* Search Bar */}
-                  <div className="bg-white/90 backdrop-blur shadow-md rounded-lg p-2 flex items-center flex-1 min-w-[140px] md:w-auto gap-1">
-                    <Search size={16} className="text-slate-400 flex-shrink-0" />
+                  <div className="bg-white/90 backdrop-blur shadow-md rounded-lg p-1.5 flex items-center flex-1 min-w-[140px] md:w-auto gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setView('SEARCH')}
+                      className="p-1 text-slate-500 hover:text-blue-600 rounded transition-colors"
+                      title="Abrir buscador detallado de artículo (Ficha, Costo, Existencias y Ubicación)"
+                    >
+                      <Search size={16} />
+                    </button>
                     <input 
                       id="main-search-input"
                       type="text" 
@@ -1354,6 +1369,11 @@ function App() {
                       className="bg-transparent border-none outline-none text-xs md:text-sm w-full min-w-0"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          setView('SEARCH');
+                        }
+                      }}
                     />
                     {searchQuery && (
                       <button 
@@ -1373,6 +1393,15 @@ function App() {
                       title="Escanear código de barras con cámara (Code 128)"
                     >
                       <Camera size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setView('SEARCH')}
+                      className="hidden sm:flex items-center gap-1 px-2 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-[11px] font-bold shadow-xs transition-all active:scale-95 cursor-pointer ml-0.5"
+                      title="Abrir Ficha Técnica y Existencias de este Artículo"
+                    >
+                      <Search size={11} />
+                      <span>Ficha</span>
                     </button>
                   </div>
                 </div>
@@ -2015,6 +2044,30 @@ function App() {
           <ValleysAndSpecialOrdersView />
         ) : view === 'TIMELINE' ? (
           <KardexTimelineView standalone />
+        ) : view === 'SEARCH' ? (
+          <ArticleSearchView
+            initialSku={searchQuery}
+            onNavigateToCAD={(location, articleId) => {
+              setSearchQuery(articleId);
+              setActiveBranch(location.branchId);
+              setActiveRoom(location.roomId);
+              setActiveLevel(location.level);
+              useStore.getState().setSelectedShapeId(location.rackId);
+              useStore.getState().setActiveRack(null);
+              setView('LAYOUT');
+            }}
+            onOpenFrontal={(location, articleId) => {
+              useStore.getState().openRackWithArticleInspection({
+                rackId: location.rackId,
+                articleId: articleId,
+                cellRow: location.row,
+                cellCol: location.col,
+                branchId: location.branchId,
+                roomId: location.roomId,
+                roomLevel: location.level
+              });
+            }}
+          />
         ) : null}
       </div>
       <RackFrontalView />

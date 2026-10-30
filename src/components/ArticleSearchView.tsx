@@ -1,0 +1,865 @@
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useStore } from '../store/useStore';
+import { 
+  Search, Camera, X, MapPin, Eye, Map as MapIcon, 
+  Copy, Check, Building2, Package, Layers, 
+  DollarSign, Tag, AlertCircle, 
+  ArrowRight, Clock,
+  RefreshCw, Warehouse
+} from 'lucide-react';
+import { CameraScanner } from './CameraScanner';
+import { CODE_STATUS_DEFINITIONS } from '../utils/codeStatus';
+import { getArticlePhysicalLocations, type ArticlePhysicalLocation } from '../utils/connectedArticleData';
+import type { Article } from '../types';
+
+interface ArticleSearchViewProps {
+  initialSku?: string;
+  onNavigateToCAD: (location: ArticlePhysicalLocation, articleId: string) => void;
+  onOpenFrontal: (location: ArticlePhysicalLocation, articleId: string) => void;
+}
+
+export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
+  initialSku = '',
+  onNavigateToCAD,
+  onOpenFrontal
+}) => {
+  const articles = useStore(state => state.articles);
+  const branches = useStore(state => state.branches);
+
+  const [query, setQuery] = useState(initialSku);
+  const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
+  const [showScanner, setShowScanner] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('wms_recent_article_searches');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Map rápido de artículos por SKU
+  const articlesMap = useMemo(() => {
+    const map = new Map<string, Article>();
+    for (const a of articles) {
+      if (a && a.id) {
+        map.set(a.id.trim().toUpperCase(), a);
+      }
+    }
+    return map;
+  }, [articles]);
+
+  // Selección inicial si viene con initialSku
+  useEffect(() => {
+    if (initialSku && initialSku.trim()) {
+      const match = articlesMap.get(initialSku.trim().toUpperCase());
+      if (match) {
+        setSelectedArticle(match);
+      }
+    }
+  }, [initialSku, articlesMap]);
+
+  // Autofocus en el input al entrar a la pantalla
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Guardar en búsquedas recientes
+  const addRecentSearch = (sku: string) => {
+    const clean = sku.trim().toUpperCase();
+    if (!clean) return;
+    setRecentSearches(prev => {
+      const filtered = prev.filter(s => s !== clean);
+      const next = [clean, ...filtered].slice(0, 8);
+      try {
+        localStorage.setItem('wms_recent_article_searches', JSON.stringify(next));
+      } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  // Sugerencias de búsqueda dinámica (máximo 8 resultados)
+  const suggestions = useMemo(() => {
+    const q = query.trim().toUpperCase();
+    if (!q || q.length < 2) return [];
+
+    const results: Article[] = [];
+    // 1. Coincidencias que inician con el query en el SKU
+    for (const a of articles) {
+      if (a.id.toUpperCase().startsWith(q)) {
+        results.push(a);
+        if (results.length >= 8) return results;
+      }
+    }
+    // 2. Coincidencias en cualquier parte del SKU
+    for (const a of articles) {
+      if (!results.includes(a) && a.id.toUpperCase().includes(q)) {
+        results.push(a);
+        if (results.length >= 8) return results;
+      }
+    }
+    // 3. Coincidencias en la descripción
+    for (const a of articles) {
+      if (!results.includes(a) && a.description && a.description.toUpperCase().includes(q)) {
+        results.push(a);
+        if (results.length >= 8) return results;
+      }
+    }
+    return results;
+  }, [query, articles]);
+
+  // Manejador de selección de artículo
+  const handleSelectArticle = (art: Article) => {
+    setSelectedArticle(art);
+    setQuery(art.id);
+    addRecentSearch(art.id);
+  };
+
+  // Manejador cuando el usuario presiona Enter o envía el formulario
+  const handleSearchSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = query.trim().toUpperCase();
+    if (!clean) return;
+
+    // Buscar coincidencia exacta de SKU
+    const exact = articlesMap.get(clean);
+    if (exact) {
+      handleSelectArticle(exact);
+      return;
+    }
+
+    // Si hay sugerencias, tomar la primera
+    if (suggestions.length > 0) {
+      handleSelectArticle(suggestions[0]);
+    }
+  };
+
+  // Escaneo de código de barras
+  const handleScanBarcode = (scannedCode: string) => {
+    setShowScanner(false);
+    const code = scannedCode.trim().toUpperCase();
+    if (!code) return;
+    setQuery(code);
+
+    const match = articlesMap.get(code);
+    if (match) {
+      handleSelectArticle(match);
+    } else {
+      // Si no es coincidencia exacta, buscar si coincide con LOC- o similar
+      const found = articles.find(a => a.id.toUpperCase() === code || a.description?.toUpperCase().includes(code));
+      if (found) {
+        handleSelectArticle(found);
+      }
+    }
+  };
+
+  // Copiar al portapapeles con confirmación visual
+  const copyToClipboard = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  // Ubicaciones físicas del artículo seleccionado
+  const physicalLocations = useMemo(() => {
+    if (!selectedArticle) return [];
+    return getArticlePhysicalLocations(selectedArticle.id, branches);
+  }, [selectedArticle, branches]);
+
+  // Cálculos de existencias por sucursal
+  const stockMetrics = useMemo(() => {
+    if (!selectedArticle) {
+      return {
+        celayaTheoretical: 0,
+        leonTheoretical: 0,
+        qroTheoretical: 0,
+        novoparkTheoretical: 0,
+        totalTheoretical: 0,
+        celayaPhysical: 0,
+        leonPhysical: 0,
+        qroPhysical: 0,
+        totalPhysical: 0
+      };
+    }
+
+    const st = selectedArticle.stock || {};
+    const celayaTheoretical = Number(st['CELAYA'] ?? st['BODEGA CELAYA'] ?? 0);
+    const leonTheoretical = Number(st['LEON'] ?? st['BODEGA LEON'] ?? 0);
+    const qroTheoretical = Number(st['QRO'] ?? st['QUERETARO'] ?? st['BODEGA QRO'] ?? 0);
+    const novoparkTheoretical = Number(st['NOVOPARK'] ?? 0);
+    const totalTheoretical = Number(st['EXISTENCIA'] ?? (celayaTheoretical + leonTheoretical + qroTheoretical + novoparkTheoretical));
+
+    let celayaPhysical = 0;
+    let leonPhysical = 0;
+    let qroPhysical = 0;
+
+    for (const loc of physicalLocations) {
+      const bName = loc.branchName.toUpperCase();
+      const bId = loc.branchId;
+      if (bName.includes('CELAYA') || bId === 'b-1') {
+        celayaPhysical += loc.quantity;
+      } else if (bName.includes('LEON') || bId.includes('LEON')) {
+        leonPhysical += loc.quantity;
+      } else if (bName.includes('QUERETARO') || bName.includes('QRO')) {
+        qroPhysical += loc.quantity;
+      }
+    }
+
+    const totalPhysical = physicalLocations.reduce((sum, l) => sum + l.quantity, 0);
+
+    return {
+      celayaTheoretical,
+      leonTheoretical,
+      qroTheoretical,
+      novoparkTheoretical,
+      totalTheoretical,
+      celayaPhysical,
+      leonPhysical,
+      qroPhysical,
+      totalPhysical
+    };
+  }, [selectedArticle, physicalLocations]);
+
+  // Estatus de código del ERP
+  const codeStatusDef = selectedArticle?.codeStatus 
+    ? CODE_STATUS_DEFINITIONS[selectedArticle.codeStatus] 
+    : null;
+
+  // Costo estimado o registrado
+  const estimatedCost = useMemo(() => {
+    if (!selectedArticle) return 0;
+    if (selectedArticle.prices?.a) {
+      return Math.round(selectedArticle.prices.a * 0.6);
+    }
+    return (selectedArticle as any).cost || (selectedArticle as any).unitCost || 0;
+  }, [selectedArticle]);
+
+  return (
+    <div className="flex-1 flex flex-col h-full bg-slate-900 text-white overflow-hidden">
+      
+      {/* ============================================================ */}
+      {/* 1. BARRA SUPERIOR DE BÚSQUEDA (PUESTA EN LA PARTE DE ARRIBA) */}
+      {/* ============================================================ */}
+      <div className="shrink-0 bg-slate-950 border-b border-slate-800 p-4 md:px-8 md:py-4 shadow-xl z-20">
+        <div className="max-w-5xl mx-auto space-y-3">
+          
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-blue-600/30 text-blue-400 border border-blue-500/30 flex items-center justify-center shrink-0">
+                <Search size={18} />
+              </div>
+              <div>
+                <h1 className="text-base font-black text-white tracking-tight flex items-center gap-2">
+                  Buscador de Artículos & Ubicaciones
+                  <span className="text-[10px] bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full border border-blue-500/30 font-mono font-bold">
+                    CONSULTA INMEDIATA
+                  </span>
+                </h1>
+                <p className="text-[11px] text-slate-400 hidden sm:block">
+                  Ficha completa: descripción, costo, status ERP, existencias por sucursal y ubicación exacta en racks 2D/Frontal.
+                </p>
+              </div>
+            </div>
+
+            {selectedArticle && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedArticle(null);
+                  setQuery('');
+                  inputRef.current?.focus();
+                }}
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                <span>Nueva Búsqueda</span>
+              </button>
+            )}
+          </div>
+
+          {/* Formulario de Búsqueda Principal */}
+          <form onSubmit={handleSearchSubmit} className="relative flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={18} />
+              <input
+                ref={inputRef}
+                type="text"
+                placeholder="Escribe la clave del artículo (ej. 883W060205) o descripción..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="w-full pl-10 pr-24 py-3 bg-slate-900 border border-slate-700 rounded-xl text-white placeholder-slate-400 text-sm md:text-base font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all shadow-inner"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    inputRef.current?.focus();
+                  }}
+                  className="absolute right-12 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                  title="Limpiar texto"
+                >
+                  <X size={16} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowScanner(true)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 border border-blue-500/40 rounded-lg transition-colors cursor-pointer"
+                title="Escanear código de barras con la cámara"
+              >
+                <Camera size={16} />
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              className="px-4 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs md:text-sm font-bold shadow-lg transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <span>Buscar</span>
+              <ArrowRight size={16} />
+            </button>
+          </form>
+
+          {/* Menú Desplegable de Sugerencias en Tiempo Real */}
+          {!selectedArticle && suggestions.length > 0 && (
+            <div className="bg-slate-900 border border-slate-700 rounded-xl overflow-hidden shadow-2xl divide-y divide-slate-800 animate-in fade-in max-h-72 overflow-y-auto">
+              {suggestions.map((art) => {
+                const def = art.codeStatus ? CODE_STATUS_DEFINITIONS[art.codeStatus] : null;
+                const totalStock = art.stock?.EXISTENCIA ?? 0;
+                return (
+                  <button
+                    key={art.id}
+                    type="button"
+                    onClick={() => handleSelectArticle(art)}
+                    className="w-full px-4 py-2.5 text-left hover:bg-slate-800/80 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-black text-blue-400 text-sm">
+                          {art.id}
+                        </span>
+                        {def && (
+                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold border ${def.badgeBg} ${def.badgeBorder}`}>
+                            [{art.codeStatus}] {def.label.split(' ')[0]}
+                          </span>
+                        )}
+                        <span className="text-[11px] font-medium text-slate-400">
+                          • {art.provider || 'Sin proveedor'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 truncate mt-0.5">
+                        {art.description}
+                      </p>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-bold text-slate-300 font-mono">
+                        {totalStock} pzas
+                      </div>
+                      <span className="text-[10px] text-slate-500">
+                        Existencia ERP
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Búsquedas Recientes / Acceso Rápido */}
+          {!selectedArticle && recentSearches.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-1 text-xs text-slate-400">
+              <span className="flex items-center gap-1 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                <Clock size={12} /> Recientes:
+              </span>
+              {recentSearches.map(sku => (
+                <button
+                  key={sku}
+                  type="button"
+                  onClick={() => {
+                    setQuery(sku);
+                    const match = articlesMap.get(sku);
+                    if (match) handleSelectArticle(match);
+                  }}
+                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg text-xs font-mono font-semibold transition-colors cursor-pointer border border-slate-700/80"
+                >
+                  {sku}
+                </button>
+              ))}
+            </div>
+          )}
+
+        </div>
+      </div>
+
+      {/* ============================================================ */}
+      {/* 2. CUERPO PRINCIPAL (FICHA TÉCNICA O MENSAJE INICIAL)        */}
+      {/* ============================================================ */}
+      <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6">
+        <div className="max-w-5xl mx-auto space-y-6">
+
+          {selectedArticle ? (
+            <>
+              {/* ============================================================ */}
+              {/* TARJETA 1: DESCRIPCIÓN, CLAVE & STATUS                       */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                
+                {/* SKU y Badges */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                      <Package size={24} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xl md:text-2xl font-mono font-black text-white tracking-wide">
+                          {selectedArticle.id}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(selectedArticle.id, 'sku')}
+                          className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors cursor-pointer"
+                          title="Copiar clave"
+                        >
+                          {copiedKey === 'sku' ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                        </button>
+                      </div>
+                      <span className="text-xs text-slate-400 font-medium">
+                        Clave Oficial de Catálogo ERP
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Badges de Estado */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {/* Estatus ERP */}
+                    {codeStatusDef ? (
+                      <div className={`px-3 py-1 rounded-xl text-xs font-bold border flex items-center gap-1.5 shadow-sm ${codeStatusDef.badgeBg} ${codeStatusDef.badgeBorder}`}>
+                        <span className="font-mono font-black text-sm">[{selectedArticle.codeStatus}]</span>
+                        <span>{codeStatusDef.label}</span>
+                      </div>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                        Estatus Normal
+                      </span>
+                    )}
+
+                    {/* Estatus Inventario */}
+                    <span className={`px-2.5 py-1 rounded-xl text-xs font-bold font-mono border ${
+                      selectedArticle.status === 'ACTIVE' 
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' 
+                        : selectedArticle.status === 'SLOW'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                        : 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                    }`}>
+                      {selectedArticle.status || 'ACTIVE'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Observaciones del Estatus ERP si existen */}
+                {codeStatusDef?.observations && (
+                  <div className="p-3 bg-amber-950/40 border border-amber-500/30 rounded-xl text-xs text-amber-200 flex items-start gap-2">
+                    <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="text-amber-300 font-bold">Regla de Operación ERP:</strong> {codeStatusDef.observations}
+                    </div>
+                  </div>
+                )}
+
+                {/* Descripción Completa */}
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                    Descripción Oficial del Artículo
+                  </span>
+                  <p className="text-base md:text-lg font-bold text-white leading-relaxed">
+                    {selectedArticle.description || 'Sin descripción registrada'}
+                  </p>
+                </div>
+
+                {/* Atributos / Metadatos rápidos */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 text-xs">
+                  <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-400 uppercase font-bold block">Proveedor</span>
+                    <span className="font-bold text-slate-200 truncate block mt-0.5">
+                      {selectedArticle.provider || 'N/A'}
+                    </span>
+                  </div>
+                  <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-400 uppercase font-bold block">Categoría</span>
+                    <span className="font-bold text-slate-200 truncate block mt-0.5">
+                      {selectedArticle.category || 'GENERAL'}
+                    </span>
+                  </div>
+                  <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-400 uppercase font-bold block">Almacén / Dpto</span>
+                    <span className="font-bold text-slate-200 truncate block mt-0.5">
+                      {selectedArticle.warehouseType || 'BODEGA'} {selectedArticle.dpto ? `• ${selectedArticle.dpto}` : ''}
+                    </span>
+                  </div>
+                  <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-400 uppercase font-bold block">Unidad de Medida</span>
+                    <span className="font-bold text-slate-200 truncate block mt-0.5">
+                      {selectedArticle.unit || 'Pieza (PZA)'}
+                    </span>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 2: COSTOS, PRECIOS Y DATOS TÉCNICOS                 */}
+              {/* ============================================================ */}
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {/* Costo */}
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
+                  <div className="flex items-center justify-between text-slate-400 mb-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider">Costo ERP Estimado</span>
+                    <DollarSign size={16} className="text-emerald-400" />
+                  </div>
+                  <div className="text-lg md:text-xl font-black text-emerald-400 font-mono">
+                    {estimatedCost > 0 ? `$${estimatedCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'Consultar ERP'}
+                  </div>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    {selectedArticle.prices?.a ? 'Basado en lista de compra' : 'Costo unitario'}
+                  </span>
+                </div>
+
+                {/* Precio Venta Lista A */}
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
+                  <div className="flex items-center justify-between text-slate-400 mb-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider">Precio Lista (A)</span>
+                    <Tag size={16} className="text-blue-400" />
+                  </div>
+                  <div className="text-lg md:text-xl font-black text-blue-400 font-mono">
+                    {selectedArticle.prices?.a ? `$${selectedArticle.prices.a.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'N/A'}
+                  </div>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    Precio oficial de catálogo
+                  </span>
+                </div>
+
+                {/* Código SAT */}
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
+                  <div className="flex items-center justify-between text-slate-400 mb-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider">Código SAT</span>
+                    <Building2 size={16} className="text-indigo-400" />
+                  </div>
+                  <div className="text-sm md:text-base font-bold text-white font-mono truncate">
+                    {selectedArticle.satCode || 'Sin clave SAT'}
+                  </div>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    Clasificación fiscal
+                  </span>
+                </div>
+
+                {/* Carta Porte / Peso */}
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
+                  <div className="flex items-center justify-between text-slate-400 mb-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider">Carta Porte / Peso</span>
+                    <Warehouse size={16} className="text-amber-400" />
+                  </div>
+                  <div className="text-sm md:text-base font-bold text-white truncate">
+                    {selectedArticle.weight ? `${selectedArticle.weight} kg` : selectedArticle.cartaPorte || 'Estándar'}
+                  </div>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    Logística y embarque
+                  </span>
+                </div>
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 3: CANTIDADES & EXISTENCIAS EN SUCURSALES            */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Building2 size={18} className="text-emerald-400" />
+                    <h2 className="text-sm font-black text-white tracking-wide">
+                      Existencias Consolidadas por Sucursal
+                    </h2>
+                  </div>
+                  <span className="text-xs text-slate-400 font-mono">
+                    Total ERP: <strong className="text-white">{stockMetrics.totalTheoretical.toLocaleString()} pzas</strong>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                  
+                  {/* Celaya */}
+                  <div className="p-3.5 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                      <span>Bodega Celaya</span>
+                      <span className="text-[10px] bg-blue-500/20 text-blue-300 px-1.5 py-0.2 rounded font-mono">
+                        CELAYA
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-[11px] text-slate-400">Stock ERP:</span>
+                      <span className="text-base font-black text-white font-mono">
+                        {stockMetrics.celayaTheoretical.toLocaleString()} pz
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between text-[11px] pt-1 border-t border-slate-800/80">
+                      <span className="text-slate-400">Físico en Racks:</span>
+                      <span className={`font-bold font-mono ${stockMetrics.celayaPhysical === stockMetrics.celayaTheoretical ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {stockMetrics.celayaPhysical.toLocaleString()} pz
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* León */}
+                  <div className="p-3.5 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                      <span>Bodega León</span>
+                      <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.2 rounded font-mono">
+                        LEON
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-[11px] text-slate-400">Stock ERP:</span>
+                      <span className="text-base font-black text-white font-mono">
+                        {stockMetrics.leonTheoretical.toLocaleString()} pz
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between text-[11px] pt-1 border-t border-slate-800/80">
+                      <span className="text-slate-400">Físico en Racks:</span>
+                      <span className={`font-bold font-mono ${stockMetrics.leonPhysical === stockMetrics.leonTheoretical ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {stockMetrics.leonPhysical.toLocaleString()} pz
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Querétaro */}
+                  <div className="p-3.5 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                      <span>Bodega Querétaro</span>
+                      <span className="text-[10px] bg-purple-500/20 text-purple-300 px-1.5 py-0.2 rounded font-mono">
+                        QRO
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-[11px] text-slate-400">Stock ERP:</span>
+                      <span className="text-base font-black text-white font-mono">
+                        {stockMetrics.qroTheoretical.toLocaleString()} pz
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between text-[11px] pt-1 border-t border-slate-800/80">
+                      <span className="text-slate-400">Físico en Racks:</span>
+                      <span className={`font-bold font-mono ${stockMetrics.qroPhysical === stockMetrics.qroTheoretical ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {stockMetrics.qroPhysical.toLocaleString()} pz
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Novopark o Total Global */}
+                  <div className="p-3.5 bg-gradient-to-br from-blue-950/40 to-slate-900 rounded-xl border border-blue-500/30 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-blue-300">
+                      <span>Existencia Global</span>
+                      <span className="text-[10px] bg-blue-500/20 text-blue-300 px-1.5 py-0.2 rounded font-mono">
+                        SISTEMA
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-[11px] text-slate-400">Total ERP:</span>
+                      <span className="text-base font-black text-blue-400 font-mono">
+                        {stockMetrics.totalTheoretical.toLocaleString()} pz
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between text-[11px] pt-1 border-t border-slate-800/80">
+                      <span className="text-slate-400">Total en Racks:</span>
+                      <span className="font-bold text-emerald-400 font-mono">
+                        {stockMetrics.totalPhysical.toLocaleString()} pz
+                      </span>
+                    </div>
+                  </div>
+
+                </div>
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 4: UBICACIONES FÍSICAS EN BODEGA                     */}
+              {/* "y debajo ubicacion para que me mande al mapa 2d y frontal"  */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center">
+                      <MapPin size={16} />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-black text-white tracking-wide flex items-center gap-2">
+                        Ubicaciones Físicas en Bodega
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
+                          {physicalLocations.length} {physicalLocations.length === 1 ? 'ubicación' : 'ubicaciones'}
+                        </span>
+                      </h2>
+                    </div>
+                  </div>
+                  <span className="text-xs text-slate-400">
+                    Haz clic en los botones para viajar al mapa 2D o abrir la vista frontal interactiva
+                  </span>
+                </div>
+
+                {physicalLocations.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {physicalLocations.map((loc, idx) => {
+                      const barcode = loc.cellBarcode || `LOC-${loc.branchName.substring(0, 3)}-${loc.rackName}-R${loc.row + 1}-C${loc.col + 1}`;
+                      return (
+                        <div
+                          key={`${loc.rackId}-${loc.row}-${loc.col}-${idx}`}
+                          className="bg-slate-900/90 border border-slate-800 hover:border-slate-700 rounded-xl p-4 flex flex-col justify-between gap-3 shadow-md transition-all"
+                        >
+                          <div className="space-y-2">
+                            {/* Sucursal y Nave */}
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold text-slate-300 flex items-center gap-1.5">
+                                <Building2 size={13} className="text-blue-400" />
+                                {loc.branchName} • {loc.roomName} {loc.level === 1 ? '(Planta Alta)' : loc.level === 2 ? '(2do Piso)' : '(Planta Baja)'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                                Posición #{idx + 1}
+                              </span>
+                            </div>
+
+                            {/* Rack y Posición en Celda */}
+                            <div className="flex items-center justify-between bg-slate-950/70 p-3 rounded-xl border border-slate-800">
+                              <div>
+                                <div className="text-base font-black text-white flex items-center gap-2">
+                                  <Layers size={16} className="text-indigo-400" />
+                                  <span>{loc.rackName}</span>
+                                </div>
+                                <span className="text-xs font-semibold text-slate-400 mt-0.5 block">
+                                  Nivel {loc.row + 1} (Fila {loc.row + 1}) — Columna {loc.col + 1}
+                                </span>
+                              </div>
+
+                              <div className="text-right">
+                                <div className="text-lg font-black text-emerald-400 font-mono">
+                                  {loc.quantity} pzas
+                                </div>
+                                <span className="text-[10px] text-slate-500 block">
+                                  En esta celda
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Barcode de la Celda */}
+                            <div className="flex items-center justify-between text-xs text-slate-400 px-1">
+                              <span className="font-mono text-[11px] text-slate-400 truncate max-w-[200px]" title={barcode}>
+                                🏷️ {barcode}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(barcode, `loc-${idx}`)}
+                                className="text-[10px] text-blue-400 hover:text-blue-300 flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedKey === `loc-${idx}` ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                                <span>{copiedKey === `loc-${idx}` ? 'Copiado' : 'Copiar'}</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* ============================================================ */}
+                          {/* BOTONES DIRECTOS: VER EN MAPA 2D & VISTA FRONTAL DE RACK    */}
+                          {/* ============================================================ */}
+                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80">
+                            
+                            {/* Botón 1: Ver en Mapa 2D */}
+                            <button
+                              type="button"
+                              onClick={() => onNavigateToCAD(loc, selectedArticle.id)}
+                              className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
+                              title="Centrar y ver este rack en el plano CAD 2D de la bodega"
+                            >
+                              <MapIcon size={14} />
+                              <span>Ver en Mapa 2D</span>
+                            </button>
+
+                            {/* Botón 2: Vista Frontal de Rack */}
+                            <button
+                              type="button"
+                              onClick={() => onOpenFrontal(loc, selectedArticle.id)}
+                              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
+                              title="Abrir matriz frontal interactiva del rack e iluminar esta celda"
+                            >
+                              <Eye size={14} />
+                              <span>Vista Frontal Rack</span>
+                            </button>
+
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  /* Sin Ubicaciones Físicas */
+                  <div className="p-6 bg-slate-900/60 border border-slate-800 rounded-xl text-center space-y-3">
+                    <div className="w-12 h-12 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center mx-auto">
+                      <AlertCircle size={24} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white">
+                        Sin Ubicación Física Asignada en Racks
+                      </h3>
+                      <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 leading-relaxed">
+                        Este artículo tiene existencia teórica en el ERP ({stockMetrics.totalTheoretical} piezas), pero aún no ha sido ubicado en ninguna celda física de los racks.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+              </div>
+            </>
+          ) : (
+            /* Pantalla de bienvenida / espera de búsqueda */
+            <div className="py-16 text-center space-y-6 max-w-md mx-auto">
+              <div className="w-16 h-16 rounded-2xl bg-blue-600/20 border border-blue-500/30 text-blue-400 flex items-center justify-center mx-auto shadow-inner">
+                <Search size={32} />
+              </div>
+              <div>
+                <h2 className="text-xl font-black text-white tracking-tight">
+                  Consulta Rápida de Artículo
+                </h2>
+                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                  Ingresa una clave o escanea el código de barras para ver de inmediato su descripción, costo, status ERP, existencias por sucursal y ubicación con accesos directos al <strong>Mapa 2D</strong> y <strong>Vista Frontal</strong>.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowScanner(true)}
+                  className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer"
+                >
+                  <Camera size={16} />
+                  <span>Escanear con Cámara</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+        </div>
+      </div>
+
+      {/* Escáner de Cámara Modal */}
+      {showScanner && (
+        <CameraScanner
+          title="Escanear Código de Barras de Artículo"
+          onScan={handleScanBarcode}
+          onClose={() => setShowScanner(false)}
+        />
+      )}
+
+    </div>
+  );
+};
