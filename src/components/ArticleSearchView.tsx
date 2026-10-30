@@ -4,13 +4,24 @@ import {
   Search, Camera, X, MapPin, Eye, Map as MapIcon, 
   Copy, Check, Building2, Package, Layers, 
   DollarSign, Tag, AlertCircle, 
-  ArrowRight, Clock,
-  RefreshCw, Warehouse
+  ArrowRight, Clock, Sparkles, FileText, Ruler, Link2,
+  RefreshCw, Warehouse, ChevronLeft, ChevronRight, Maximize2,
+  Edit3, Loader2
 } from 'lucide-react';
 import { CameraScanner } from './CameraScanner';
+import { ArticlePhotoManagerModal } from './ArticlePhotoManagerModal';
+import { ArticleMetadataEditModal } from './ArticleMetadataEditModal';
+import { PhotoCoveragePanel } from './PhotoCoveragePanel';
 import { CODE_STATUS_DEFINITIONS } from '../utils/codeStatus';
 import { getArticlePhysicalLocations, type ArticlePhysicalLocation } from '../utils/connectedArticleData';
-import type { Article } from '../types';
+import { 
+  getArticleMetadata, 
+  saveArticleMetadata, 
+  fetchAllArticleMetadataSummaries, 
+  calculatePhotoCoverage, 
+  type CoverageStats 
+} from '../utils/articleMetadataDb';
+import type { Article, ArticleMetadata, ArticleImage } from '../types';
 
 interface ArticleSearchViewProps {
   initialSku?: string;
@@ -25,10 +36,25 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
 }) => {
   const articles = useStore(state => state.articles);
   const branches = useStore(state => state.branches);
+  const currentUserRole = useStore(state => state.currentUserRole);
 
   const [query, setQuery] = useState(initialSku);
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
+  const [selectedMetadata, setSelectedMetadata] = useState<ArticleMetadata | null>(null);
+  const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
+
+  // Modales
   const [showScanner, setShowScanner] = useState(false);
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [showEditMetadataModal, setShowEditMetadataModal] = useState(false);
+  const [showCoveragePanel, setShowCoveragePanel] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  // Estadísticas de cobertura fotográfica
+  const [coverageStats, setCoverageStats] = useState<CoverageStats>(() => {
+    return calculatePhotoCoverage(articles, new Map());
+  });
+
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => {
     try {
@@ -52,12 +78,50 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     return map;
   }, [articles]);
 
+  // Cargar estadísticas iniciales de cobertura fotográfica
+  const refreshCoverage = async () => {
+    try {
+      const metaMap = await fetchAllArticleMetadataSummaries();
+      const stats = calculatePhotoCoverage(articles, metaMap);
+      setCoverageStats(stats);
+    } catch (err) {
+      console.warn('Error al calcular cobertura de fotos:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (articles.length > 0) {
+      refreshCoverage();
+    }
+  }, [articles.length]);
+
+  // Cargar metadatos (fotos, notas, medidas, sustituto) del artículo seleccionado
+  const loadMetadata = async (sku: string) => {
+    setIsLoadingMetadata(true);
+    try {
+      const data = await getArticleMetadata(sku);
+      setSelectedMetadata(data);
+    } catch (err) {
+      console.warn(`Error al cargar metadatos de ${sku}:`, err);
+    } finally {
+      setIsLoadingMetadata(false);
+    }
+  };
+
+  // Manejador de selección de artículo
+  const handleSelectArticle = (art: Article) => {
+    setSelectedArticle(art);
+    setQuery(art.id);
+    addRecentSearch(art.id);
+    loadMetadata(art.id);
+  };
+
   // Selección inicial si viene con initialSku
   useEffect(() => {
     if (initialSku && initialSku.trim()) {
       const match = articlesMap.get(initialSku.trim().toUpperCase());
       if (match) {
-        setSelectedArticle(match);
+        handleSelectArticle(match);
       }
     }
   }, [initialSku, articlesMap]);
@@ -114,13 +178,6 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     return results;
   }, [query, articles]);
 
-  // Manejador de selección de artículo
-  const handleSelectArticle = (art: Article) => {
-    setSelectedArticle(art);
-    setQuery(art.id);
-    addRecentSearch(art.id);
-  };
-
   // Manejador cuando el usuario presiona Enter o envía el formulario
   const handleSearchSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -151,7 +208,6 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     if (match) {
       handleSelectArticle(match);
     } else {
-      // Si no es coincidencia exacta, buscar si coincide con LOC- o similar
       const found = articles.find(a => a.id.toUpperCase() === code || a.description?.toUpperCase().includes(code));
       if (found) {
         handleSelectArticle(found);
@@ -164,6 +220,38 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  // Guardar fotos en catálogo
+  const handleSavePhotos = async (newImages: ArticleImage[]) => {
+    if (!selectedArticle) return;
+    const cleanSku = selectedArticle.id.trim().toUpperCase();
+    const updated: ArticleMetadata = {
+      ...(selectedMetadata || { article_id: cleanSku, images: [] }),
+      article_id: cleanSku,
+      images: newImages,
+      updated_at: new Date().toISOString()
+    };
+
+    await saveArticleMetadata(updated);
+    setSelectedMetadata(updated);
+    refreshCoverage();
+  };
+
+  // Guardar notas, medidas y sustituto
+  const handleSaveMetadata = async (fields: Partial<ArticleMetadata>) => {
+    if (!selectedArticle) return;
+    const cleanSku = selectedArticle.id.trim().toUpperCase();
+    const updated: ArticleMetadata = {
+      ...(selectedMetadata || { article_id: cleanSku, images: [] }),
+      ...fields,
+      article_id: cleanSku,
+      updated_at: new Date().toISOString()
+    };
+
+    await saveArticleMetadata(updated);
+    setSelectedMetadata(updated);
+    refreshCoverage();
   };
 
   // Ubicaciones físicas del artículo seleccionado
@@ -240,6 +328,15 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     return (selectedArticle as any).cost || (selectedArticle as any).unitCost || 0;
   }, [selectedArticle]);
 
+  // Artículo sustituto enlazado si existe
+  const substituteArticle = useMemo(() => {
+    if (!selectedMetadata?.substitute_article_id) return null;
+    return articlesMap.get(selectedMetadata.substitute_article_id.trim().toUpperCase()) || null;
+  }, [selectedMetadata?.substitute_article_id, articlesMap]);
+
+  const articleImages = selectedMetadata?.images || [];
+  const canEdit = currentUserRole !== 'VENTAS'; // ALMACEN y ADMIN pueden editar; VENTAS consulta
+
   return (
     <div className="flex-1 flex flex-col h-full bg-slate-900 text-white overflow-hidden">
       
@@ -262,25 +359,40 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                   </span>
                 </h1>
                 <p className="text-[11px] text-slate-400 hidden sm:block">
-                  Ficha completa: descripción, costo, status ERP, existencias por sucursal y ubicación exacta en racks 2D/Frontal.
+                  Fotos detalladas, notas de cuerda/rosca, medidas, sustitutos, existencias por sucursal y ubicación 2D/Frontal.
                 </p>
               </div>
             </div>
 
-            {selectedArticle && (
+            <div className="flex items-center gap-2">
+              {/* Botón de Auditoría de Cobertura de Fotos */}
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedArticle(null);
-                  setQuery('');
-                  inputRef.current?.focus();
-                }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                onClick={() => setShowCoveragePanel(true)}
+                className="px-3 py-1.5 bg-purple-950/40 hover:bg-purple-900/60 text-purple-300 border border-purple-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
+                title="Ver porcentaje de artículos sin fotos y lista de faltantes"
               >
-                <RefreshCw size={13} />
-                <span>Nueva Búsqueda</span>
+                <Camera size={13} />
+                <span className="hidden sm:inline">Cobertura Fotos:</span>
+                <span className="font-mono">{coverageStats.percentageWithoutPhotos}% sin fotos</span>
               </button>
-            )}
+
+              {selectedArticle && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedArticle(null);
+                    setSelectedMetadata(null);
+                    setQuery('');
+                    inputRef.current?.focus();
+                  }}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RefreshCw size={13} />
+                  <span>Nueva Búsqueda</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Formulario de Búsqueda Principal */}
@@ -408,6 +520,57 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
           {selectedArticle ? (
             <>
               {/* ============================================================ */}
+              {/* BANNER 0: VERSIÓN MÁS NUEVA / SUSTITUTO (SI EXISTE)         */}
+              {/* ============================================================ */}
+              {selectedMetadata?.substitute_article_id && (
+                <div className="p-4 md:p-5 bg-gradient-to-r from-amber-950/60 via-slate-900 to-amber-950/40 border border-amber-500/40 rounded-2xl shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center shrink-0 mt-0.5">
+                      <Link2 size={20} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-black uppercase tracking-wider text-amber-400">
+                          ⚠️ Existe una versión más nueva para esta pieza:
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md text-xs font-black font-mono bg-amber-500 text-slate-950">
+                          {selectedMetadata.substitute_article_id}
+                        </span>
+                      </div>
+
+                      {substituteArticle && (
+                        <p className="text-xs font-bold text-white mt-1">
+                          {substituteArticle.description}
+                        </p>
+                      )}
+
+                      {selectedMetadata.substitute_notes && (
+                        <p className="text-xs text-amber-200/90 mt-0.5">
+                          <strong>Nota de reemplazo:</strong> {selectedMetadata.substitute_notes}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (substituteArticle) {
+                        handleSelectArticle(substituteArticle);
+                      } else {
+                        const direct = articlesMap.get(selectedMetadata.substitute_article_id!.trim().toUpperCase());
+                        if (direct) handleSelectArticle(direct);
+                      }
+                    }}
+                    className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-lg transition-all active:scale-95 cursor-pointer shrink-0"
+                  >
+                    <span>Abrir Artículo Nuevo</span>
+                    <ArrowRight size={15} />
+                  </button>
+                </div>
+              )}
+
+              {/* ============================================================ */}
               {/* TARJETA 1: DESCRIPCIÓN, CLAVE & STATUS                       */}
               {/* ============================================================ */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
@@ -516,7 +679,190 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 2: COSTOS, PRECIOS Y DATOS TÉCNICOS                 */}
+              {/* TARJETA 2: FOTOS DE LA PIEZA (1 A 5 FOTOS, QUITAR FONDO)    */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center">
+                      <Camera size={16} />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-black text-white tracking-wide flex items-center gap-2">
+                        Galería Fotográfica de la Pieza
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                          {articleImages.length} / 5 FOTOS
+                        </span>
+                      </h2>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {/* Botón para tomar o gestionar fotos */}
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowPhotoModal(true)}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
+                        title="Tomar fotos con la cámara o gestionar fotos existentes"
+                      >
+                        <Camera size={13} />
+                        <span>{articleImages.length > 0 ? 'Gestionar Fotos' : 'Tomar Fotos'}</span>
+                      </button>
+                    ) : articleImages.length > 0 ? (
+                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800">
+                        Consulta de Fotos (Ventas)
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                {articleImages.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+                    {articleImages.map((img, idx) => (
+                      <div
+                        key={img.id}
+                        onClick={() => setLightboxIndex(idx)}
+                        className="group relative aspect-square bg-slate-900 rounded-xl overflow-hidden border border-slate-800 hover:border-blue-500 shadow-md cursor-pointer transition-all hover:scale-102"
+                      >
+                        {/* Patrón ajedrezado de transparencia */}
+                        <div className="absolute inset-0 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:8px_8px] bg-slate-950 flex items-center justify-center p-2">
+                          <img
+                            src={img.url}
+                            alt={`Foto ${idx + 1}`}
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+
+                        {/* Badges superiores */}
+                        <div className="relative z-10 p-1.5 flex items-center justify-between">
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-black/70 text-white backdrop-blur-sm">
+                            #{idx + 1}
+                          </span>
+
+                          {img.hasBgRemoved && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-500/80 text-white flex items-center gap-0.5 shadow">
+                              <Sparkles size={9} /> Sin fondo
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Overlay hover para ampliar */}
+                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10">
+                          <div className="p-2 bg-blue-600/90 text-white rounded-lg shadow-lg flex items-center gap-1 text-xs font-bold">
+                            <Maximize2 size={13} />
+                            <span>Ver detalle</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  /* Sin fotos registradas */
+                  <div className="p-6 bg-slate-900/40 border border-dashed border-slate-800 rounded-xl text-center space-y-3">
+                    <div className="w-12 h-12 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center mx-auto">
+                      <Camera size={22} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white">
+                        Sin Fotos Registradas para este Código
+                      </h3>
+                      <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 leading-relaxed">
+                        Toma de 1 a 5 fotos para documentar el estado, la cuerda, la rosca o las dimensiones físicas de la pieza. Puedes quitar el fondo automáticamente.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPhotoModal(true)}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow cursor-pointer"
+                    >
+                      <Camera size={14} />
+                      <span>Tomar Fotos Ahora</span>
+                    </button>
+                  </div>
+                )}
+
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 3: NOTAS TÉCNICAS & MEDIDAS DE LA PIEZA             */}
+              {/* "así como notas (revisar la cuerda) o detalles..."           */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-2">
+                    <FileText size={18} className="text-amber-400" />
+                    <h2 className="text-sm font-black text-white tracking-wide">
+                      Notas Técnicas & Especificaciones Físicas
+                    </h2>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isLoadingMetadata && (
+                      <Loader2 size={13} className="animate-spin text-slate-400" />
+                    )}
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowEditMetadataModal(true)}
+                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700"
+                        title="Editar notas, medidas o vincular versión nueva"
+                      >
+                        <Edit3 size={13} />
+                        <span>Editar Detalles</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800">
+                        Solo Lectura (Ventas)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  
+                  {/* Notas */}
+                  <div className="p-4 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                      <FileText size={14} />
+                      <span>Notas de Inspección / Almacén:</span>
+                    </div>
+                    {selectedMetadata?.notes ? (
+                      <p className="text-sm font-semibold text-white leading-relaxed whitespace-pre-wrap">
+                        {selectedMetadata.notes}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">
+                        Sin notas registradas (ej. "revisar la cuerda", "verificar rosca fina").
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Medidas y Dimensiones */}
+                  <div className="p-4 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                      <Ruler size={14} />
+                      <span>Medidas & Dimensiones:</span>
+                    </div>
+                    {selectedMetadata?.dimensions ? (
+                      <p className="text-sm font-black text-emerald-400 font-mono">
+                        {selectedMetadata.dimensions}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">
+                        Sin medidas registradas (ej. "3/4 pulg x 2 pulg", "diámetro 12mm").
+                      </p>
+                    )}
+                  </div>
+
+                </div>
+
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 4: COSTOS, PRECIOS Y DATOS TÉCNICOS                 */}
               {/* ============================================================ */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {/* Costo */}
@@ -577,7 +923,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 3: CANTIDADES & EXISTENCIAS EN SUCURSALES            */}
+              {/* TARJETA 5: CANTIDADES & EXISTENCIAS EN SUCURSALES            */}
               {/* ============================================================ */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
@@ -660,7 +1006,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Novopark o Total Global */}
+                  {/* Global */}
                   <div className="p-3.5 bg-gradient-to-br from-blue-950/40 to-slate-900 rounded-xl border border-blue-500/30 space-y-1.5">
                     <div className="flex items-center justify-between text-xs font-bold text-blue-300">
                       <span>Existencia Global</span>
@@ -686,8 +1032,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 4: UBICACIONES FÍSICAS EN BODEGA                     */}
-              {/* "y debajo ubicacion para que me mande al mapa 2d y frontal"  */}
+              {/* TARJETA 6: UBICACIONES FÍSICAS EN BODEGA                     */}
               {/* ============================================================ */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
                 
@@ -769,12 +1114,8 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                             </div>
                           </div>
 
-                          {/* ============================================================ */}
-                          {/* BOTONES DIRECTOS: VER EN MAPA 2D & VISTA FRONTAL DE RACK    */}
-                          {/* ============================================================ */}
+                          {/* Botones directos al Mapa 2D y Vista Frontal */}
                           <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80">
-                            
-                            {/* Botón 1: Ver en Mapa 2D */}
                             <button
                               type="button"
                               onClick={() => onNavigateToCAD(loc, selectedArticle.id)}
@@ -785,7 +1126,6 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                               <span>Ver en Mapa 2D</span>
                             </button>
 
-                            {/* Botón 2: Vista Frontal de Rack */}
                             <button
                               type="button"
                               onClick={() => onOpenFrontal(loc, selectedArticle.id)}
@@ -795,14 +1135,12 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                               <Eye size={14} />
                               <span>Vista Frontal Rack</span>
                             </button>
-
                           </div>
                         </div>
                       );
                     })}
                   </div>
                 ) : (
-                  /* Sin Ubicaciones Físicas */
                   <div className="p-6 bg-slate-900/60 border border-slate-800 rounded-xl text-center space-y-3">
                     <div className="w-12 h-12 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center justify-center mx-auto">
                       <AlertCircle size={24} />
@@ -831,7 +1169,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                   Consulta Rápida de Artículo
                 </h2>
                 <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                  Ingresa una clave o escanea el código de barras para ver de inmediato su descripción, costo, status ERP, existencias por sucursal y ubicación con accesos directos al <strong>Mapa 2D</strong> y <strong>Vista Frontal</strong>.
+                  Ingresa una clave o escanea el código de barras para ver de inmediato fotos de detalle, notas de inspección, medidas, sustitutos, existencias por sucursal y ubicación con accesos directos al <strong>Mapa 2D</strong> y <strong>Vista Frontal</strong>.
                 </p>
               </div>
 
@@ -844,6 +1182,15 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                   <Camera size={16} />
                   <span>Escanear con Cámara</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowCoveragePanel(true)}
+                  className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer"
+                >
+                  <Sparkles size={16} />
+                  <span>Ver Cobertura de Fotos</span>
+                </button>
               </div>
             </div>
           )}
@@ -851,13 +1198,120 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
         </div>
       </div>
 
-      {/* Escáner de Cámara Modal */}
+      {/* ============================================================ */}
+      {/* MODAL 1: ESCÁNER DE CÓDIGO DE BARRAS                         */}
+      {/* ============================================================ */}
       {showScanner && (
         <CameraScanner
           title="Escanear Código de Barras de Artículo"
           onScan={handleScanBarcode}
           onClose={() => setShowScanner(false)}
         />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL 2: GESTOR DE FOTOS (1 A 5 FOTOS, QUITAR FONDO)         */}
+      {/* ============================================================ */}
+      {showPhotoModal && selectedArticle && (
+        <ArticlePhotoManagerModal
+          articleId={selectedArticle.id}
+          articleDescription={selectedArticle.description}
+          initialImages={articleImages}
+          onSave={handleSavePhotos}
+          onClose={() => setShowPhotoModal(false)}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL 3: EDITOR DE NOTAS, MEDIDAS Y SUSTITUTO                */}
+      {/* ============================================================ */}
+      {showEditMetadataModal && selectedArticle && (
+        <ArticleMetadataEditModal
+          article={selectedArticle}
+          initialMetadata={selectedMetadata}
+          onSave={handleSaveMetadata}
+          onClose={() => setShowEditMetadataModal(false)}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL 4: AUDITORÍA & COBERTURA DE FOTOS DEL CATÁLOGO         */}
+      {/* ============================================================ */}
+      {showCoveragePanel && (
+        <PhotoCoveragePanel
+          articles={articles}
+          coverageStats={coverageStats}
+          onSelectArticle={(art) => {
+            setShowCoveragePanel(false);
+            handleSelectArticle(art);
+          }}
+          onOpenPhotoManager={(art) => {
+            handleSelectArticle(art);
+            setShowPhotoModal(true);
+          }}
+          onClose={() => setShowCoveragePanel(false)}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL 5: LIGHTBOX PARA INSPECCIONAR FOTO EN ALTA DEFINICIÓN  */}
+      {/* ============================================================ */}
+      {lightboxIndex !== null && articleImages[lightboxIndex] && (
+        <div 
+          className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-4 backdrop-blur-md animate-in fade-in"
+          onClick={() => setLightboxIndex(null)}
+        >
+          {/* Barra superior de lightbox */}
+          <div className="absolute top-4 left-4 right-4 flex items-center justify-between text-white z-10" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <span className="font-mono font-bold text-sm bg-black/60 px-3 py-1 rounded-lg border border-white/20">
+                {selectedArticle?.id} — Foto #{lightboxIndex + 1} de {articleImages.length}
+              </span>
+              {articleImages[lightboxIndex].hasBgRemoved && (
+                <span className="px-2 py-0.5 rounded text-xs font-bold bg-purple-500 text-white flex items-center gap-1 shadow">
+                  <Sparkles size={11} /> Sin Fondo
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setLightboxIndex(null)}
+              className="p-2 bg-black/70 hover:bg-black text-white rounded-xl border border-white/20 cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+          </div>
+
+          {/* Imagen ampliada */}
+          <div className="max-w-4xl max-h-[82vh] flex items-center justify-center" onClick={e => e.stopPropagation()}>
+            <img
+              src={articleImages[lightboxIndex].url}
+              alt="Detalle"
+              className="max-w-full max-h-[82vh] object-contain rounded-xl shadow-2xl"
+            />
+          </div>
+
+          {/* Flechas de navegación */}
+          {articleImages.length > 1 && (
+            <div className="absolute inset-y-1/2 left-4 right-4 flex items-center justify-between pointer-events-none" onClick={e => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => setLightboxIndex(i => (i! - 1 + articleImages.length) % articleImages.length)}
+                className="p-3 bg-black/70 hover:bg-black text-white rounded-full border border-white/20 pointer-events-auto cursor-pointer"
+              >
+                <ChevronLeft size={24} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxIndex(i => (i! + 1) % articleImages.length)}
+                className="p-3 bg-black/70 hover:bg-black text-white rounded-full border border-white/20 pointer-events-auto cursor-pointer"
+              >
+                <ChevronRight size={24} />
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
     </div>

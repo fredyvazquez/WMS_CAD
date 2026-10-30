@@ -30,6 +30,29 @@ export interface Article {
   };
 }
 
+export interface ArticleImage {
+  id: string;
+  url: string; // Base64 data URL (WebP/JPEG optimizado)
+  originalUrl?: string; // Imagen original antes de quitar fondo
+  hasBgRemoved?: boolean;
+  caption?: string;
+  createdAt: string;
+  sizeBytes?: number;
+}
+
+export interface ArticleMetadata {
+  article_id: string;
+  notes?: string;
+  dimensions?: string; // ej: "3/4 pulg x 2 pulg" o "12mm x 50mm"
+  technical_details?: Record<string, any>;
+  substitute_article_id?: string; // Clave del artículo nuevo o reemplazo
+  substitute_notes?: string; // Nota explicativa del reemplazo
+  images: ArticleImage[]; // Hasta 5 imágenes
+  created_at?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
 export interface CellItem {
   id: string;
   articleId: string;
