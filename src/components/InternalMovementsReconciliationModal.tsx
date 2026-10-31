@@ -63,8 +63,6 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   // Procesar archivo de movimientos internos
   const handleProcessFile = async (file: File) => {
     setSelectedFile(file);
@@ -286,6 +284,8 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
     XLSX.utils.book_append_sheet(wb, ws, 'Movimientos_Internos_Cuadre');
     XLSX.writeFile(wb, `cuadre_movimientos_internos_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">

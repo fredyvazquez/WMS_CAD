@@ -40,6 +40,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
 
   const [query, setQuery] = useState(initialSku);
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
+  const [selectedPriceList, setSelectedPriceList] = useState<'a' | 'b' | 'c' | 'd' | 'e' | 'f'>('a');
   const [selectedMetadata, setSelectedMetadata] = useState<ArticleMetadata | null>(null);
   const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
 
@@ -111,6 +112,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
   // Manejador de selección de artículo
   const handleSelectArticle = (art: Article) => {
     setSelectedArticle(art);
+    setSelectedPriceList('a');
     setQuery(art.id);
     addRecentSearch(art.id);
     loadMetadata(art.id);
@@ -319,14 +321,24 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     ? CODE_STATUS_DEFINITIONS[selectedArticle.codeStatus] 
     : null;
 
-  // Costo estimado o registrado
-  const estimatedCost = useMemo(() => {
-    if (!selectedArticle) return 0;
-    if (selectedArticle.prices?.a) {
-      return Math.round(selectedArticle.prices.a * 0.6);
+  // Costo oficial del ERP o estimado
+  const costInfo = useMemo(() => {
+    if (!selectedArticle) return { amount: 0, isOfficial: false, isEstimated: false };
+    const directCost = selectedArticle.cost ?? selectedArticle.unitCost ?? 0;
+    if (directCost > 0) {
+      return { amount: directCost, isOfficial: true, isEstimated: false };
     }
-    return (selectedArticle as any).cost || (selectedArticle as any).unitCost || 0;
+    if (selectedArticle.prices?.a && selectedArticle.prices.a > 0) {
+      return { amount: Math.round(selectedArticle.prices.a * 0.6), isOfficial: false, isEstimated: true };
+    }
+    return { amount: 0, isOfficial: false, isEstimated: false };
   }, [selectedArticle]);
+
+  // Precio actual de la lista seleccionada en el menú desplegable
+  const currentSelectedPrice = useMemo(() => {
+    if (!selectedArticle?.prices) return 0;
+    return selectedArticle.prices[selectedPriceList] || 0;
+  }, [selectedArticle, selectedPriceList]);
 
   // Artículo sustituto enlazado si existe
   const substituteArticle = useMemo(() => {
@@ -864,60 +876,149 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               {/* ============================================================ */}
               {/* TARJETA 4: COSTOS, PRECIOS Y DATOS TÉCNICOS                 */}
               {/* ============================================================ */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {/* Costo */}
-                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
-                  <div className="flex items-center justify-between text-slate-400 mb-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Costo ERP Estimado</span>
-                    <DollarSign size={16} className="text-emerald-400" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {/* Costo ERP */}
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between text-slate-400 mb-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider">Costo ERP</span>
+                      <div className="flex items-center gap-1">
+                        {costInfo.isOfficial ? (
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            LUZ OFICIAL
+                          </span>
+                        ) : costInfo.isEstimated ? (
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            ESTIMADO
+                          </span>
+                        ) : null}
+                        <DollarSign size={16} className="text-emerald-400" />
+                      </div>
+                    </div>
+                    <div className="text-xl md:text-2xl font-black text-emerald-400 font-mono tracking-tight mt-1">
+                      {costInfo.amount > 0 ? `$${costInfo.amount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'Consultar ERP'}
+                    </div>
                   </div>
-                  <div className="text-lg md:text-xl font-black text-emerald-400 font-mono">
-                    {estimatedCost > 0 ? `$${estimatedCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'Consultar ERP'}
-                  </div>
-                  <span className="text-[10px] text-slate-400 block mt-0.5">
-                    {selectedArticle.prices?.a ? 'Basado en lista de compra' : 'Costo unitario'}
+                  <span className="text-[10px] text-slate-400 block mt-2 border-t border-slate-800/80 pt-1.5">
+                    {costInfo.isOfficial 
+                      ? 'Costo unitario oficial base luz.xlsx' 
+                      : costInfo.isEstimated 
+                      ? 'Estimado (60% de Lista A)' 
+                      : 'Sin costo registrado'}
                   </span>
                 </div>
 
-                {/* Precio Venta Lista A */}
-                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
-                  <div className="flex items-center justify-between text-slate-400 mb-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Precio Lista (A)</span>
-                    <Tag size={16} className="text-blue-400" />
+                {/* Precio Venta con Menú Desplegable */}
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <div className="flex items-center gap-1.5 text-slate-400">
+                        <Tag size={15} className="text-blue-400 shrink-0" />
+                        <span className="text-[11px] font-bold uppercase tracking-wider">Precio Lista</span>
+                      </div>
+                      
+                      {/* Dropdown de Listas de Precios */}
+                      <select
+                        value={selectedPriceList}
+                        onChange={(e) => setSelectedPriceList(e.target.value as any)}
+                        className="bg-slate-900 border border-slate-700 hover:border-blue-500 text-blue-300 text-[11px] font-bold rounded-lg px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer transition-colors max-w-[130px] truncate"
+                        title="Desplegar demás costos y precios de lista"
+                      >
+                        <option value="a">Lista A ({selectedArticle.prices?.a ? `$${selectedArticle.prices.a.toLocaleString('es-MX')}` : 'N/A'})</option>
+                        <option value="b">Lista B ({selectedArticle.prices?.b ? `$${selectedArticle.prices.b.toLocaleString('es-MX')}` : 'N/A'})</option>
+                        <option value="c">Lista C ({selectedArticle.prices?.c ? `$${selectedArticle.prices.c.toLocaleString('es-MX')}` : 'N/A'})</option>
+                        <option value="d">Lista D ({selectedArticle.prices?.d ? `$${selectedArticle.prices.d.toLocaleString('es-MX')}` : 'N/A'})</option>
+                        <option value="e">Lista E ({selectedArticle.prices?.e ? `$${selectedArticle.prices.e.toLocaleString('es-MX')}` : 'N/A'})</option>
+                        <option value="f">Lista F ({selectedArticle.prices?.f ? `$${selectedArticle.prices.f.toLocaleString('es-MX')}` : 'N/A'})</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2 mt-1">
+                      <div className="text-xl md:text-2xl font-black text-blue-400 font-mono tracking-tight">
+                        {currentSelectedPrice > 0 ? `$${currentSelectedPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'N/A'}
+                      </div>
+                      <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase">
+                        Lista {selectedPriceList.toUpperCase()}
+                      </span>
+                    </div>
+
+                    {/* Chips rápidos de cambio directo (A, B, C, D) */}
+                    <div className="flex items-center gap-1 mt-2">
+                      {(['a', 'b', 'c', 'd'] as const).map(listKey => {
+                        const isCurrent = selectedPriceList === listKey;
+                        const hasVal = Boolean(selectedArticle.prices?.[listKey] && selectedArticle.prices[listKey]! > 0);
+                        return (
+                          <button
+                            key={listKey}
+                            type="button"
+                            onClick={() => setSelectedPriceList(listKey)}
+                            className={`flex-1 py-0.5 text-[10px] font-mono font-bold rounded transition-all cursor-pointer ${
+                              isCurrent
+                                ? 'bg-blue-600 text-white shadow'
+                                : hasVal
+                                ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                                : 'bg-slate-900/50 text-slate-600 border border-slate-900'
+                            }`}
+                            title={`Ver ${listKey.toUpperCase()}: ${selectedArticle.prices?.[listKey] ? `$${selectedArticle.prices[listKey]!.toLocaleString('es-MX')}` : 'Sin precio'}`}
+                          >
+                            {listKey.toUpperCase()}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="text-lg md:text-xl font-black text-blue-400 font-mono">
-                    {selectedArticle.prices?.a ? `$${selectedArticle.prices.a.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'N/A'}
-                  </div>
-                  <span className="text-[10px] text-slate-400 block mt-0.5">
-                    Precio oficial de catálogo
+
+                  <span className="text-[10px] text-slate-400 block mt-2 border-t border-slate-800/80 pt-1.5 truncate">
+                    {selectedPriceList === 'a' && 'Lista A • Público / Catálogo general'}
+                    {selectedPriceList === 'b' && 'Lista B • Mayorista / Mayoreo'}
+                    {selectedPriceList === 'c' && 'Lista C • Distribuidor'}
+                    {selectedPriceList === 'd' && 'Lista D • Volumen / Especial'}
+                    {selectedPriceList === 'e' && 'Lista E • Precio preferente'}
+                    {selectedPriceList === 'f' && 'Lista F • Taller / Especial'}
                   </span>
                 </div>
 
                 {/* Código SAT */}
-                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
-                  <div className="flex items-center justify-between text-slate-400 mb-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Código SAT</span>
-                    <Building2 size={16} className="text-indigo-400" />
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between text-slate-400 mb-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider">Código SAT</span>
+                      <Building2 size={16} className="text-indigo-400" />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-1">
+                      <div className="text-base md:text-lg font-bold text-white font-mono truncate">
+                        {selectedArticle.satCode || 'Sin clave SAT'}
+                      </div>
+                      {selectedArticle.satCode && (
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(selectedArticle.satCode!, 'sat')}
+                          className="p-1 text-slate-400 hover:text-white hover:bg-slate-900 rounded transition-colors cursor-pointer shrink-0"
+                          title="Copiar código SAT"
+                        >
+                          {copiedKey === 'sat' ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-sm md:text-base font-bold text-white font-mono truncate">
-                    {selectedArticle.satCode || 'Sin clave SAT'}
-                  </div>
-                  <span className="text-[10px] text-slate-400 block mt-0.5">
-                    Clasificación fiscal
+                  <span className="text-[10px] text-slate-400 block mt-2 border-t border-slate-800/80 pt-1.5">
+                    Clasificación fiscal CFDI 4.0
                   </span>
                 </div>
 
                 {/* Carta Porte / Peso */}
-                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg">
-                  <div className="flex items-center justify-between text-slate-400 mb-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Carta Porte / Peso</span>
-                    <Warehouse size={16} className="text-amber-400" />
+                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between text-slate-400 mb-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider">Carta Porte / Peso</span>
+                      <Warehouse size={16} className="text-amber-400" />
+                    </div>
+                    <div className="text-base md:text-lg font-bold text-white font-mono truncate mt-1">
+                      {selectedArticle.cartaPorte || (selectedArticle.weight ? `${selectedArticle.weight} kg` : 'Estándar')}
+                    </div>
                   </div>
-                  <div className="text-sm md:text-base font-bold text-white truncate">
-                    {selectedArticle.weight ? `${selectedArticle.weight} kg` : selectedArticle.cartaPorte || 'Estándar'}
-                  </div>
-                  <span className="text-[10px] text-slate-400 block mt-0.5">
-                    Logística y embarque
+                  <span className="text-[10px] text-slate-400 block mt-2 border-t border-slate-800/80 pt-1.5 truncate">
+                    Unidad: <strong className="text-slate-200">{selectedArticle.unit || 'PZA'}</strong> • Logística
                   </span>
                 </div>
               </div>

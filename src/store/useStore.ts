@@ -1757,8 +1757,8 @@ export const useStore = create<WMSStore>()(
             const existing = currentMap.get(item.id.trim().toUpperCase());
             if (existing) {
               return {
-                ...item,
                 ...existing,
+                ...item,
                 codeStatus: existing.codeStatus || item.codeStatus,
                 codeStatusDesc: existing.codeStatusDesc || item.codeStatusDesc,
                 codeStatusObs: existing.codeStatusObs || item.codeStatusObs,
@@ -1767,7 +1767,14 @@ export const useStore = create<WMSStore>()(
                 dpto: existing.dpto || item.dpto,
                 stock: (existing.stock && Object.keys(existing.stock).length > 0) ? { ...item.stock, ...existing.stock } : item.stock,
                 status: existing.status || item.status,
-                description: existing.description && existing.description !== '-' ? existing.description : item.description,
+                description: (existing.description && existing.description !== '-' && existing.description !== existing.id) ? existing.description : item.description,
+                cost: item.cost ?? existing.cost,
+                unitCost: item.unitCost ?? existing.unitCost,
+                satCode: item.satCode || existing.satCode,
+                cartaPorte: item.cartaPorte || existing.cartaPorte,
+                prices: item.prices || existing.prices,
+                unit: item.unit || existing.unit,
+                providerSku: item.providerSku || existing.providerSku,
               };
             }
             return item;

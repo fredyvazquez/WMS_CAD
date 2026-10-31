@@ -39,11 +39,10 @@ export const ProviderCatalogOrderModal: React.FC<ProviderCatalogOrderModalProps>
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'ALL' | 'IN_CART' | 'REORDER' | 'ELIGIBLE_ONLY' | 'ABC_A' | 'ABC_B'>('ALL');
 
-  if (!isOpen) return null;
-
   // Mapa de items actualmente en el carrito para este proveedor
   const cartMap = useMemo(() => {
     const map = new Map<string, CartItem>();
+    if (!isOpen) return map;
     cartItems.forEach(item => {
       if (item.provider === providerId) {
         map.set(item.id, item);
@@ -187,6 +186,8 @@ export const ProviderCatalogOrderModal: React.FC<ProviderCatalogOrderModalProps>
       });
     }
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">

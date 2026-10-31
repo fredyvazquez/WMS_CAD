@@ -20,6 +20,9 @@ export interface Article {
   satCode?: string;
   cartaPorte?: string;
   unit?: string;
+  cost?: number;
+  unitCost?: number;
+  providerSku?: string;
   prices?: {
     a?: number;
     b?: number;

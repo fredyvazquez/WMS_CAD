@@ -528,7 +528,7 @@ function App() {
             <Layers size={32} />
           </div>
           <h1 className="text-2xl font-black text-slate-800 tracking-tight">WMS Edison</h1>
-          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.2</span></p>
+          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.3</span></p>
 
           {loginError && (
             <div className="w-full mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium animate-shake">
@@ -588,7 +588,7 @@ function App() {
 
           <div className="mt-6 pt-4 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.2</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.3</strong>
             </span>
           </div>
         </div>

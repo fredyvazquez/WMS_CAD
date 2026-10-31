@@ -72,43 +72,48 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
     return () => { isMounted = false; };
   }, [articleId]);
 
-  if (!articleId) return null;
-
-  const cleanSku = articleId.trim().toUpperCase();
+  const cleanSku = articleId ? articleId.trim().toUpperCase() : '';
 
   // 1. Maestro de Artículos
   const masterArticle = useMemo(() => {
+    if (!cleanSku) return null;
     return articles.find(a => a.id?.trim().toUpperCase() === cleanSku);
   }, [articles, cleanSku]);
 
   // 2. Registro Analítico ABC
   const record = useMemo(() => {
+    if (!cleanSku) return null;
     return records.find(r => r.id?.trim().toUpperCase() === cleanSku);
   }, [records, cleanSku]);
 
   // 3. Ubicaciones físicas en el CAD
   const physicalLocations = useMemo(() => {
+    if (!cleanSku) return [];
     return getArticlePhysicalLocations(cleanSku, branches);
   }, [cleanSku, branches]);
 
   // 4. Requisiciones de compra registradas
   const skuRequisitions = useMemo(() => {
+    if (!cleanSku) return [];
     return requisitions.filter(r => r.articleId?.trim().toUpperCase() === cleanSku);
   }, [requisitions, cleanSku]);
 
   // 5. Movimientos internos de taller / fabricación
   const skuInternalMovements = useMemo(() => {
+    if (!cleanSku) return [];
     return internalMovements.filter(m => m.articleId?.trim().toUpperCase() === cleanSku);
   }, [internalMovements, cleanSku]);
 
   // 6. Proveedor y Cláusulas
-  const providerId = record?.provider || masterArticle?.provider || cleanSku.substring(0, 4);
+  const providerId = record?.provider || masterArticle?.provider || (cleanSku ? cleanSku.substring(0, 4) : '');
   const providerClause = useMemo(() => {
+    if (!providerId) return null;
     return providers.find(p => p.providerId.toUpperCase() === providerId.toUpperCase());
   }, [providers, providerId]);
 
   // 7. En carrito de compras
   const inCart = useMemo(() => {
+    if (!cleanSku) return null;
     return cartItems.find(c => c.id?.trim().toUpperCase() === cleanSku);
   }, [cartItems, cleanSku]);
 
@@ -155,6 +160,8 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
       abcCategory: record?.abcCategory
     });
   };
+
+  if (!articleId) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-150">
