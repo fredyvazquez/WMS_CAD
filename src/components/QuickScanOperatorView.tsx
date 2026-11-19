@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useStore } from '../store/useStore';
 import { CameraScanner } from './CameraScanner';
 import { PickingRouteModal } from './PickingRouteModal';
@@ -6,12 +6,14 @@ import {
   ScanBarcode, CheckCircle2, AlertCircle, 
   Plus, Minus, Smartphone, MapPin, Package, Camera, 
   RotateCcw, History, ArrowRight, Volume2, VolumeX, Printer,
-  Route, Wifi, WifiOff, RefreshCw, ShieldAlert, Download
+  Route, Wifi, WifiOff, RefreshCw, ShieldAlert, Download,
+  ClipboardCheck, ExternalLink, Check, Box
 } from 'lucide-react';
 import { printLocationLabels, downloadLabelsZpl } from '../utils/barcodeGenerator';
 import { DiscrepancyModal } from './DiscrepancyModal';
 import { subscribeDiscrepancyCount, getSyncDiscrepancyCount } from '../utils/offlineQueue';
 import { attachIndustrialScannerListeners, playScanFeedback } from '../utils/industrialScanner';
+import { getArticlePhysicalLocations, type ArticlePhysicalLocation } from '../utils/connectedArticleData';
 import { logger } from '../lib/logger';
 
 interface ScanHistoryItem {
@@ -24,16 +26,22 @@ interface ScanHistoryItem {
   newBalance?: number;
   status: 'SUCCESS' | 'ERROR';
   errorMessage?: string;
+  actionType?: string;
 }
 
 export const QuickScanOperatorView: React.FC = () => {
   const branches = useStore(state => state.branches);
   const articles = useStore(state => state.articles);
+  const activeBranchId = useStore(state => state.activeBranchId);
   const adjustCellStockAtomic = useStore(state => state.adjustCellStockAtomic);
   const offlineQueueCount = useStore(state => state.offlineQueueCount);
   const flushOfflineQueueNow = useStore(state => state.flushOfflineQueueNow);
+  const openArticle360 = useStore(state => state.openArticle360);
 
-  // Workflow steps: 1 = Scan Cell, 2 = Scan Article, 3 = Adjust Quantity
+  // Workflow steps:
+  // 1 = Escanear Artículo (Default: el operador escanea el producto primero)
+  // 2 = Ubicaciones en Bodega & Conteo / Ficha 360°
+  // 3 = Ajuste / Conteo en Celda Seleccionada
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
@@ -42,13 +50,16 @@ export const QuickScanOperatorView: React.FC = () => {
   const [showDiscrepancyModal, setShowDiscrepancyModal] = useState(false);
   const [discrepancyCount, setDiscrepancyCount] = useState(() => getSyncDiscrepancyCount());
 
-  useEffect(() => {
-    const unsub = subscribeDiscrepancyCount(setDiscrepancyCount);
-    return unsub;
-  }, []);
+  // Input del escáner con auto-focus
+  const [scannerInputValue, setScannerInputValue] = useState<string>('');
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Scanned location state
-  const [scannedCellLocation, setScannedCellLocation] = useState<string>('');
+  // Scanned article state
+  const [scannedArticleId, setScannedArticleId] = useState<string>('');
+  const [articleLocations, setArticleLocations] = useState<ArticlePhysicalLocation[]>([]);
+
+  // Selected cell location for quick adjustment or direct count
+  const [selectedLocation, setSelectedLocation] = useState<ArticlePhysicalLocation | null>(null);
   const [resolvedCell, setResolvedCell] = useState<{
     id: string;
     barcode: string;
@@ -56,21 +67,35 @@ export const QuickScanOperatorView: React.FC = () => {
     row: number;
     col: number;
     branchName: string;
+    branchId: string;
+    cellRaw?: any;
   } | null>(null);
 
-  // Scanned article state
-  const [scannedArticleId, setScannedArticleId] = useState<string>('');
+  // Cantidades para ajuste y conteo directo
   const [quantityDelta, setQuantityDelta] = useState<number>(1);
+  const [directCountInput, setDirectCountInput] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   // Camera scanner modal
   const [showCamera, setShowCamera] = useState(false);
-  const [cameraMode, setCameraMode] = useState<'CELL' | 'ARTICLE'>('CELL');
+  const [cameraMode, setCameraMode] = useState<'ARTICLE' | 'CELL'>('ARTICLE');
 
   // History log & scanner diagnostics
   const [history, setHistory] = useState<ScanHistoryItem[]>([]);
   const [lastScanSource, setLastScanSource] = useState<'HID_WEDGE' | 'ZEBRA_DATAWEDGE' | 'SIMULATED' | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeDiscrepancyCount(setDiscrepancyCount);
+    return unsub;
+  }, []);
+
+  // Auto-focus input when returning to step 1
+  useEffect(() => {
+    if (step === 1 && inputRef.current) {
+      inputRef.current.focus();
+    }
+  }, [step]);
 
   // Sound & haptic feedback using unified industrialScanner utility
   const playSound = useCallback((type: 'SUCCESS' | 'ERROR') => {
@@ -82,30 +107,45 @@ export const QuickScanOperatorView: React.FC = () => {
   const currentArticle = useMemo(() => {
     if (!scannedArticleId) return null;
     const clean = scannedArticleId.trim().toUpperCase();
-    return articles.find(a => a.id.trim().toUpperCase() === clean) || {
+    return articles.find(a => 
+      a.id.trim().toUpperCase() === clean || 
+      (a as any).barcode?.trim().toUpperCase() === clean
+    ) || {
       id: clean,
-      description: 'Artículo nuevo / no catalogado',
+      description: 'Artículo escaneado (en catálogo)',
       status: 'ACTIVE' as const,
       stock: {}
     };
   }, [articles, scannedArticleId]);
 
-  // Current stock in the resolved cell for this article
+  // Stock total teórico en catálogo (todas las sucursales)
+  const theoreticalTotalStock = useMemo(() => {
+    if (!currentArticle) return 0;
+    if (typeof currentArticle.stock === 'number') return currentArticle.stock;
+    if (currentArticle.stock && typeof currentArticle.stock === 'object') {
+      return Object.values(currentArticle.stock).reduce((acc: number, val) => acc + (Number(val) || 0), 0);
+    }
+    return 0;
+  }, [currentArticle]);
+
+  // Stock live en la celda actualmente seleccionada
   const currentCellStock = useMemo(() => {
     if (!resolvedCell || !currentArticle) return 0;
+    const clean = currentArticle.id.trim().toUpperCase();
     for (const b of branches) {
-      for (const r of b.rooms) {
-        const scanRacks = [...r.racks, ...r.areas.flatMap(a => a.racks)];
+      for (const r of b.rooms || []) {
+        const scanRacks = [...(r.racks || []), ...(r.areas || []).flatMap(a => a.racks || [])];
         for (const rk of scanRacks) {
-          const c = rk.cells?.find(cl => cl.id === resolvedCell.id || (cl as any).barcode_location === resolvedCell.barcode);
+          const c = rk.cells?.find(cl => cl.id === resolvedCell.id || `${rk.id}-r${cl.row}-c${cl.col}` === resolvedCell.id || (cl as any).barcode_location === resolvedCell.barcode);
           if (c) {
-            if (c.items && c.items.length > 0) {
-              const it = c.items.find(i => i.articleId.trim().toUpperCase() === currentArticle.id.trim().toUpperCase());
+            if (Array.isArray(c.items) && c.items.length > 0) {
+              const it = c.items.find(i => i.articleId.trim().toUpperCase() === clean);
               return it ? it.quantity : 0;
             }
-            if (c.articleId && c.articleId.trim().toUpperCase() === currentArticle.id.trim().toUpperCase()) {
+            if (c.articleId && c.articleId.trim().toUpperCase() === clean) {
               return c.quantity || 0;
             }
+            return 0;
           }
         }
       }
@@ -113,21 +153,52 @@ export const QuickScanOperatorView: React.FC = () => {
     return 0;
   }, [branches, resolvedCell, currentArticle]);
 
+  // Resolver celda desde un ArticlePhysicalLocation
+  const resolveCellFromLocation = useCallback((loc: ArticlePhysicalLocation) => {
+    const branch = branches.find(b => b.id === loc.branchId);
+    if (!branch) return null;
+    for (const r of branch.rooms || []) {
+      const scanRacks = [...(r.racks || []), ...(r.areas || []).flatMap(a => a.racks || [])];
+      for (const rk of scanRacks) {
+        if (rk.id === loc.rackId || rk.name === loc.rackName) {
+          const cell = rk.cells?.find(c => c.row === loc.row && c.col === loc.col);
+          if (cell) {
+            const barcode = (cell as any).barcode_location || `LOC-${branch.id}-${rk.name}-R${cell.row + 1}-C${cell.col + 1}`;
+            const cellId = cell.id || `${rk.id}-r${cell.row}-c${cell.col}`;
+            return {
+              id: cellId,
+              barcode,
+              rackName: rk.name,
+              row: cell.row,
+              col: cell.col,
+              branchName: branch.name,
+              branchId: branch.id,
+              cellRaw: cell
+            };
+          }
+        }
+      }
+    }
+    return null;
+  }, [branches]);
+
   // Resolver celda por código de barras o formato LOC-...
   const resolveLocationBarcode = useCallback((rawCode: string) => {
     const code = rawCode.trim().toUpperCase();
     for (const b of branches) {
-      for (const r of b.rooms) {
-        const scanRacks = [...r.racks, ...r.areas.flatMap(a => a.racks)];
+      for (const r of b.rooms || []) {
+        const scanRacks = [...(r.racks || []), ...(r.areas || []).flatMap(a => a.racks || [])];
         for (const rk of scanRacks) {
           if (!rk.cells) continue;
           for (const c of rk.cells) {
-            const barcode = (c as any).barcode_location || `LOC-${b.id}-${rk.name}-R${c.row}-C${c.col}`;
+            const barcode = (c as any).barcode_location || `LOC-${b.id}-${rk.name}-R${c.row + 1}-C${c.col + 1}`;
             const cellId = c.id || `${rk.id}-r${c.row}-c${c.col}`;
             
             if (
               barcode.toUpperCase() === code || 
               cellId.toUpperCase() === code ||
+              code === `LOC-${b.id}-${rk.name}-R${c.row}-C${c.col}`.toUpperCase() ||
+              code === `${rk.name}-R${c.row + 1}-C${c.col + 1}`.toUpperCase() ||
               code === `${rk.name}-R${c.row}-C${c.col}`.toUpperCase()
             ) {
               return {
@@ -136,7 +207,9 @@ export const QuickScanOperatorView: React.FC = () => {
                 rackName: rk.name,
                 row: c.row,
                 col: c.col,
-                branchName: b.name
+                branchName: b.name,
+                branchId: b.id,
+                cellRaw: c
               };
             }
           }
@@ -146,33 +219,121 @@ export const QuickScanOperatorView: React.FC = () => {
     return null;
   }, [branches]);
 
-  // Procesar código recibido (sea por teclado láser o cámara)
-  const handleBarcodeScanned = useCallback((scannedCode: string) => {
-    const code = scannedCode.trim();
-    if (!code) return;
-
-    if (step === 1) {
-      // Escaneando ubicación
-      const loc = resolveLocationBarcode(code);
-      if (loc) {
-        setResolvedCell(loc);
-        setScannedCellLocation(loc.barcode);
-        setStep(2);
-        setFeedbackMessage({ type: 'success', text: `Ubicación identificada: ${loc.rackName} (F${loc.row + 1}, C${loc.col + 1})` });
-        playSound('SUCCESS');
-      } else {
-        setFeedbackMessage({ type: 'error', text: `Código de celda no reconocido: "${code}"` });
-        playSound('ERROR');
-      }
-    } else if (step === 2 || step === 3) {
-      // Escaneando producto
-      const cleanSku = code.toUpperCase();
-      setScannedArticleId(cleanSku);
+  // Seleccionar una ubicación para conteo / ajuste rápido
+  const handleSelectLocation = useCallback((loc: ArticlePhysicalLocation) => {
+    setSelectedLocation(loc);
+    const resolved = resolveCellFromLocation(loc);
+    if (resolved) {
+      setResolvedCell(resolved);
+      setDirectCountInput(String(loc.quantity || 0));
       setStep(3);
-      setFeedbackMessage({ type: 'success', text: `Producto detectado: ${cleanSku}` });
+      setFeedbackMessage({
+        type: 'info',
+        text: `Celda seleccionada: ${loc.rackName} (F${loc.row + 1}, C${loc.col + 1}) • Saldo actual: ${loc.quantity} pzas.`
+      });
       playSound('SUCCESS');
     }
-  }, [step, resolveLocationBarcode, playSound]);
+  }, [resolveCellFromLocation, playSound]);
+
+  // Procesar código recibido (Láser HID, Zebra DataWedge, Cámara o Input manual)
+  const handleBarcodeScanned = useCallback((scannedCode: string) => {
+    const raw = scannedCode.trim();
+    if (!raw) return;
+
+    // 1. Verificar si es un código de ubicación de celda (ej: LOC-...)
+    const matchedCell = resolveLocationBarcode(raw);
+    if (matchedCell) {
+      setResolvedCell(matchedCell);
+      
+      // Si ya teníamos un artículo escaneado, asociamos la celda y vamos al paso de ajuste
+      if (scannedArticleId) {
+        setStep(3);
+        setFeedbackMessage({
+          type: 'success',
+          text: `Celda destino: ${matchedCell.rackName} (F${matchedCell.row + 1}, C${matchedCell.col + 1}) para ${scannedArticleId}`
+        });
+        playSound('SUCCESS');
+      } else {
+        // Si no había artículo, revisamos qué artículos tiene la celda
+        const cellItems: Array<{ articleId: string; quantity: number }> = [];
+        if (Array.isArray(matchedCell.cellRaw?.items) && matchedCell.cellRaw.items.length > 0) {
+          matchedCell.cellRaw.items.forEach((it: any) => {
+            if (it && it.articleId) cellItems.push({ articleId: it.articleId, quantity: it.quantity || 0 });
+          });
+        } else if (matchedCell.cellRaw?.articleId) {
+          cellItems.push({ articleId: matchedCell.cellRaw.articleId, quantity: matchedCell.cellRaw.quantity || 0 });
+        }
+
+        if (cellItems.length === 1) {
+          // Si tiene exactamente 1 artículo, cargamos ese artículo automáticamente
+          const sku = cellItems[0].articleId.trim().toUpperCase();
+          setScannedArticleId(sku);
+          const locs = getArticlePhysicalLocations(sku, branches);
+          setArticleLocations(locs);
+          setDirectCountInput(String(cellItems[0].quantity || 0));
+          setStep(3);
+          setFeedbackMessage({
+            type: 'success',
+            text: `Celda ${matchedCell.rackName} contiene ${sku} (${cellItems[0].quantity} pzas)`
+          });
+          playSound('SUCCESS');
+        } else {
+          // Múltiples artículos o celda vacía: pedir escanear artículo para operar en esta celda
+          setStep(1);
+          setFeedbackMessage({
+            type: 'info',
+            text: `Ubicación ${matchedCell.rackName} (F${matchedCell.row + 1}, C${matchedCell.col + 1}) identificada. Ahora escanea el artículo.`
+          });
+          playSound('SUCCESS');
+        }
+      }
+      setScannerInputValue('');
+      return;
+    }
+
+    // 2. Flujo principal: Escaneo de Artículo / Producto (SKU o código de barras)
+    const clean = raw.toUpperCase();
+    const matchedArt = articles.find(a => 
+      a.id.trim().toUpperCase() === clean || 
+      (a as any).barcode?.trim().toUpperCase() === clean
+    );
+    const sku = matchedArt ? matchedArt.id : clean;
+
+    setScannedArticleId(sku);
+    const locs = getArticlePhysicalLocations(sku, branches);
+    setArticleLocations(locs);
+
+    // Si tiene ubicaciones en la bodega
+    if (locs.length > 0) {
+      // Filtrar por sucursal activa preferentemente
+      const inCurrentBranch = locs.filter(l => l.branchId === activeBranchId);
+      const targetLoc = inCurrentBranch.length > 0 ? inCurrentBranch[0] : locs[0];
+      
+      setSelectedLocation(targetLoc);
+      const resolved = resolveCellFromLocation(targetLoc);
+      if (resolved) {
+        setResolvedCell(resolved);
+        setDirectCountInput(String(targetLoc.quantity || 0));
+      }
+      
+      setStep(2);
+      setFeedbackMessage({
+        type: 'success',
+        text: `Artículo ${sku} localizado en ${locs.length} celda(s) de almacén.`
+      });
+      playSound('SUCCESS');
+    } else {
+      setSelectedLocation(null);
+      setStep(2);
+      setFeedbackMessage({
+        type: 'info',
+        text: `Artículo ${sku} detectado. No tiene celdas asignadas en los racks de esta sucursal.`
+      });
+      playSound('SUCCESS');
+    }
+
+    setScannerInputValue('');
+  }, [scannedArticleId, resolveLocationBarcode, articles, branches, activeBranchId, resolveCellFromLocation, playSound]);
 
   // Escuchar eventos de escáner industrial (Láser HID Wedge + Intents Zebra DataWedge Android)
   useEffect(() => {
@@ -217,10 +378,10 @@ export const QuickScanOperatorView: React.FC = () => {
     }
   };
 
-  // Ejecutar ajuste atómico en Postgres
-  const handleCommitAdjustment = async (deltaToApply: number) => {
+  // Ejecutar ajuste de stock atómico (delta incremental)
+  const handleCommitAdjustment = async (deltaToApply: number, actionName?: string) => {
     if (!resolvedCell || !scannedArticleId) {
-      setFeedbackMessage({ type: 'error', text: 'Selecciona ubicación y producto primero.' });
+      setFeedbackMessage({ type: 'error', text: 'Selecciona una ubicación y producto primero.' });
       playSound('ERROR');
       return;
     }
@@ -237,13 +398,13 @@ export const QuickScanOperatorView: React.FC = () => {
     setIsSubmitting(true);
     setFeedbackMessage(null);
 
-    const txType = deltaToApply > 0 ? 'SCAN_IN' : 'SCAN_OUT';
+    const txType = actionName || (deltaToApply > 0 ? 'SCAN_IN' : 'SCAN_OUT');
     const res = await adjustCellStockAtomic(
       resolvedCell.id,
       scannedArticleId.trim().toUpperCase(),
       deltaToApply,
       txType,
-      `Pistola Operador - ${resolvedCell.rackName}`
+      `Pistola Operador - ${resolvedCell.rackName} (F${resolvedCell.row + 1}, C${resolvedCell.col + 1})`
     );
 
     setIsSubmitting(false);
@@ -255,7 +416,7 @@ export const QuickScanOperatorView: React.FC = () => {
       if (res.isOffline) {
         setFeedbackMessage({ 
           type: 'info', 
-          text: `⚡ Guardado en COLA OFFLINE (${deltaToApply > 0 ? '+' : ''}${deltaToApply} un.). Se sincronizará automáticamente cuando vuelva la red.` 
+          text: `⚡ Guardado en COLA OFFLINE (${deltaToApply > 0 ? '+' : ''}${deltaToApply} un.). Se sincronizará automáticamente al volver la red.` 
         });
       } else {
         setFeedbackMessage({ 
@@ -264,7 +425,18 @@ export const QuickScanOperatorView: React.FC = () => {
         });
       }
 
-      // Añadir al historial reciente
+      // Actualizar conteo directo
+      setDirectCountInput(String(newBal));
+
+      // Actualizar array de ubicaciones locales de forma reactiva
+      setArticleLocations(prev => prev.map(loc => {
+        if (loc.rackName === resolvedCell.rackName && loc.row === resolvedCell.row && loc.col === resolvedCell.col) {
+          return { ...loc, quantity: newBal };
+        }
+        return loc;
+      }));
+
+      // Añadir al historial reciente de la sesión
       const newHistoryItem: ScanHistoryItem = {
         id: `${Date.now()}`,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -273,11 +445,10 @@ export const QuickScanOperatorView: React.FC = () => {
         articleDescription: currentArticle?.description || 'Artículo',
         delta: deltaToApply,
         newBalance: newBal,
-        status: 'SUCCESS'
+        status: 'SUCCESS',
+        actionType: txType
       };
       setHistory(prev => [newHistoryItem, ...prev.slice(0, 9)]);
-
-      // Mantener la celda pero listo para escanear siguiente SKU o repetir
       setQuantityDelta(1);
     } else {
       playSound('ERROR');
@@ -291,17 +462,62 @@ export const QuickScanOperatorView: React.FC = () => {
     }
   };
 
+  // Conteo Físico Directo en Celda (Fijar saldo exacto contado)
+  const handleDirectCountSubmit = async () => {
+    if (directCountInput === '' || isNaN(Number(directCountInput))) {
+      setFeedbackMessage({ type: 'error', text: 'Ingresa un número válido para el conteo físico.' });
+      return;
+    }
+    const counted = Math.max(0, parseInt(directCountInput, 10));
+    const delta = counted - currentCellStock;
+
+    if (delta === 0) {
+      setFeedbackMessage({ 
+        type: 'info', 
+        text: `El conteo (${counted} pzas) coincide exactamente con el saldo actual en celda. No se requieren ajustes.` 
+      });
+      playSound('SUCCESS');
+      return;
+    }
+
+    await handleCommitAdjustment(delta, 'AUDIT_ADJUST');
+  };
+
+  // Reiniciar flujo para escanear siguiente artículo
   const handleReset = () => {
     setStep(1);
-    setResolvedCell(null);
-    setScannedCellLocation('');
     setScannedArticleId('');
+    setArticleLocations([]);
+    setSelectedLocation(null);
+    setResolvedCell(null);
+    setScannerInputValue('');
+    setDirectCountInput('');
     setQuantityDelta(1);
     setFeedbackMessage(null);
+    if (inputRef.current) {
+      inputRef.current.focus();
+    }
   };
+
+  // Abrir Ficha 360° en la pestaña solicitada
+  const handleOpenArticle360 = (tab: 'SUMMARY' | 'PHYSICAL_COUNT' = 'SUMMARY') => {
+    if (!scannedArticleId) return;
+    openArticle360(scannedArticleId.trim().toUpperCase(), tab);
+  };
+
+  // Ordenar ubicaciones: sucursal activa primero
+  const sortedLocations = useMemo(() => {
+    if (!articleLocations || articleLocations.length === 0) return [];
+    return [...articleLocations].sort((a, b) => {
+      if (a.branchId === activeBranchId && b.branchId !== activeBranchId) return -1;
+      if (a.branchId !== activeBranchId && b.branchId === activeBranchId) return 1;
+      return a.rackName.localeCompare(b.rackName);
+    });
+  }, [articleLocations, activeBranchId]);
 
   return (
     <div className="flex flex-col h-full w-full bg-slate-900 text-white select-none">
+      
       {/* Top Header / Status Bar */}
       <div className="flex items-center justify-between px-4 py-3 bg-slate-950 border-b border-slate-800">
         <div className="flex items-center gap-2">
@@ -387,16 +603,43 @@ export const QuickScanOperatorView: React.FC = () => {
         
         {/* Step Progression Tabs */}
         <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
-          <div className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 ${step === 1 ? 'border-blue-500 bg-blue-600/20 text-blue-300 ring-2 ring-blue-500/30' : resolvedCell ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' : 'border-slate-800 bg-slate-800/40 text-slate-500'}`}>
-            <span className="text-[10px] uppercase tracking-wider">1. Ubicación</span>
-            <MapPin size={16} />
-          </div>
-          <div className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 ${step === 2 ? 'border-blue-500 bg-blue-600/20 text-blue-300 ring-2 ring-blue-500/30' : scannedArticleId ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' : 'border-slate-800 bg-slate-800/40 text-slate-500'}`}>
-            <span className="text-[10px] uppercase tracking-wider">2. Producto</span>
+          <div 
+            onClick={() => { setStep(1); }}
+            className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 cursor-pointer transition-all ${
+              step === 1 
+                ? 'border-blue-500 bg-blue-600/20 text-blue-300 ring-2 ring-blue-500/30' 
+                : scannedArticleId 
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' 
+                : 'border-slate-800 bg-slate-800/40 text-slate-500'
+            }`}
+          >
+            <span className="text-[10px] uppercase tracking-wider">1. Artículo</span>
             <Package size={16} />
           </div>
-          <div className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 ${step === 3 ? 'border-blue-500 bg-blue-600/20 text-blue-300 ring-2 ring-blue-500/30' : 'border-slate-800 bg-slate-800/40 text-slate-500'}`}>
-            <span className="text-[10px] uppercase tracking-wider">3. Ajuste</span>
+
+          <div 
+            onClick={() => { if (scannedArticleId) setStep(2); }}
+            className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 cursor-pointer transition-all ${
+              step === 2 
+                ? 'border-blue-500 bg-blue-600/20 text-blue-300 ring-2 ring-blue-500/30' 
+                : articleLocations.length > 0 
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' 
+                : 'border-slate-800 bg-slate-800/40 text-slate-500'
+            }`}
+          >
+            <span className="text-[10px] uppercase tracking-wider">2. Ubicación</span>
+            <MapPin size={16} />
+          </div>
+
+          <div 
+            onClick={() => { if (selectedLocation) setStep(3); }}
+            className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 cursor-pointer transition-all ${
+              step === 3 
+                ? 'border-blue-500 bg-blue-600/20 text-blue-300 ring-2 ring-blue-500/30' 
+                : 'border-slate-800 bg-slate-800/40 text-slate-500'
+            }`}
+          >
+            <span className="text-[10px] uppercase tracking-wider">3. Conteo / Ajuste</span>
             <ScanBarcode size={16} />
           </div>
         </div>
@@ -413,132 +656,79 @@ export const QuickScanOperatorView: React.FC = () => {
           </div>
         )}
 
-        {/* STEP 1: CELDA / UBICACIÓN */}
-        <div className={`p-4 rounded-2xl border transition-all ${step === 1 ? 'border-blue-500 bg-slate-800/80 shadow-lg' : 'border-slate-800 bg-slate-800/30'}`}>
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
-              <MapPin size={16} className="text-blue-400" />
-              1. Escanear Celda / Ubicación
-            </span>
-            {resolvedCell && (
-              <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                LISTO
-              </span>
-            )}
-          </div>
-
-          {resolvedCell ? (
-            <div className="flex items-center justify-between p-3 bg-slate-900 rounded-xl border border-slate-700">
-              <div>
-                <p className="text-lg font-black text-white">{resolvedCell.rackName}</p>
-                <p className="text-xs text-slate-400">
-                  Fila {resolvedCell.row + 1} • Columna {resolvedCell.col + 1} • {resolvedCell.branchName}
-                </p>
-                <p className="text-[11px] font-mono text-blue-400 mt-0.5">{resolvedCell.barcode}</p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button 
-                  type="button"
-                  onClick={() => {
-                    printLocationLabels([{
-                      barcodeLocation: resolvedCell.barcode,
-                      branchName: resolvedCell.branchName,
-                      rackName: resolvedCell.rackName,
-                      row: resolvedCell.row + 1,
-                      col: resolvedCell.col + 1,
-                      articleId: scannedArticleId || undefined,
-                      articleDescription: currentArticle?.description || undefined,
-                    }]);
-                  }}
-                  className="text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg border border-slate-700 flex items-center gap-1.5 active:scale-95 transition-all shadow-sm"
-                  title="Reimprimir etiqueta térmica con código de barras de esta celda"
-                >
-                  <Printer size={13} className="text-slate-400" />
-                  <span>Etiqueta</span>
-                </button>
-                <button 
-                  type="button"
-                  onClick={() => {
-                    downloadLabelsZpl([{
-                      barcodeLocation: resolvedCell.barcode,
-                      branchName: resolvedCell.branchName,
-                      rackName: resolvedCell.rackName,
-                      row: resolvedCell.row + 1,
-                      col: resolvedCell.col + 1,
-                      articleId: scannedArticleId || undefined,
-                      articleDescription: currentArticle?.description || undefined,
-                    }], `celda_${resolvedCell.rackName}_r${resolvedCell.row + 1}_c${resolvedCell.col + 1}.zpl`);
-                  }}
-                  className="text-xs font-bold text-blue-300 hover:text-white bg-blue-900/40 hover:bg-blue-800/60 px-2.5 py-1.5 rounded-lg border border-blue-700/50 flex items-center gap-1 active:scale-95 transition-all shadow-sm"
-                  title="Descargar archivo ZPL-II para impresora Zebra"
-                >
-                  <Download size={12} />
-                  <span>ZPL</span>
-                </button>
-                <button 
-                  onClick={() => { setStep(1); setResolvedCell(null); }}
-                  className="text-xs font-bold text-blue-400 hover:text-blue-300 p-2"
-                >
-                  Cambiar
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="relative">
-                <input 
-                  type="text" 
-                  placeholder="Escanea o escribe código (ej. R-A1-R0-C0)..."
-                  className="scanner-input w-full p-3.5 bg-slate-950 border border-slate-700 rounded-xl text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  value={scannedCellLocation}
-                  onChange={e => setScannedCellLocation(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') handleBarcodeScanned(scannedCellLocation);
-                  }}
-                  autoFocus
-                />
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleBarcodeScanned(scannedCellLocation)}
-                  className="flex-1 bg-blue-600 hover:bg-blue-500 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
-                >
-                  Confirmar Ubicación
-                  <ArrowRight size={14} />
-                </button>
-                <button
-                  onClick={() => { setCameraMode('CELL'); setShowCamera(true); }}
-                  className="bg-slate-800 hover:bg-slate-700 p-2.5 px-3 rounded-xl border border-slate-700 text-slate-300 flex items-center gap-1 text-xs font-bold"
-                  title="Abrir cámara"
-                >
-                  <Camera size={16} />
-                  Cámara
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* STEP 2: ARTÍCULO / SKU */}
-        <div className={`p-4 rounded-2xl border transition-all ${step === 2 ? 'border-blue-500 bg-slate-800/80 shadow-lg' : 'border-slate-800 bg-slate-800/30'}`}>
+        {/* STEP 1: ESCANEAR ARTÍCULO / PRODUCTO (POR DEFECTO) */}
+        <div className={`p-4 rounded-2xl border transition-all ${step === 1 ? 'border-blue-500 bg-slate-800/80 shadow-lg ring-1 ring-blue-500/40' : 'border-slate-800 bg-slate-800/30'}`}>
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
               <Package size={16} className="text-blue-400" />
-              2. Escanear Producto / SKU
+              1. Escanear Artículo / SKU
             </span>
             {scannedArticleId && (
               <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                SELECCIONADO
+                IDENTIFICADO
               </span>
             )}
           </div>
 
-          {scannedArticleId ? (
-            <div className="p-3 bg-slate-900 rounded-xl border border-slate-700 space-y-1">
-              <div className="flex items-center justify-between">
-                <span className="text-base font-black font-mono text-amber-400">{currentArticle?.id}</span>
-                <div className="flex items-center gap-1.5">
+          <div className="space-y-3">
+            <div className="relative">
+              <input 
+                ref={inputRef}
+                type="text" 
+                placeholder="Escanea con láser o escribe SKU..."
+                className="scanner-input w-full p-3.5 bg-slate-950 border border-slate-700 rounded-xl text-base font-mono font-bold text-amber-300 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                value={scannerInputValue}
+                onChange={e => setScannerInputValue(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') handleBarcodeScanned(scannerInputValue);
+                }}
+                autoFocus
+              />
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                onClick={() => handleBarcodeScanned(scannerInputValue)}
+                disabled={!scannerInputValue.trim()}
+                className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all"
+              >
+                Buscar Ubicación
+                <ArrowRight size={14} />
+              </button>
+              <button
+                onClick={() => { setCameraMode('ARTICLE'); setShowCamera(true); }}
+                className="bg-slate-800 hover:bg-slate-700 p-2.5 px-3 rounded-xl border border-slate-700 text-slate-300 flex items-center gap-1 text-xs font-bold active:scale-95 transition-all"
+                title="Abrir cámara del dispositivo"
+              >
+                <Camera size={16} />
+                Cámara
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* STEP 2 & 3: ARTÍCULO IDENTIFICADO, UBICACIONES Y ACCESO A CONTEO / 360° */}
+        {scannedArticleId && (
+          <div className="space-y-4 animate-in fade-in duration-200">
+            
+            {/* Tarjeta Resumen del Producto */}
+            <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-slate-950 border border-slate-700 shadow-xl space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xl font-black font-mono text-amber-400 tracking-tight">
+                      {currentArticle?.id}
+                    </span>
+                    <span className="text-[10px] font-bold bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full border border-blue-500/30">
+                      Catálogo
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 font-medium mt-1 leading-snug line-clamp-2">
+                    {currentArticle?.description}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1">
                   <button 
                     type="button"
                     onClick={() => {
@@ -549,14 +739,12 @@ export const QuickScanOperatorView: React.FC = () => {
                         description: currentArticle.description,
                         articleId: currentArticle.id,
                         articleDescription: currentArticle.description,
-                        branchName: resolvedCell?.branchName
                       }]);
                     }}
-                    className="text-[11px] font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2 py-1 rounded border border-slate-700 flex items-center gap-1 active:scale-95 transition-all"
+                    className="p-2 text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700"
                     title="Imprimir etiqueta térmica del producto"
                   >
-                    <Printer size={12} />
-                    <span>Etiqueta</span>
+                    <Printer size={15} />
                   </button>
                   <button 
                     type="button"
@@ -568,152 +756,331 @@ export const QuickScanOperatorView: React.FC = () => {
                         description: currentArticle.description,
                         articleId: currentArticle.id,
                         articleDescription: currentArticle.description,
-                        branchName: resolvedCell?.branchName
                       }], `sku_${currentArticle.id}.zpl`);
                     }}
-                    className="text-[11px] font-bold text-blue-300 hover:text-white bg-blue-900/40 hover:bg-blue-800/60 px-2 py-1 rounded border border-blue-700/50 flex items-center gap-1 active:scale-95 transition-all"
+                    className="p-2 text-blue-300 hover:text-white bg-blue-900/40 hover:bg-blue-800/60 rounded-lg border border-blue-700/50"
                     title="Descargar ZPL del SKU"
                   >
-                    <Download size={11} />
-                    <span>ZPL</span>
+                    <Download size={14} />
                   </button>
                   <button 
-                    onClick={() => { setStep(2); setScannedArticleId(''); }}
-                    className="text-xs font-bold text-blue-400 hover:text-blue-300 pl-1"
+                    onClick={handleReset}
+                    className="p-2 text-slate-400 hover:text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 text-xs font-bold"
+                    title="Escanear otro producto"
                   >
-                    Cambiar
+                    <RotateCcw size={15} />
                   </button>
                 </div>
               </div>
-              <p className="text-xs text-slate-300 line-clamp-2">{currentArticle?.description}</p>
-              <div className="flex items-center gap-4 pt-1 text-[11px] text-slate-400">
-                <span>Stock en esta celda: <b className="text-white text-sm">{currentCellStock}</b></span>
-                {currentArticle?.provider && <span>Prov: {currentArticle.provider}</span>}
+
+              {/* Métricas Rápidas de Stock */}
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800 text-xs">
+                <div className="bg-slate-800/40 p-2 rounded-xl border border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Stock Teórico Sistema</span>
+                  <span className="text-base font-black font-mono text-white">{theoreticalTotalStock.toLocaleString()} pzas</span>
+                </div>
+                <div className="bg-slate-800/40 p-2 rounded-xl border border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Celdas en Almacén</span>
+                  <span className="text-base font-black font-mono text-emerald-400">{articleLocations.length} ubicaciones</span>
+                </div>
+              </div>
+
+              {/* BOTONES PRINCIPALES DE ACCIÓN 360° Y CONTEO */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenArticle360('PHYSICAL_COUNT')}
+                  className="p-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl font-black text-xs flex flex-col items-center justify-center gap-1 shadow-lg active:scale-95 transition-all border border-emerald-400/30"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <ClipboardCheck size={16} />
+                    <span className="tracking-wide uppercase">Conteo Físico 360°</span>
+                  </div>
+                  <span className="text-[10px] font-normal text-emerald-100 opacity-90">Auditoría / Comparativa</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenArticle360('SUMMARY')}
+                  className="p-3 bg-slate-800 hover:bg-slate-700 text-blue-300 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-1 border border-blue-500/30 shadow-md active:scale-95 transition-all"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <ExternalLink size={15} />
+                    <span className="tracking-wide uppercase">Ficha 360°</span>
+                  </div>
+                  <span className="text-[10px] font-normal text-slate-400">Kardex, CAD, Fotos</span>
+                </button>
               </div>
             </div>
-          ) : (
-            <div className="space-y-3">
-              <input 
-                type="text" 
-                placeholder="Escanea código de barras del producto..."
-                className="scanner-input w-full p-3.5 bg-slate-950 border border-slate-700 rounded-xl text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                value={scannedArticleId}
-                onChange={e => setScannedArticleId(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') handleBarcodeScanned(scannedArticleId);
-                }}
-                disabled={!resolvedCell}
-              />
 
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleBarcodeScanned(scannedArticleId)}
-                  disabled={!resolvedCell || !scannedArticleId.trim()}
-                  className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
-                >
-                  Confirmar Artículo
-                  <ArrowRight size={14} />
-                </button>
-                <button
-                  onClick={() => { setCameraMode('ARTICLE'); setShowCamera(true); }}
-                  disabled={!resolvedCell}
-                  className="bg-slate-800 hover:bg-slate-700 disabled:opacity-40 p-2.5 px-3 rounded-xl border border-slate-700 text-slate-300 flex items-center gap-1 text-xs font-bold"
-                  title="Abrir cámara"
-                >
-                  <Camera size={16} />
-                  Cámara
-                </button>
+            {/* SECCIÓN 2: UBICACIONES FÍSICAS EN BODEGA */}
+            <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <MapPin size={15} className="text-blue-400" />
+                  Ubicación Física en Racks ({articleLocations.length})
+                </span>
+                {articleLocations.length > 0 && (
+                  <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30 font-bold">
+                    {articleLocations.reduce((sum, l) => sum + (l.quantity || 0), 0)} pzas en racks
+                  </span>
+                )}
               </div>
+
+              {articleLocations.length === 0 ? (
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-2">
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertCircle size={16} className="text-amber-400 shrink-0" />
+                    <span>Artículo sin ubicación en los racks de esta sucursal</span>
+                  </div>
+                  <p className="text-[11px] text-amber-200/80 leading-relaxed">
+                    Este producto no tiene celdas registradas en el plano CAD. Puedes escanear el código de barras de una celda para colocarlo e inventariarlo aquí.
+                  </p>
+                  <div className="pt-1">
+                    <button
+                      onClick={() => { setCameraMode('CELL'); setShowCamera(true); }}
+                      className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all"
+                    >
+                      <Camera size={14} />
+                      Escanear Celda Destino con Cámara
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {sortedLocations.map((loc, idx) => {
+                    const isSelected = selectedLocation?.rackName === loc.rackName && selectedLocation?.row === loc.row && selectedLocation?.col === loc.col;
+                    return (
+                      <div 
+                        key={`${loc.rackId}-${loc.row}-${loc.col}-${idx}`}
+                        className={`p-3.5 rounded-xl border transition-all ${
+                          isSelected 
+                            ? 'bg-blue-900/30 border-blue-500 shadow-md ring-1 ring-blue-500/50' 
+                            : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-base font-black text-white flex items-center gap-1">
+                                <Box size={16} className="text-blue-400" />
+                                {loc.rackName}
+                              </span>
+                              <span className="text-[10px] font-mono bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded">
+                                F{loc.row + 1} • C{loc.col + 1}
+                              </span>
+                              {loc.branchId === activeBranchId && (
+                                <span className="text-[9px] font-bold bg-emerald-500/20 text-emerald-300 px-1.5 py-0.2 rounded border border-emerald-500/30">
+                                  Esta Sucursal
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              {loc.roomName} (Piso {loc.level}) • {loc.branchName}
+                            </p>
+                            <p className="text-[10px] font-mono text-blue-400 mt-0.5">
+                              {loc.cellBarcode || `RACK-${loc.rackName}-R${loc.row + 1}-C${loc.col + 1}`}
+                            </p>
+                          </div>
+
+                          <div className="text-right flex flex-col items-end">
+                            <span className="text-lg font-black font-mono text-emerald-400">
+                              {loc.quantity || 0}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-medium">pzas en celda</span>
+                          </div>
+                        </div>
+
+                        {/* Botón para seleccionar y operar en esta celda */}
+                        <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-800/80">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectLocation(loc)}
+                            className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                              isSelected 
+                                ? 'bg-blue-600 text-white shadow-sm' 
+                                : 'bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700'
+                            }`}
+                          >
+                            {isSelected ? <Check size={14} /> : <ScanBarcode size={14} />}
+                            <span>{isSelected ? 'Celda Activa para Ajuste' : 'Seleccionar para Ajuste / Conteo'}</span>
+                          </button>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                printLocationLabels([{
+                                  barcodeLocation: loc.cellBarcode || `LOC-${loc.branchId}-${loc.rackName}-R${loc.row + 1}-C${loc.col + 1}`,
+                                  branchName: loc.branchName,
+                                  rackName: loc.rackName,
+                                  row: loc.row + 1,
+                                  col: loc.col + 1,
+                                  articleId: scannedArticleId,
+                                  articleDescription: currentArticle?.description,
+                                }]);
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700"
+                              title="Imprimir etiqueta de esta celda"
+                            >
+                              <Printer size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                downloadLabelsZpl([{
+                                  barcodeLocation: loc.cellBarcode || `LOC-${loc.branchId}-${loc.rackName}-R${loc.row + 1}-C${loc.col + 1}`,
+                                  branchName: loc.branchName,
+                                  rackName: loc.rackName,
+                                  row: loc.row + 1,
+                                  col: loc.col + 1,
+                                  articleId: scannedArticleId,
+                                  articleDescription: currentArticle?.description,
+                                }], `celda_${loc.rackName}_r${loc.row + 1}_c${loc.col + 1}.zpl`);
+                              }}
+                              className="p-1.5 text-blue-300 hover:text-white bg-blue-900/40 hover:bg-blue-800/60 rounded-lg border border-blue-700/50"
+                              title="Descargar ZPL de esta celda"
+                            >
+                              <Download size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* STEP 3: ACCIONES RÁPIDAS DE AJUSTE (GRANDES BOTONES TÁCTILES) */}
-        {step === 3 && resolvedCell && scannedArticleId && (
-          <div className="p-4 rounded-2xl border border-blue-500/60 bg-slate-800 shadow-xl space-y-4 animate-fade-in">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
-              <ScanBarcode size={16} className="text-blue-400" />
-              3. Registrar Movimiento Inmediato
-            </span>
+            {/* SECCIÓN 3: CONTEO FÍSICO DIRECTO Y AJUSTE RÁPIDO EN CELDA */}
+            {resolvedCell && (
+              <div className="p-4 rounded-2xl border border-blue-500/60 bg-slate-800 shadow-xl space-y-4 animate-in fade-in duration-200">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                    <ScanBarcode size={16} className="text-blue-400" />
+                    3. Ajuste & Conteo en Celda: {resolvedCell.rackName} (F{resolvedCell.row + 1}, C{resolvedCell.col + 1})
+                  </span>
+                  <span className="text-xs font-mono font-bold text-white bg-slate-900 px-2 py-0.5 rounded border border-slate-700">
+                    Saldo: <strong className="text-emerald-400">{currentCellStock}</strong> pzas
+                  </span>
+                </div>
 
-            {/* Quick Adjustment Grid */}
-            <div className="grid grid-cols-3 gap-2.5">
-              <button 
-                onClick={() => handleCommitAdjustment(1)}
-                disabled={isSubmitting}
-                className="py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 font-black text-lg flex flex-col items-center justify-center gap-0.5 shadow-md"
-              >
-                <span>+1</span>
-                <span className="text-[10px] font-medium opacity-80">Entrada</span>
-              </button>
-              <button 
-                onClick={() => handleCommitAdjustment(5)}
-                disabled={isSubmitting}
-                className="py-4 rounded-xl bg-emerald-700 hover:bg-emerald-600 active:scale-95 font-black text-lg flex flex-col items-center justify-center gap-0.5 shadow-md"
-              >
-                <span>+5</span>
-                <span className="text-[10px] font-medium opacity-80">Caja Chica</span>
-              </button>
-              <button 
-                onClick={() => handleCommitAdjustment(10)}
-                disabled={isSubmitting}
-                className="py-4 rounded-xl bg-emerald-800 hover:bg-emerald-700 active:scale-95 font-black text-lg flex flex-col items-center justify-center gap-0.5 shadow-md"
-              >
-                <span>+10</span>
-                <span className="text-[10px] font-medium opacity-80">Tarima</span>
-              </button>
+                {/* Conteo Físico Directo (Fijar Existencia Observada) */}
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-700/80 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-300 flex items-center gap-1.5">
+                      <ClipboardCheck size={15} className="text-emerald-400" />
+                      Fijar Conteo Físico Real en Celda
+                    </span>
+                    <span className="text-[11px] text-slate-400">Calcula diferencia automática</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input 
+                      type="number"
+                      min="0"
+                      placeholder="Cantidad física contada..."
+                      className="w-36 p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-center font-bold text-base text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      value={directCountInput}
+                      onChange={e => setDirectCountInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleDirectCountSubmit}
+                      disabled={isSubmitting || directCountInput === ''}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all text-white"
+                    >
+                      <Check size={15} />
+                      <span>Establecer Conteo Físico</span>
+                    </button>
+                  </div>
+                </div>
 
-              <button 
-                onClick={() => handleCommitAdjustment(-1)}
-                disabled={isSubmitting || currentCellStock < 1}
-                className="py-4 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-30 active:scale-95 font-black text-lg flex flex-col items-center justify-center gap-0.5 shadow-md"
-              >
-                <span>-1</span>
-                <span className="text-[10px] font-medium opacity-80">Salida</span>
-              </button>
-              <button 
-                onClick={() => handleCommitAdjustment(-5)}
-                disabled={isSubmitting || currentCellStock < 5}
-                className="py-4 rounded-xl bg-red-700 hover:bg-red-600 disabled:opacity-30 active:scale-95 font-black text-lg flex flex-col items-center justify-center gap-0.5 shadow-md"
-              >
-                <span>-5</span>
-                <span className="text-[10px] font-medium opacity-80">Salida x5</span>
-              </button>
-              <button 
-                onClick={() => handleCommitAdjustment(-10)}
-                disabled={isSubmitting || currentCellStock < 10}
-                className="py-4 rounded-xl bg-red-800 hover:bg-red-700 disabled:opacity-30 active:scale-95 font-black text-lg flex flex-col items-center justify-center gap-0.5 shadow-md"
-              >
-                <span>-10</span>
-                <span className="text-[10px] font-medium opacity-80">Salida x10</span>
-              </button>
-            </div>
+                {/* Botones de Ajuste Rápido Táctil */}
+                <div className="space-y-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                    Ajuste Rápido (+ / -)
+                  </span>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <button 
+                      onClick={() => handleCommitAdjustment(1)}
+                      disabled={isSubmitting}
+                      className="py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-md transition-all"
+                    >
+                      <span>+1</span>
+                      <span className="text-[9px] font-medium opacity-80 uppercase">Entrada</span>
+                    </button>
+                    <button 
+                      onClick={() => handleCommitAdjustment(5)}
+                      disabled={isSubmitting}
+                      className="py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 active:scale-95 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-md transition-all"
+                    >
+                      <span>+5</span>
+                      <span className="text-[9px] font-medium opacity-80 uppercase">Caja</span>
+                    </button>
+                    <button 
+                      onClick={() => handleCommitAdjustment(10)}
+                      disabled={isSubmitting}
+                      className="py-3.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 active:scale-95 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-md transition-all"
+                    >
+                      <span>+10</span>
+                      <span className="text-[9px] font-medium opacity-80 uppercase">Tarima</span>
+                    </button>
 
-            {/* Custom Quantity Input */}
-            <div className="pt-2 border-t border-slate-700 flex items-center gap-2">
-              <input 
-                type="number"
-                min="1"
-                placeholder="Cantidad manual..."
-                className="w-28 p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-center font-bold text-base focus:outline-none focus:ring-2 focus:ring-blue-500"
-                value={quantityDelta}
-                onChange={e => setQuantityDelta(Math.max(1, parseInt(e.target.value) || 1))}
-              />
-              <button 
-                onClick={() => handleCommitAdjustment(quantityDelta)}
-                disabled={isSubmitting}
-                className="flex-1 bg-emerald-600 hover:bg-emerald-500 p-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1"
-              >
-                <Plus size={16} /> Entrada ({quantityDelta})
-              </button>
-              <button 
-                onClick={() => handleCommitAdjustment(-quantityDelta)}
-                disabled={isSubmitting || currentCellStock < quantityDelta}
-                className="flex-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-30 p-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1"
-              >
-                <Minus size={16} /> Salida ({quantityDelta})
-              </button>
-            </div>
+                    <button 
+                      onClick={() => handleCommitAdjustment(-1)}
+                      disabled={isSubmitting || currentCellStock < 1}
+                      className="py-3.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-30 active:scale-95 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-md transition-all"
+                    >
+                      <span>-1</span>
+                      <span className="text-[9px] font-medium opacity-80 uppercase">Salida</span>
+                    </button>
+                    <button 
+                      onClick={() => handleCommitAdjustment(-5)}
+                      disabled={isSubmitting || currentCellStock < 5}
+                      className="py-3.5 rounded-xl bg-red-700 hover:bg-red-600 disabled:opacity-30 active:scale-95 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-md transition-all"
+                    >
+                      <span>-5</span>
+                      <span className="text-[9px] font-medium opacity-80 uppercase">Salida x5</span>
+                    </button>
+                    <button 
+                      onClick={() => handleCommitAdjustment(-10)}
+                      disabled={isSubmitting || currentCellStock < 10}
+                      className="py-3.5 rounded-xl bg-red-800 hover:bg-red-700 disabled:opacity-30 active:scale-95 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-md transition-all"
+                    >
+                      <span>-10</span>
+                      <span className="text-[9px] font-medium opacity-80 uppercase">Salida x10</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Custom Quantity Input */}
+                <div className="pt-2 border-t border-slate-700 flex items-center gap-2">
+                  <input 
+                    type="number"
+                    min="1"
+                    placeholder="Cant..."
+                    className="w-24 p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-center font-bold text-base focus:outline-none focus:ring-2 focus:ring-blue-500 text-white"
+                    value={quantityDelta}
+                    onChange={e => setQuantityDelta(Math.max(1, parseInt(e.target.value) || 1))}
+                  />
+                  <button 
+                    onClick={() => handleCommitAdjustment(quantityDelta)}
+                    disabled={isSubmitting}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-500 p-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1 active:scale-95 transition-all"
+                  >
+                    <Plus size={15} /> Entrada ({quantityDelta})
+                  </button>
+                  <button 
+                    onClick={() => handleCommitAdjustment(-quantityDelta)}
+                    disabled={isSubmitting || currentCellStock < quantityDelta}
+                    className="flex-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-30 p-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1 active:scale-95 transition-all"
+                  >
+                    <Minus size={15} /> Salida ({quantityDelta})
+                  </button>
+                </div>
+              </div>
+            )}
+
           </div>
         )}
 
@@ -755,7 +1122,7 @@ export const QuickScanOperatorView: React.FC = () => {
       {/* Camera Scanner Modal */}
       {showCamera && (
         <CameraScanner
-          title={cameraMode === 'CELL' ? "Escanear Código de Celda / Ubicación" : "Escanear Código de Producto / SKU"}
+          title={cameraMode === 'ARTICLE' ? "Escanear Código de Barras / SKU de Producto" : "Escanear Código de Celda / Ubicación"}
           onScan={(code) => {
             setShowCamera(false);
             handleBarcodeScanned(code);

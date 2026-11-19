@@ -93,7 +93,8 @@ interface WMSStore extends LayoutState {
   setUserBranchScope: (branchId: string | null) => void;
   setViewMode: (viewMode: import('../types').ViewMode) => void;
   openedArticle360Id: string | null;
-  openArticle360: (articleId: string) => void;
+  openedArticle360Tab?: 'SUMMARY' | 'CAD' | 'ENGINEERING' | 'REQUISITIONS' | 'MOVEMENTS' | 'PHYSICAL_COUNT' | null;
+  openArticle360: (articleId: string, initialTab?: 'SUMMARY' | 'CAD' | 'ENGINEERING' | 'REQUISITIONS' | 'MOVEMENTS' | 'PHYSICAL_COUNT') => void;
   closeArticle360: () => void;
   targetNavCADLocation: import('../utils/connectedArticleData').ArticlePhysicalLocation | null;
   setTargetNavCADLocation: (loc: import('../utils/connectedArticleData').ArticlePhysicalLocation | null) => void;
@@ -416,8 +417,10 @@ export const useStore = create<WMSStore>()(
   },
   setViewMode: (viewMode: import('../types').ViewMode) => set({ viewMode }),
   openedArticle360Id: null,
-  openArticle360: (openedArticle360Id: string) => set({ openedArticle360Id }),
-  closeArticle360: () => set({ openedArticle360Id: null }),
+  openedArticle360Tab: null,
+  openArticle360: (openedArticle360Id: string, openedArticle360Tab?: 'SUMMARY' | 'CAD' | 'ENGINEERING' | 'REQUISITIONS' | 'MOVEMENTS' | 'PHYSICAL_COUNT') => 
+    set({ openedArticle360Id, openedArticle360Tab: openedArticle360Tab || 'SUMMARY' }),
+  closeArticle360: () => set({ openedArticle360Id: null, openedArticle360Tab: null }),
   targetNavCADLocation: null,
   setTargetNavCADLocation: (targetNavCADLocation) => set({ targetNavCADLocation }),
   setCurrentUserRole: (role) => set({ currentUserRole: role }),

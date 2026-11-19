@@ -29,6 +29,7 @@ interface Article360ModalProps {
 
 export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCAD }) => {
   const articleId = useStore(state => state.openedArticle360Id);
+  const openedArticle360Tab = useStore(state => state.openedArticle360Tab);
   const closeArticle360 = useStore(state => state.closeArticle360);
   const articles = useStore(state => state.articles);
   const branches = useStore(state => state.branches);
@@ -81,14 +82,14 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
     syncLocalMetadataToCloud().catch(() => {});
   }, []);
 
-  // Limpiar estados al cambiar de artículo
+  // Limpiar estados al cambiar de artículo o pestaña inicial
   useEffect(() => {
-    setActiveTab('SUMMARY');
+    setActiveTab(openedArticle360Tab || 'SUMMARY');
     setShowPhotoModal(false);
     setShowGalleryModal(false);
     setGalleryIndex(0);
     setAuditSuccessMessage(null);
-  }, [articleId]);
+  }, [articleId, openedArticle360Tab]);
 
   // Cargar movimientos de Kardex para este SKU específico
   useEffect(() => {
