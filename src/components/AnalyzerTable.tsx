@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { useStore } from '../store/useStore';
+import { getEffectiveStock } from '../utils/inventoryCalculations';
 import { 
   Search, AlertTriangle, ArrowDownUp, Info, 
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, 
@@ -67,15 +68,16 @@ export const AnalyzerTable: React.FC = () => {
         return false;
       }
 
+      const effectiveStock = getEffectiveStock(r);
       if (statusFilter === 'LOW_STOCK') {
-        const isLowStock = r.theoreticalStock <= r.reorderPoint && r.reorderPoint > 0;
+        const isLowStock = effectiveStock <= r.reorderPoint && r.reorderPoint > 0;
         if (!isLowStock) return false;
       } else if (statusFilter === 'OVERSTOCK') {
-        const isOverstock = r.theoreticalStock > r.maxStock && r.maxStock > 0;
+        const isOverstock = effectiveStock > r.maxStock && r.maxStock > 0;
         if (!isOverstock) return false;
       } else if (statusFilter === 'NORMAL') {
-        const isLowStock = r.theoreticalStock <= r.reorderPoint && r.reorderPoint > 0;
-        const isOverstock = r.theoreticalStock > r.maxStock && r.maxStock > 0;
+        const isLowStock = effectiveStock <= r.reorderPoint && r.reorderPoint > 0;
+        const isOverstock = effectiveStock > r.maxStock && r.maxStock > 0;
         if (isLowStock || isOverstock) return false;
       }
 
@@ -87,9 +89,11 @@ export const AnalyzerTable: React.FC = () => {
       let valB: any;
 
       if (sortField === 'overstockValue') {
-        const overQtyA = Math.max(0, a.theoreticalStock - a.maxStock);
+        const effA = getEffectiveStock(a);
+        const overQtyA = Math.max(0, effA - a.maxStock);
         valA = overQtyA * a.unitCost;
-        const overQtyB = Math.max(0, b.theoreticalStock - b.maxStock);
+        const effB = getEffectiveStock(b);
+        const overQtyB = Math.max(0, effB - b.maxStock);
         valB = overQtyB * b.unitCost;
       } else {
         valA = a[sortField];
@@ -362,10 +366,11 @@ export const AnalyzerTable: React.FC = () => {
             ) : (
               paginatedRecords.map(record => {
                 // Visual indicators
-                const isOverstock = record.theoreticalStock > record.maxStock && record.maxStock > 0;
-                const isLowStock = record.theoreticalStock <= record.reorderPoint && record.reorderPoint > 0;
+                const effectiveStock = getEffectiveStock(record);
+                const isOverstock = effectiveStock > record.maxStock && record.maxStock > 0;
+                const isLowStock = effectiveStock <= record.reorderPoint && record.reorderPoint > 0;
                 
-                const overstockQty = Math.max(0, record.theoreticalStock - record.maxStock);
+                const overstockQty = Math.max(0, effectiveStock - record.maxStock);
                 const overstockValue = overstockQty * record.unitCost;
 
                 let rowClass = "hover:bg-slate-50 transition-colors ";

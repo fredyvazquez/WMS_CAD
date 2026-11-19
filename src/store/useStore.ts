@@ -11,10 +11,14 @@ import {
   broadcastCloudSyncNotify 
 } from '../lib/realtime';
 import { enqueueOfflineTransaction, flushOfflineQueue, getPendingOfflineQueue, recordLocalTransaction } from '../utils/offlineQueue';
+import { logger } from '../lib/logger';
 
 // Track the baseline state when we load from cloud so we can merge smartly
 let baselineState: { branches: Branch[], articles: Article[] } | null = null;
 let lastLoadedUpdatedAt: string | null = null;
+
+export const getLastLoadedUpdatedAt = () => lastLoadedUpdatedAt;
+export const getBaselineBranches = () => baselineState?.branches || null;
 
 
 interface WMSStore extends LayoutState {
@@ -83,6 +87,7 @@ interface WMSStore extends LayoutState {
   applyRackMutation: (payload: any) => void;
   adjustCellStockAtomic: (cellId: string, articleId: string, delta: number, type?: string, notes?: string) => Promise<{ success: boolean; error?: string; newQuantity?: number; isOffline?: boolean }>;
   transferCellStockAtomic: (sourceCellId: string, targetCellId: string, articleId: string, quantity: number, notes?: string) => Promise<{ success: boolean; error?: string; sourceNewQty?: number; targetNewQty?: number }>;
+  searchRemoteArticles: (query: string, limit?: number, offset?: number, status?: string) => Promise<{ items: Article[]; total: number }>;
   searchQuery: string;
   setCurrentUserRole: (role: import('../types').UserRole) => void;
   setUserBranchScope: (branchId: string | null) => void;
@@ -95,6 +100,8 @@ interface WMSStore extends LayoutState {
   approvedMultiLocations: Record<string, { approvedAt: string; approvedBy?: string }>;
   toggleApproveMultiLocation: (branchId: string, articleId: string) => void;
   isMultiLocationApproved: (branchId: string, articleId: string) => boolean;
+  consolidateSyncStatus: () => void;
+  getPendingDiffDetails: () => import('../types').PendingSyncAnalysis;
 }
 
 const mockBranch: Branch = {
@@ -141,6 +148,52 @@ export const scheduleAutoSave = (delayMs: number = 1200) => {
       console.warn('⚡ [AutoSave] Error en guardado automático debounced:', err);
     });
   }, delayMs);
+};
+
+/**
+ * Sanitiza y desduplica la estructura CAD de sucursales:
+ * Garantiza estrictamente que un rack asignado a un Área NO aparezca también como rack huérfano en la Habitación,
+ * y que ningún rack tenga identificador duplicado.
+ */
+export const sanitizeBranches = (branches: Branch[]): Branch[] => {
+  if (!Array.isArray(branches)) return [];
+  return branches.map(branch => ({
+    ...branch,
+    rooms: (branch.rooms || []).map(room => {
+      const areaRackIds = new Set<string>();
+      const sanitizedAreas = (room.areas || []).map(area => {
+        const uniqueAreaRacks: Rack[] = [];
+        const seenInArea = new Set<string>();
+        for (const rack of (area.racks || [])) {
+          if (rack && rack.id && !seenInArea.has(rack.id)) {
+            seenInArea.add(rack.id);
+            areaRackIds.add(rack.id);
+            uniqueAreaRacks.push(rack);
+          }
+        }
+        return {
+          ...area,
+          racks: uniqueAreaRacks
+        };
+      });
+
+      // Racks directos de habitación: EXCLUIR cualquier rack que ya esté en un área o repetido en la habitación
+      const uniqueRoomRacks: Rack[] = [];
+      const seenInRoom = new Set<string>();
+      for (const rack of (room.racks || [])) {
+        if (rack && rack.id && !areaRackIds.has(rack.id) && !seenInRoom.has(rack.id)) {
+          seenInRoom.add(rack.id);
+          uniqueRoomRacks.push(rack);
+        }
+      }
+
+      return {
+        ...room,
+        areas: sanitizedAreas,
+        racks: uniqueRoomRacks
+      };
+    })
+  }));
 };
 
 export const useStore = create<WMSStore>()(
@@ -232,6 +285,134 @@ export const useStore = create<WMSStore>()(
     return await flushOfflineQueue((tx, newQty) => {
       useStore.getState().applyCellInventoryDelta(tx.cellId, tx.articleId, newQty);
     });
+  },
+  consolidateSyncStatus: () => {
+    set({ hasPendingLocalChanges: false, syncStatus: 'saved', lastSyncError: null });
+    console.log('⚡ [useStore] Estado de sincronización consolidado al día.');
+  },
+  getPendingDiffDetails: (): import('../types').PendingSyncAnalysis => {
+    const state = get();
+    const baseRacksMap = new Map<string, { rack: Rack; branchName: string; roomName: string; areaName?: string }>();
+    if (baselineState && baselineState.branches) {
+      for (const b of baselineState.branches) {
+        for (const rm of (b.rooms || [])) {
+          for (const rk of (rm.racks || [])) {
+            baseRacksMap.set(rk.id, { rack: rk, branchName: b.name, roomName: rm.name });
+          }
+          for (const ar of (rm.areas || [])) {
+            for (const rk of (ar.racks || [])) {
+              baseRacksMap.set(rk.id, { rack: rk, branchName: b.name, roomName: rm.name, areaName: ar.name });
+            }
+          }
+        }
+      }
+    }
+
+    const modifiedRacks: import('../types').PendingRackDiff[] = [];
+    let totalRacksCount = 0;
+    let totalCellsCount = 0;
+    const currentRackIds = new Set<string>();
+
+    for (const b of state.branches) {
+      for (const rm of (b.rooms || [])) {
+        const checkRack = (rk: Rack, areaName?: string) => {
+          totalRacksCount++;
+          totalCellsCount += (rk.cells ? rk.cells.length : (rk.rows * rk.cols));
+          currentRackIds.add(rk.id);
+
+          const base = baseRacksMap.get(rk.id);
+          if (!base) {
+            modifiedRacks.push({
+              id: rk.id,
+              name: rk.name,
+              branchName: b.name,
+              roomName: rm.name,
+              areaName,
+              changeType: 'ADDED',
+              details: `Nuevo rack añadido en (${Math.round(rk.x)}, ${Math.round(rk.y)})`
+            });
+          } else {
+            const baseRk = base.rack;
+            const posChanged = Math.round(baseRk.x) !== Math.round(rk.x) || 
+                               Math.round(baseRk.y) !== Math.round(rk.y) || 
+                               (baseRk.rotation || 0) !== (rk.rotation || 0);
+            if (posChanged) {
+              modifiedRacks.push({
+                id: rk.id,
+                name: rk.name,
+                branchName: b.name,
+                roomName: rm.name,
+                areaName,
+                changeType: 'MOVED',
+                details: `Posición movida de (${Math.round(baseRk.x)}, ${Math.round(baseRk.y)}) a (${Math.round(rk.x)}, ${Math.round(rk.y)})`
+              });
+            } else if (baseRk.rows !== rk.rows || baseRk.cols !== rk.cols || baseRk.width !== rk.width || baseRk.height !== rk.height || baseRk.color !== rk.color) {
+              modifiedRacks.push({
+                id: rk.id,
+                name: rk.name,
+                branchName: b.name,
+                roomName: rm.name,
+                areaName,
+                changeType: 'PROPERTIES',
+                details: `Propiedades o dimensiones alteradas (${rk.rows}x${rk.cols})`
+              });
+            } else if (JSON.stringify(baseRk.cells || []) !== JSON.stringify(rk.cells || [])) {
+              modifiedRacks.push({
+                id: rk.id,
+                name: rk.name,
+                branchName: b.name,
+                roomName: rm.name,
+                areaName,
+                changeType: 'CELLS_MODIFIED',
+                details: 'Asignaciones de artículos o stock en celdas modificadas'
+              });
+            }
+          }
+        };
+
+        for (const rk of (rm.racks || [])) {
+          checkRack(rk);
+        }
+        for (const ar of (rm.areas || [])) {
+          for (const rk of (ar.racks || [])) {
+            checkRack(rk, ar.name);
+          }
+        }
+      }
+    }
+
+    baseRacksMap.forEach((base, id) => {
+      if (!currentRackIds.has(id)) {
+        modifiedRacks.push({
+          id,
+          name: base.rack.name,
+          branchName: base.branchName,
+          roomName: base.roomName,
+          areaName: base.areaName,
+          changeType: 'PROPERTIES',
+          details: 'Rack eliminado del plano local'
+        });
+      }
+    });
+
+    const offlineTransactions = getPendingOfflineQueue();
+    const offlineTxCount = offlineTransactions.length;
+    const isIdenticalToBaseline = modifiedRacks.length === 0 && offlineTxCount === 0;
+
+    return {
+      hasPendingLocalChanges: state.hasPendingLocalChanges,
+      syncStatus: state.syncStatus,
+      lastSyncError: state.lastSyncError,
+      lastLoadedUpdatedAt,
+      modifiedRacks,
+      offlineTxCount,
+      offlineTransactions,
+      isIdenticalToBaseline,
+      totalArticlesCount: state.articles.length,
+      totalRacksCount,
+      totalCellsCount,
+      totalBranchesCount: state.branches.length
+    };
   },
   setViewMode: (viewMode: import('../types').ViewMode) => set({ viewMode }),
   openedArticle360Id: null,
@@ -647,6 +828,28 @@ export const useStore = create<WMSStore>()(
       room.racks.push(newRack);
       scheduleAutoSave();
       broadcastRackMutation({ type: 'ADD', rackId: newRack.id, branchId, roomId, rack: newRack });
+      if (supabase) {
+        Promise.resolve(
+          supabase.rpc('create_rack_atomic', {
+            p_rack_id: newRack.id,
+            p_room_id: roomId,
+            p_name: newRack.name,
+            p_x: newRack.x,
+            p_y: newRack.y,
+            p_rotation: newRack.rotation,
+            p_width: newRack.width,
+            p_depth: newRack.depth,
+            p_height: newRack.height,
+            p_rows: newRack.rows,
+            p_cols: newRack.cols
+          })
+        )
+          .then(({ data, error }) => {
+            if (error) console.warn('⚡ [addRack] Advertencia create_rack_atomic:', error.message);
+            else if (data && !data.success) console.warn('⚡ [addRack] Advertencia:', data.error);
+          })
+          .catch((err: any) => console.warn('⚡ [addRack] Excepción create_rack_atomic:', err));
+      }
       return { branches: newBranches, selectedShapeId: newRack.id };
     }
     return state;
@@ -664,9 +867,29 @@ export const useStore = create<WMSStore>()(
         }
         if (rack) {
           Object.assign(rack, updates);
-          scheduleAutoSave();
           broadcastRackMutation({ type: 'PROPERTIES', rackId, updates });
-          if (updates.notes === undefined || updates.notes === '') {
+          if (supabase) {
+            Promise.resolve(
+              supabase.rpc('update_rack_properties_atomic', {
+                p_rack_id: rackId,
+                p_name: updates.name !== undefined ? updates.name : null,
+                p_color: updates.color !== undefined ? updates.color : null,
+                p_is_locked: updates.isLocked !== undefined ? updates.isLocked : null,
+                p_notes: 'notes' in updates ? (updates.notes ?? '') : null,
+                p_width: updates.width !== undefined ? updates.width : null,
+                p_depth: updates.depth !== undefined ? updates.depth : null,
+                p_height: updates.height !== undefined ? updates.height : null,
+                p_rows: updates.rows !== undefined ? updates.rows : null,
+                p_cols: updates.cols !== undefined ? updates.cols : null
+              })
+            )
+              .then(({ error }) => {
+                if (error) console.warn('⚡ [updateRackProperties] Advertencia atomic update:', error.message);
+              })
+              .catch((err: any) => console.warn('⚡ [updateRackProperties] Advertencia atomic update:', err));
+          }
+          scheduleAutoSave();
+          if ('notes' in updates && (updates.notes === undefined || updates.notes === '')) {
             delete rack.notes;
           }
           return { branches: newBranches };
@@ -694,8 +917,18 @@ export const useStore = create<WMSStore>()(
       rack.x = x;
       rack.y = y;
       rack.rotation = rotation;
-      scheduleAutoSave();
       broadcastRackMutation({ type: 'MOVE', rackId, branchId, roomId, areaId, x, y, rotation });
+      if (supabase) {
+        Promise.resolve(
+          supabase.rpc('update_rack_position_atomic', {
+            p_rack_id: rackId,
+            p_x: x,
+            p_y: y,
+            p_rotation: rotation
+          })
+        ).catch((err: any) => console.warn('⚡ [updateRackPosition] Advertencia atomic update:', err));
+      }
+      scheduleAutoSave();
     }
     
     return { branches: newBranches };
@@ -881,6 +1114,19 @@ export const useStore = create<WMSStore>()(
   deleteRack: (rackId) => set((state) => {
     scheduleAutoSave();
     broadcastRackMutation({ type: 'DELETE', rackId });
+    if (supabase) {
+      Promise.resolve(
+        supabase.rpc('delete_rack_atomic', {
+          p_rack_id: rackId,
+          p_force: true
+        })
+      )
+        .then(({ data, error }) => {
+          if (error) console.warn('⚡ [deleteRack] Advertencia delete_rack_atomic:', error.message);
+          else if (data && !data.success) console.warn('⚡ [deleteRack] Advertencia:', data.error);
+        })
+        .catch((err: any) => console.warn('⚡ [deleteRack] Excepción delete_rack_atomic:', err));
+    }
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -971,19 +1217,21 @@ export const useStore = create<WMSStore>()(
       }
     }
 
+    const sanitizedRemote = sanitizeBranches(remoteBranches);
+
     if (state.hasPendingLocalChanges || state.syncStatus === 'saving') {
       console.log('⚡ [Realtime] Integrando cambios remotos recibidos vía WebSocket...');
       const baseline = baselineState || { branches: [], articles: [] };
-      const mergedBranches = threeWayMerge(baseline.branches, remoteBranches, state.branches);
+      const mergedBranches = sanitizeBranches(threeWayMerge(baseline.branches, sanitizedRemote, state.branches));
       set({ branches: mergedBranches, articles: finalArticles });
     } else {
       console.log('⚡ [Realtime] Aplicando estado remoto actualizado vía WebSocket.');
       baselineState = JSON.parse(JSON.stringify({ 
-        branches: remoteBranches, 
+        branches: sanitizedRemote, 
         articles: finalArticles 
       }));
       set({ 
-        branches: remoteBranches, 
+        branches: sanitizedRemote, 
         articles: finalArticles 
       });
     }
@@ -1316,12 +1564,48 @@ export const useStore = create<WMSStore>()(
       return { success: false, error: err?.message || 'Error inesperado durante la transferencia.' };
     }
   },
+  searchRemoteArticles: async (query: string, limit = 50, offset = 0, status?: string): Promise<{ items: Article[]; total: number }> => {
+    if (!supabase) {
+      const q = query.trim().toUpperCase();
+      const all = useStore.getState().articles;
+      const filtered = all.filter(a => !q || a.id.toUpperCase().includes(q) || (a.description || '').toUpperCase().includes(q));
+      return { items: filtered.slice(offset, offset + limit), total: filtered.length };
+    }
+    try {
+      const { data, error } = await supabase.rpc('search_articles', {
+        p_query: query || null,
+        p_limit: limit,
+        p_offset: offset,
+        p_status: status || null
+      });
+      if (!error && Array.isArray(data)) {
+        const total = data.length > 0 && data[0].total_count ? Number(data[0].total_count) : (data.length > 0 ? 50 : 0);
+        const items: Article[] = data.map((d: any) => ({
+          id: d.id,
+          description: d.description,
+          provider: d.provider,
+          category: d.category,
+          materialType: d.material_type,
+          unitCost: Number(d.unit_cost) || 0,
+          status: d.status,
+          stock: {}
+        }));
+        return { items, total };
+      }
+      if (error) {
+        console.warn('⚡ [searchRemoteArticles] Error RPC:', error.message);
+      }
+    } catch (e: any) {
+      console.warn('⚡ [searchRemoteArticles] Excepción:', e?.message || e);
+    }
+    return { items: [], total: 0 };
+  },
   saveToCloud: async (): Promise<{ success: boolean; error?: string }> => {
     set({ syncStatus: 'saving', lastSyncError: null });
     try {
       const state = useStore.getState();
       
-      let finalBranches = state.branches;
+      let finalBranches = sanitizeBranches(state.branches);
       let finalArticles = state.articles;
 
       if (!supabase) {
@@ -1365,7 +1649,7 @@ export const useStore = create<WMSStore>()(
 
       if (cloudState) {
         const baseline = baselineState || { branches: [], articles: [] };
-        finalBranches = threeWayMerge(baseline.branches, cloudState.branches || [], state.branches);
+        finalBranches = sanitizeBranches(threeWayMerge(baseline.branches, cloudState.branches || [], state.branches));
         
         // Smart catalog preservation: Never let threeWayMerge prune master catalog!
         const cloudArticles: any[] = Array.isArray(cloudState.articles) ? cloudState.articles : [];
@@ -1423,6 +1707,8 @@ export const useStore = create<WMSStore>()(
           provider: a.provider
         }));
 
+      finalBranches = sanitizeBranches(finalBranches);
+
       const payload = {
         branches: finalBranches,
         articles: articlesToSync,
@@ -1437,6 +1723,22 @@ export const useStore = create<WMSStore>()(
           .upsert({ id: 'default-layout', state: payload });
         if (error) throw error;
       }, 3, 1500);
+
+      // Sincronizar estructura relacional normalizada en PostgreSQL si es ADMIN
+      if (state.currentUserRole === 'ADMIN') {
+        try {
+          const { data: syncData, error: syncError } = await supabase.rpc('sync_cad_layout_atomic', {
+            p_branches: finalBranches
+          });
+          if (syncError) {
+            console.warn('⚡ [saveToCloud] Advertencia sync_cad_layout_atomic:', syncError.message);
+          } else if (syncData && syncData.success) {
+            console.log(`⚡ [saveToCloud] Estructura CAD sincronizada en Postgres: ${syncData.racks_processed} racks, ${syncData.cells_processed} celdas.`);
+          }
+        } catch (syncEx) {
+          console.warn('⚡ [saveToCloud] Error sincronizando estructura CAD relacional:', syncEx);
+        }
+      }
       
       // Update baseline after successful save
       baselineState = JSON.parse(JSON.stringify({ branches: finalBranches, articles: finalArticles }));
@@ -1463,6 +1765,7 @@ export const useStore = create<WMSStore>()(
     } catch (e: any) {
       const errMsg = e?.message || e?.error_description || (typeof e === 'string' ? e : 'Error al conectar con la base de datos');
       console.error('⚡ [saveToCloud] Fallo definitivo al guardar:', errMsg, e);
+      logger.error('INVENTORY_SYNC', `Fallo definitivo al guardar en base de datos: ${errMsg}`, { syncStatus: 'error' }, e instanceof Error ? e : undefined);
       set({ syncStatus: 'error', lastSyncError: errMsg });
       return { success: false, error: errMsg };
     }
@@ -1579,30 +1882,45 @@ export const useStore = create<WMSStore>()(
               name: b.name,
               width: Number(b.width) || 2000,
               height: Number(b.height) || 1500,
-              rooms: (b.rooms || []).map((r: any) => ({
-                id: r.id,
-                name: r.name,
-                level: Number(r.level) || 0,
-                x: Number(r.x) || 0,
-                y: Number(r.y) || 0,
-                width: Number(r.width) || 1000,
-                height: Number(r.height) || 800,
-                color: r.color,
-                isLocked: r.is_locked,
-                areas: (r.areas || []).map((a: any) => ({
-                  id: a.id,
-                  name: a.name,
-                  x: Number(a.x) || 0,
-                  y: Number(a.y) || 0,
-                  width: Number(a.width) || 400,
-                  height: Number(a.height) || 300,
-                  color: a.color || 'rgba(255, 255, 0, 0.2)',
-                  isLocked: a.is_locked,
-                  racks: (a.racks || []).map(mapRack)
-                })),
-                racks: (r.racks || []).map(mapRack)
-              }))
+              rooms: (b.rooms || []).map((r: any) => {
+                const areaRackIds = new Set<string>();
+                const areas = (r.areas || []).map((a: any) => {
+                  const areaRacks = (a.racks || []).map(mapRack);
+                  areaRacks.forEach((rk: Rack) => areaRackIds.add(rk.id));
+                  return {
+                    id: a.id,
+                    name: a.name,
+                    x: Number(a.x) || 0,
+                    y: Number(a.y) || 0,
+                    width: Number(a.width) || 400,
+                    height: Number(a.height) || 300,
+                    color: a.color || 'rgba(255, 255, 0, 0.2)',
+                    isLocked: a.is_locked,
+                    racks: areaRacks
+                  };
+                });
+
+                // Racks directos de habitación: EXCLUIR los que pertenecen a un área
+                const roomRacks = (r.racks || [])
+                  .filter((rk: any) => !areaRackIds.has(rk.id))
+                  .map(mapRack);
+
+                return {
+                  id: r.id,
+                  name: r.name,
+                  level: Number(r.level) || 0,
+                  x: Number(r.x) || 0,
+                  y: Number(r.y) || 0,
+                  width: Number(r.width) || 1000,
+                  height: Number(r.height) || 800,
+                  color: r.color,
+                  isLocked: r.is_locked,
+                  areas,
+                  racks: roomRacks
+                };
+              })
             }));
+            loadedBranches = sanitizeBranches(loadedBranches);
 
             loadedFromRelational = true;
           }
@@ -1629,7 +1947,7 @@ export const useStore = create<WMSStore>()(
             return { success: true };
           }
           lastLoadedUpdatedAt = remoteUpdatedAt || null;
-          loadedBranches = data.state.branches || [];
+          loadedBranches = sanitizeBranches(data.state.branches || []);
           loadedArticles = data.state.articles || [];
           if (data.state.approvedMultiLocations) {
             set({ approvedMultiLocations: data.state.approvedMultiLocations });
@@ -1655,9 +1973,10 @@ export const useStore = create<WMSStore>()(
           // Load master catalog if memory was empty or partial
           try {
             let res: Response | null = null;
-            for (const p of ['/catalog.json', './catalog.json', 'catalog.json']) {
+            const bust = Date.now();
+            for (const p of [`/catalog.json?v=${bust}`, `./catalog.json?v=${bust}`, `catalog.json?v=${bust}`]) {
               try {
-                const r = await fetch(p);
+                const r = await fetch(p, { cache: 'no-cache' });
                 if (r.ok) { res = r; break; }
               } catch { /* next */ }
             }
@@ -1702,13 +2021,13 @@ export const useStore = create<WMSStore>()(
         const currentBranches = useStore.getState().branches;
         const currentHasPending = useStore.getState().hasPendingLocalChanges;
 
-        let finalBranchesToSet = loadedBranches;
+        let finalBranchesToSet = sanitizeBranches(loadedBranches);
 
         // PROTECT LOCAL CHANGES: If current local branches have edits not yet in cloud, merge them!
         if (currentBranches && currentBranches.length > 0 && !options?.force) {
           const baseline = baselineState?.branches || loadedBranches;
           // Merge local modifications against loaded branches
-          const merged = threeWayMerge(baseline, loadedBranches, currentBranches);
+          const merged = sanitizeBranches(threeWayMerge(baseline, loadedBranches, currentBranches));
           
           const hasLocalDifference = JSON.stringify(merged) !== JSON.stringify(loadedBranches);
           if (hasLocalDifference || currentHasPending) {
@@ -1733,6 +2052,7 @@ export const useStore = create<WMSStore>()(
     } catch (e: any) {
       const errMsg = e?.message || 'Error al conectar con la base de datos';
       console.error('[loadFromCloud] Error:', errMsg, e);
+      logger.error('INVENTORY_LOAD', `Error cargando layout/catálogo de la base de datos: ${errMsg}`, {}, e instanceof Error ? e : undefined);
       set({ lastSyncError: errMsg });
       return { success: false, error: errMsg };
     }
@@ -1740,9 +2060,10 @@ export const useStore = create<WMSStore>()(
   loadCatalog: async () => {
     try {
       let res: Response | null = null;
-      for (const p of ['/catalog.json', './catalog.json', 'catalog.json']) {
+      const bust = Date.now();
+      for (const p of [`/catalog.json?v=${bust}`, `./catalog.json?v=${bust}`, `catalog.json?v=${bust}`]) {
         try {
-          const r = await fetch(p);
+          const r = await fetch(p, { cache: 'no-cache' });
           if (r.ok) { res = r; break; }
         } catch { /* next */ }
       }
@@ -1775,6 +2096,8 @@ export const useStore = create<WMSStore>()(
                 prices: item.prices || existing.prices,
                 unit: item.unit || existing.unit,
                 providerSku: item.providerSku || existing.providerSku,
+                currencySale: item.currencySale || existing.currencySale,
+                currencyCost: item.currencyCost || existing.currencyCost,
               };
             }
             return item;
@@ -1803,8 +2126,9 @@ export const useStore = create<WMSStore>()(
           } catch { /* next */ }
         }
         if (layoutRes && layoutRes.ok) {
-          const layoutBranches = await layoutRes.json();
-          if (Array.isArray(layoutBranches) && layoutBranches.length > 0) {
+          const rawBranches = await layoutRes.json();
+          if (Array.isArray(rawBranches) && rawBranches.length > 0) {
+            const layoutBranches = sanitizeBranches(rawBranches);
             set({ 
               branches: layoutBranches,
               activeBranchId: layoutBranches[0].id,
@@ -1820,6 +2144,11 @@ export const useStore = create<WMSStore>()(
   }),
   {
     name: 'wms-cad-storage',
+    onRehydrateStorage: () => (state) => {
+      if (state && Array.isArray(state.branches)) {
+        state.branches = sanitizeBranches(state.branches);
+      }
+    },
     partialize: (state) => ({
       branches: state.branches,
       hasPendingLocalChanges: state.hasPendingLocalChanges,

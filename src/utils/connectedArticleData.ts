@@ -1,4 +1,5 @@
 import type { Branch, CellItem, Article, InventoryRecord, RequisitionRecord, InternalMovementRecord } from '../types';
+import { getEffectiveStock } from './inventoryCalculations';
 
 export interface ArticlePhysicalLocation {
   branchId: string;
@@ -324,7 +325,8 @@ export function computeCrossSystemAlerts(
     if (!rec?.id) return;
     const sku = rec.id.trim().toUpperCase();
     if (processedSkus.has(`norec_${sku}`)) return;
-    if ((rec.abcCategory === 'A' || rec.abcCategory === 'B') && (rec.physicalStock || 0) <= (rec.reorderPoint || 0) && (rec.reorderPoint || 0) > 0) {
+    const currentStock = getEffectiveStock(rec);
+    if ((rec.abcCategory === 'A' || rec.abcCategory === 'B') && currentStock <= (rec.reorderPoint || 0) && (rec.reorderPoint || 0) > 0) {
       if (!physicalSkuSet.has(sku)) {
         processedSkus.add(`norec_${sku}`);
         alerts.push({

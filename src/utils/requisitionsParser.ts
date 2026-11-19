@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { RequisitionRecord, ProviderRequisitionMetrics, ProviderClauses } from '../types';
 import { extractProvider } from './inventoryCalculations';
+import { parseWorkbookWorker } from '../hooks/useAnalyticsWorker';
 
 // Normalizar texto para búsqueda insensible a mayúsculas y acentos
 const normalizeStr = (val: any): string => {
@@ -181,26 +182,9 @@ export async function parseRequisitionsFile(
   } = options;
 
   const data = await file.arrayBuffer();
-  const wb = XLSX.read(data, { type: 'array', cellDates: true });
-  
-  if (!wb.SheetNames || wb.SheetNames.length === 0) {
-    throw new Error('El archivo Excel no contiene hojas de cálculo.');
-  }
+  const { rawRows } = await parseWorkbookWorker(data);
 
-  // Buscar hoja prioritaria o tomar la primera
-  const sheetName = wb.SheetNames.find(s => 
-    normalizeStr(s).includes('requisic') || 
-    normalizeStr(s).includes('compra') || 
-    normalizeStr(s).includes('pedido')
-  ) || wb.SheetNames[0];
-
-  const ws = wb.Sheets[sheetName];
-  if (!ws) {
-    throw new Error(`No se pudo leer la hoja "${sheetName}".`);
-  }
-
-  const rawRows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
-  if (rawRows.length < 2) {
+  if (!rawRows || rawRows.length < 2) {
     throw new Error('El archivo no contiene suficientes filas de datos.');
   }
 

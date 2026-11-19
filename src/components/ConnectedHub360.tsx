@@ -11,6 +11,7 @@ import {
   computeCrossSystemAlerts 
 } from '../utils/connectedArticleData';
 import { CODE_STATUS_DEFINITIONS } from '../utils/codeStatus';
+import { getEffectiveStock } from '../utils/inventoryCalculations';
 
 interface ConnectedHub360Props {
   onNavigateView?: (view: string) => void;
@@ -112,7 +113,8 @@ export const ConnectedHub360: React.FC<ConnectedHub360Props> = ({ onNavigateView
     let specialCodeCount = 0;
 
     records.forEach(r => {
-      if ((r.physicalStock || 0) <= (r.reorderPoint || 0) && (r.reorderPoint || 0) > 0) {
+      const current = getEffectiveStock(r);
+      if (current <= (r.reorderPoint || 0) && (r.reorderPoint || 0) > 0) {
         criticalReorderCount++;
       }
       if ((r.unitCost || 0) <= 0) {
@@ -182,7 +184,8 @@ export const ConnectedHub360: React.FC<ConnectedHub360Props> = ({ onNavigateView
       const sku = (item.id || '').trim().toUpperCase();
       const inCAD = physicalSkuMap.has(sku);
       const hasBackorder = backorderSkuSet.has(sku);
-      const isCritical = (item.physicalStock || 0) <= ((item as any).reorderPoint || 0) && ((item as any).reorderPoint || 0) > 0;
+      const currentStock = getEffectiveStock(item as any);
+      const isCritical = currentStock <= ((item as any).reorderPoint || 0) && ((item as any).reorderPoint || 0) > 0;
 
       // Filtro de categorías
       if (selectedFilter === 'CRITICAL_REORDER' && !isCritical) return false;
@@ -729,12 +732,12 @@ export const ConnectedHub360: React.FC<ConnectedHub360Props> = ({ onNavigateView
                       </td>
 
                       <td className="py-2 px-3 text-right font-bold text-slate-900">
-                        {(item.physicalStock || 0).toLocaleString()}
+                        {getEffectiveStock(item as any).toLocaleString()}
                       </td>
 
                       <td className="py-2 px-3 text-right font-mono">
                         <span className={`${
-                          (item.physicalStock || 0) <= ((item as any).reorderPoint || 0) && ((item as any).reorderPoint || 0) > 0
+                          getEffectiveStock(item as any) <= ((item as any).reorderPoint || 0) && ((item as any).reorderPoint || 0) > 0
                             ? 'text-rose-600 font-bold'
                             : 'text-slate-600'
                         }`}>

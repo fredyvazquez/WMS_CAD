@@ -6,6 +6,8 @@
  * Diseñado para etiquetas térmicas (Zebra, Brother, Xprinter, TSC) y hojas autoadheribles.
  */
 
+import { generateBatchZpl, downloadZplFile } from './zplGenerator';
+
 // Patrones de barras Code 128 (ancho de cada barra y espacio, sumando 11 módulos por símbolo)
 const CODE128_PATTERNS: string[] = [
   "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213",
@@ -191,6 +193,7 @@ export function printLocationLabels(labels: LabelItem[]): void {
   }
 
   const labelsHtml = labels.map(l => renderEdisonLabelHtml(l)).join('');
+  const zplData = generateBatchZpl(labels);
 
   printWindow.document.write(`
     <!DOCTYPE html>
@@ -243,9 +246,8 @@ export function printLocationLabels(labels: LabelItem[]): void {
           }
           .btn-print {
             background: #2563eb;
-            hover: #1d4ed8;
             color: #ffffff;
-            padding: 8px 20px;
+            padding: 8px 18px;
             border: none;
             border-radius: 6px;
             font-weight: bold;
@@ -256,6 +258,22 @@ export function printLocationLabels(labels: LabelItem[]): void {
           }
           .btn-print:hover {
             background: #1d4ed8;
+          }
+          .btn-zpl {
+            background: #059669;
+            color: #ffffff;
+            padding: 8px 18px;
+            border: none;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s;
+            margin-left: 8px;
+            box-shadow: 0 2px 6px rgba(5,150,105,0.4);
+          }
+          .btn-zpl:hover {
+            background: #047857;
           }
 
           /* Contenedor responsivo en cuadrícula para hojas y continuo para rollos */
@@ -406,16 +424,40 @@ export function printLocationLabels(labels: LabelItem[]): void {
             <span>🏷️ Modelo Oficial Edison Maquinaria</span>
             <span class="badge-count">${labels.length} etiqueta(s)</span>
           </div>
-          <button class="btn-print" onclick="window.print()">🖨 Mandar a Imprimir</button>
+          <div>
+            <button class="btn-print" onclick="window.print()">🖨 Imprimir en Papel</button>
+            <button class="btn-zpl" onclick="downloadZpl()">📥 Descargar ZPL (Zebra)</button>
+          </div>
         </div>
         <div class="labels-container">
           ${labelsHtml}
         </div>
+        <script>
+          function downloadZpl() {
+            const zplText = ${JSON.stringify(zplData)};
+            const blob = new Blob([zplText], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'etiquetas_edison_' + Date.now() + '.zpl';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+          }
+        </script>
       </body>
     </html>
   `);
 
   printWindow.document.close();
+}
+
+/**
+ * Descarga directamente el lote de etiquetas en formato ZPL-II para impresoras Zebra / TSC
+ */
+export function downloadLabelsZpl(labels: LabelItem[], filename = 'etiquetas_edison.zpl'): void {
+  downloadZplFile(filename, generateBatchZpl(labels));
 }
 
 /**

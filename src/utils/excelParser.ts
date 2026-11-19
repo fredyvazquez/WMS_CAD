@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { Article, MaterialStatus } from '../types';
 import { CODE_STATUS_DEFINITIONS, getWarehouseType } from './codeStatus';
+import { parseWorkbookWorker } from '../hooks/useAnalyticsWorker';
 
 export interface ColumnMapping {
   claveCol: number;
@@ -219,25 +220,9 @@ export const parseExcelWithCustomMapping = async (
   sheetName?: string,
   flagNegativeAudits: boolean = true
 ): Promise<Article[]> => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const data = e.target?.result;
-        if (!data) throw new Error('No se pudo leer el archivo.');
-
-        const wb = XLSX.read(data, { 
-          type: 'array', 
-          sheets: sheetName ? [sheetName] : undefined, 
-          dense: true 
-        });
-        
-        const activeSheet = sheetName || wb.SheetNames[0];
-        const ws = wb.Sheets[activeSheet];
-        if (!ws) throw new Error(`Hoja ${activeSheet} no encontrada.`);
-
-        const rawData = XLSX.utils.sheet_to_json(ws, { header: 1 }) as any[][];
-        const articles: Article[] = [];
+  const data = await file.arrayBuffer();
+  const { rawRows: rawData } = await parseWorkbookWorker(data, sheetName);
+  const articles: Article[] = [];
 
         for (let i = headerRowIndex + 1; i < rawData.length; i++) {
           const row = rawData[i];
@@ -327,16 +312,9 @@ export const parseExcelWithCustomMapping = async (
             lastRevision: lastRevision && lastRevision !== '-' ? lastRevision : undefined,
             auditFlags: auditFlags.length > 0 ? auditFlags : undefined,
           });
-        }
+  }
 
-        resolve(articles);
-      } catch (err) {
-        reject(err);
-      }
-    };
-    reader.onerror = (err) => reject(err);
-    reader.readAsArrayBuffer(file);
-  });
+  return articles;
 };
 
 /**

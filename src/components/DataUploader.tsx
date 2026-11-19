@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import * as XLSX from 'xlsx';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
+import { parseExcelWorker } from '../hooks/useAnalyticsWorker';
 import type { RawDataRow } from '../types';
 import { Upload, FileSpreadsheet, CheckCircle2, Loader2, Trash2, Calendar, FileText } from 'lucide-react';
 
@@ -21,79 +21,72 @@ export const DataUploader: React.FC = () => {
   const setPeriodDays = useAnalyzerStore(state => state.setPeriodDays);
 
   const parseFileToRows = async (file: File): Promise<any[]> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        try {
-          const bstr = evt.target?.result;
-          if (!bstr) return resolve([]);
-          const wb = XLSX.read(bstr, { type: 'binary', dense: true });
-          const wsname = wb.SheetNames[0];
-          const ws = wb.Sheets[wsname];
-          if (!ws) return resolve([]);
+    const buffer = await file.arrayBuffer();
+    const rawArrays = (await parseExcelWorker(buffer, true)) as any[][];
+    const parsedData: any[] = [];
 
-          const rawArrays = XLSX.utils.sheet_to_json(ws, { header: 1 }) as any[][];
-          const parsedData: any[] = [];
+    if (rawArrays.length > 0) {
+      let headers: string[] = [];
+      let isPipe = false;
 
-          if (rawArrays.length > 0) {
-            let headers: string[] = [];
-            let isPipe = false;
+      // Find headers
+      for (let i = 0; i < Math.min(15, rawArrays.length); i++) {
+        const row = rawArrays[i];
+        if (!row || row.length === 0) continue;
 
-            // Find headers
-            for (let i = 0; i < Math.min(15, rawArrays.length); i++) {
-              const row = rawArrays[i];
-              if (!row || row.length === 0) continue;
-
-              const firstCell = String(row[0] || '').trim();
-              if (firstCell.includes('|') && (firstCell.toUpperCase().includes('CLAVE') || firstCell.toUpperCase().includes('CODIGO') || firstCell.toUpperCase().includes('SKU'))) {
-                isPipe = true;
-                headers = firstCell.split('|').map((h: string) => h.trim().toUpperCase());
-                break;
-              } else if (row.length > 1) {
-                const uppers = row.map((h: any) => String(h || '').trim().toUpperCase());
-                if (uppers.some(h => ['CLAVE', 'CODIGO', 'ID', 'SKU', 'ARTICULO'].includes(h))) {
-                  headers = uppers;
-                  break;
-                }
-              }
-            }
-
-            if (headers.length > 0) {
-              const startIndex = rawArrays.findIndex(row => 
-                (isPipe && row[0] && typeof row[0] === 'string' && row[0].includes('|') && row[0].toUpperCase().includes(headers[0])) ||
-                (!isPipe && row.some && row.some((c: any) => String(c || '').trim().toUpperCase() === headers[0]))
-              ) + 1;
-
-              for (let i = startIndex; i < rawArrays.length; i++) {
-                const row = rawArrays[i];
-                if (!row || row.length === 0) continue;
-
-                const obj: any = {};
-                if (isPipe && typeof row[0] === 'string') {
-                  const parts = row[0].split('|');
-                  headers.forEach((h, idx) => {
-                    obj[h] = parts[idx]?.trim() || '';
-                  });
-                } else {
-                  headers.forEach((h, idx) => {
-                    obj[h] = row[idx] !== undefined && row[idx] !== null ? row[idx] : '';
-                  });
-                }
-                parsedData.push(obj);
-              }
-            } else {
-              // Fallback standard json
-              parsedData.push(...XLSX.utils.sheet_to_json<RawDataRow>(ws));
-            }
+        const firstCell = String(row[0] || '').trim();
+        if (firstCell.includes('|') && (firstCell.toUpperCase().includes('CLAVE') || firstCell.toUpperCase().includes('CODIGO') || firstCell.toUpperCase().includes('SKU'))) {
+          isPipe = true;
+          headers = firstCell.split('|').map((h: string) => h.trim().toUpperCase());
+          break;
+        } else if (row.length > 1) {
+          const uppers = row.map((h: any) => String(h || '').trim().toUpperCase());
+          if (uppers.some(h => ['CLAVE', 'CODIGO', 'ID', 'SKU', 'ARTICULO'].includes(h))) {
+            headers = uppers;
+            break;
           }
-          resolve(parsedData);
-        } catch (err) {
-          reject(err);
         }
-      };
-      reader.onerror = (err) => reject(err);
-      reader.readAsBinaryString(file);
-    });
+      }
+
+      if (headers.length > 0) {
+        const startIndex = rawArrays.findIndex(row => 
+          (isPipe && row[0] && typeof row[0] === 'string' && row[0].includes('|') && row[0].toUpperCase().includes(headers[0])) ||
+          (!isPipe && row.some && row.some((c: any) => String(c || '').trim().toUpperCase() === headers[0]))
+        ) + 1;
+
+        for (let i = startIndex; i < rawArrays.length; i++) {
+          const row = rawArrays[i];
+          if (!row || row.length === 0) continue;
+
+          const obj: any = {};
+          if (isPipe && typeof row[0] === 'string') {
+            const parts = row[0].split('|');
+            headers.forEach((h, idx) => {
+              obj[h] = parts[idx]?.trim() || '';
+            });
+          } else {
+            headers.forEach((h, idx) => {
+              obj[h] = row[idx] !== undefined && row[idx] !== null ? row[idx] : '';
+            });
+          }
+          parsedData.push(obj);
+        }
+      } else if (rawArrays.length > 1) {
+        // Fallback: usar fila 0 como encabezados estándar
+        const fallbackHeaders = rawArrays[0].map((h: any, idx: number) => String(h || `Col_${idx}`).trim());
+        for (let i = 1; i < rawArrays.length; i++) {
+          const row = rawArrays[i];
+          if (!row || row.length === 0) continue;
+          const obj: any = {};
+          fallbackHeaders.forEach((h, idx) => {
+            obj[h] = row[idx] !== undefined && row[idx] !== null ? row[idx] : '';
+          });
+          parsedData.push(obj);
+        }
+      }
+    }
+
+    return parsedData;
   };
 
   const handleMultipleFileUpload = async (

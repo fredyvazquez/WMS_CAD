@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useStore } from '../store/useStore';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
-import { generateDemandForecast } from '../utils/forecastingEngine';
+import { type ForecastResult } from '../utils/forecastingEngine';
+import { calculateForecastWorker } from '../hooks/useAnalyticsWorker';
 import { DemandForecastChart } from './DemandForecastChart';
 import { getCachedKardexTimeline, setCachedKardexTimeline } from '../utils/analyzerDb';
 import type { InventoryRecord } from '../types';
@@ -213,16 +214,33 @@ export const DemandForecastPanel: React.FC = () => {
     return timelineData[cleanSku] || [];
   }, [cleanSku, timelineData]);
 
-  // Generar cálculo de pronósticos y resumen histórico multianual
-  const forecastData = useMemo(() => {
-    if (!activeRecord) return null;
-    return generateDemandForecast(
+  // Generar cálculo de pronósticos y resumen histórico multianual en Web Worker
+  const [forecastData, setForecastData] = useState<ForecastResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!activeRecord) {
+      setForecastData(null);
+      return;
+    }
+
+    calculateForecastWorker(
       activeRecord,
       articleMovements,
       forecastHorizon,
       historySpanMonths,
       demandType
-    );
+    )
+      .then((res) => {
+        if (active) setForecastData(res);
+      })
+      .catch((err) => {
+        console.warn('⚠️ [DemandForecastPanel] Error en worker:', err);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [activeRecord, articleMovements, forecastHorizon, historySpanMonths, demandType]);
 
   // Modelo a mostrar en las tarjetas de desglose

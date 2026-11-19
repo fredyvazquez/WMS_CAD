@@ -9,6 +9,24 @@ export const computeTheoreticalStock = (initial: number, entries: number, exits:
   return initial + entries - exits;
 };
 
+/**
+ * Obtiene el stock efectivo de un artículo:
+ * Si cuenta con inventario físico auditado (no nulo ni indefinido), usa physicalStock;
+ * de lo contrario, recurre al stock teórico del sistema.
+ */
+export const getEffectiveStock = (
+  record: { physicalStock?: number | null; theoreticalStock?: number | null; initialStock?: number } | null | undefined
+): number => {
+  if (!record) return 0;
+  if (record.physicalStock !== null && record.physicalStock !== undefined && !isNaN(record.physicalStock)) {
+    return record.physicalStock;
+  }
+  if (record.theoreticalStock !== null && record.theoreticalStock !== undefined && !isNaN(record.theoreticalStock)) {
+    return record.theoreticalStock;
+  }
+  return record.initialStock || 0;
+};
+
 export const calculateInventoryMetrics = (
   exits: number,
   leadTimeDays: number,
@@ -27,7 +45,9 @@ export const calculateInventoryMetrics = (
   // El lote o cantidad de reposición cubre el ciclo de pedido (por defecto 30 días)
   const safeCycle = orderCycleDays > 0 ? orderCycleDays : 30;
   const orderQuantity = avgDailySales * safeCycle;
-  const maxStock = safetyStock + orderQuantity;
+  // En la política (s, S) estándar de control de inventarios:
+  // El nivel máximo de pedido (Order-Up-To Level) cubre la demanda en tiempo de entrega + ciclo de pedido + stock de seguridad:
+  const maxStock = reorderPoint + orderQuantity;
   const minStock = safetyStock;
 
   return {
@@ -38,12 +58,31 @@ export const calculateInventoryMetrics = (
   };
 };
 
-export const performAbcAnalysis = (records: InventoryRecord[]): InventoryRecord[] => {
-  // Sort by Exits Volume (Value = Exits * UnitCost)
-  const evaluated = records.map(r => ({
-    ...r,
-    _abcValue: (r.exits || 0) * (r.unitCost || 1) // Fallback to exits if cost is 0
-  }));
+import { getArticleCurrency, DEFAULT_EXCHANGE_RATES, type ExchangeRates } from './exchangeRates';
+
+export const performAbcAnalysis = (
+  records: InventoryRecord[],
+  rates: Partial<ExchangeRates> = DEFAULT_EXCHANGE_RATES
+): InventoryRecord[] => {
+  const usdRate = rates.usdToMxn || DEFAULT_EXCHANGE_RATES.usdToMxn;
+  const eurRate = rates.eurToMxn || DEFAULT_EXCHANGE_RATES.eurToMxn;
+
+  // Sort by Economic Value in Base Currency (MXN): Exits * NormalizedCost
+  const evaluated = records.map(r => {
+    const currency = getArticleCurrency(r.id, r);
+    let fxFactor = 1.0;
+    if (currency.cost === 'US') {
+      fxFactor = usdRate;
+    } else if (currency.cost === 'EU') {
+      fxFactor = eurRate;
+    }
+
+    const baseUnitCost = (r.unitCost || 1) * fxFactor;
+    return {
+      ...r,
+      _abcValue: (r.exits || 0) * baseUnitCost
+    };
+  });
 
   evaluated.sort((a, b) => b._abcValue - a._abcValue);
 
@@ -51,14 +90,15 @@ export const performAbcAnalysis = (records: InventoryRecord[]): InventoryRecord[
   evaluated.forEach(r => { totalValue += r._abcValue; });
 
   let cumulativeValue = 0;
-  const finalRecords = evaluated.map(r => {
+  const finalRecords = evaluated.map((r, index) => {
+    const prevPercentage = totalValue === 0 ? 0 : cumulativeValue / totalValue;
     cumulativeValue += r._abcValue;
-    const percentage = totalValue === 0 ? 0 : cumulativeValue / totalValue;
 
     let abc: 'A' | 'B' | 'C' = 'C';
-    if (percentage <= 0.8) {
+    // Si el porcentaje acumulado previo al artículo no alcanzaba el 80% (o es el artículo #1 con mayor volumen), pertenece a Clase A
+    if (prevPercentage < 0.8 || index === 0) {
       abc = 'A';
-    } else if (percentage <= 0.95) {
+    } else if (prevPercentage < 0.95) {
       abc = 'B';
     }
 

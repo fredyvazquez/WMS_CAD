@@ -4,12 +4,19 @@ import type { UserRole } from '../types';
 const DEFAULT_API_URL = 'https://wms.autobox.dev';
 const DEFAULT_ANON_KEY = 'wms_edison_direct_postgres_anon_key_2026';
 
+const LOCAL_USER_STORAGE_KEY = 'wms_current_user_profile';
+const LOCAL_AUTH_TOKEN_KEY = 'wms_auth_token';
+
 // Permite usar la URL configurada en .env o por defecto el servidor propio local wms.autobox.dev
 const getBackendUrl = () => {
-  if (import.meta.env.VITE_SUPABASE_URL) return import.meta.env.VITE_SUPABASE_URL;
-  if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('localhost')) {
-    return window.location.origin;
+  if (typeof window !== 'undefined' && window.location.origin) {
+    const origin = window.location.origin;
+    // En navegador web (localhost, 127.0.0.1, IP LAN o dominio propio), conectar al origen actual donde corre Nginx
+    if (!origin.startsWith('capacitor://') && !origin.startsWith('ionic://') && !origin.startsWith('file://')) {
+      return origin;
+    }
   }
+  if (import.meta.env.VITE_SUPABASE_URL) return import.meta.env.VITE_SUPABASE_URL;
   return DEFAULT_API_URL;
 };
 
@@ -19,15 +26,93 @@ const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || DEFAULT_ANON_KEY;
 // Conexión directa a PostgreSQL 16 local vía PostgREST y Realtime Relay
 export const isSupabaseCloud = Boolean(supabaseUrl && supabaseUrl.includes('supabase.co'));
 
-export const supabase = supabaseUrl && supabaseKey 
-  ? createClient(supabaseUrl, supabaseKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
+const isJwtExpired = (token: string): boolean => {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, '='));
+    const payload = JSON.parse(json);
+    if (typeof payload.exp === 'number' && Date.now() / 1000 >= payload.exp) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+// Obtener token JWT activo en almacenamiento local (descartando expirados o corruptos)
+export const getStoredAuthToken = (): string | null => {
+  try {
+    const token = localStorage.getItem(LOCAL_AUTH_TOKEN_KEY);
+    if (!token) return null;
+    if (!isSupabaseCloud && isJwtExpired(token)) {
+      localStorage.removeItem(LOCAL_AUTH_TOKEN_KEY);
+      localStorage.removeItem(LOCAL_USER_STORAGE_KEY);
+      return null;
+    }
+    return token;
+  } catch {
+    return null;
+  }
+};
+
+// En backend propio (PostgREST + pgcrypto), evitar enviar la anon-key no-JWT como Authorization Bearer
+const createLocalPostgrestFetch = (): typeof fetch => {
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+    const headers = new Headers(
+      init?.headers || (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined)
+    );
+    const activeToken = getStoredAuthToken();
+
+    if (urlStr.includes('/rpc/login_user') || urlStr.includes('/rpc/request_password_reset')) {
+      // Procedimientos públicos ejecutados como rol anon
+      headers.delete('Authorization');
+    } else if (activeToken) {
+      headers.set('Authorization', `Bearer ${activeToken}`);
+    } else {
+      const currentAuth = headers.get('Authorization');
+      if (!currentAuth || currentAuth === `Bearer ${supabaseKey}`) {
+        headers.delete('Authorization');
       }
-    })
+    }
+
+    return fetch(input, { ...init, headers });
+  };
+};
+
+const initialToken = getStoredAuthToken();
+
+export const supabase = supabaseUrl && supabaseKey
+  ? isSupabaseCloud
+    ? createClient(supabaseUrl, supabaseKey, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+        }
+      })
+    : createClient(supabaseUrl, supabaseKey, {
+        accessToken: async () => getStoredAuthToken(),
+        global: {
+          fetch: createLocalPostgrestFetch(),
+        },
+      })
   : null;
+
+if (supabase && !isSupabaseCloud && initialToken) {
+  try {
+    if ((supabase as any).realtime && typeof (supabase as any).realtime.setAuth === 'function') {
+      (supabase as any).realtime.setAuth(initialToken);
+    }
+  } catch { /* ignore */ }
+}
 
 export interface UserProfile {
   id: string;
@@ -38,7 +123,7 @@ export interface UserProfile {
 
 /**
  * Normaliza nombres de usuario o PINs locales a correos válidos.
- * Permite que los almacenistas escriban "admin", "almacenleon", o su correo directo.
+ * Permite que los almacenistas escriban "admin", "almacen.leon", o su correo directo.
  */
 export const normalizeAuthIdentifier = (identifier: string): string => {
   const clean = identifier.trim().toLowerCase();
@@ -46,38 +131,81 @@ export const normalizeAuthIdentifier = (identifier: string): string => {
   return `${clean.replace(/\s+/g, '.')}@wms.local`;
 };
 
-const LOCAL_USER_STORAGE_KEY = 'wms_current_user_profile';
+/**
+ * Configura la sesión activa en el cliente Supabase/PostgREST inyectando el token JWT.
+ */
+export const setAuthSession = (token: string, profile: UserProfile): void => {
+  try {
+    localStorage.setItem(LOCAL_AUTH_TOKEN_KEY, token);
+    localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(profile));
+  } catch (err) {
+    console.warn('Error almacenando sesión local:', err);
+  }
 
-const SEED_USERS: Record<string, UserProfile & { pass: string }> = {
-  'admin@wms.local': { id: 'a0000000-0000-0000-0000-000000000001', role: 'ADMIN', branch_id: null, full_name: 'Administrador General', pass: 'admin123' },
-  'almacen.leon@wms.local': { id: 'a0000000-0000-0000-0000-000000000002', role: 'ALMACEN', branch_id: 'b-1791470553385', full_name: 'Operador Almacén León', pass: 'admin123' },
-  'almacen.qro@wms.local': { id: 'a0000000-0000-0000-0000-000000000003', role: 'ALMACEN', branch_id: 'b-1791472560416', full_name: 'Operador Almacén Querétaro', pass: 'admin123' },
-  'ventas@wms.local': { id: 'a0000000-0000-0000-0000-000000000004', role: 'VENTAS', branch_id: null, full_name: 'Ejecutivo de Ventas', pass: 'admin123' }
+  if (supabase) {
+    try {
+      const rest = (supabase as any).rest;
+      if (rest && rest.headers) {
+        if (typeof rest.headers.set === 'function') {
+          rest.headers.set('Authorization', `Bearer ${token}`);
+        } else {
+          rest.headers['Authorization'] = `Bearer ${token}`;
+        }
+      }
+      if ((supabase as any).realtime && typeof (supabase as any).realtime.setAuth === 'function') {
+        (supabase as any).realtime.setAuth(token);
+      }
+    } catch (err) {
+      console.warn('Error configurando headers en cliente supabase:', err);
+    }
+  }
+
+  // Notificar al motor WebSocket nativo de la nueva sesión autenticada
+  import('./realtime').then(mod => {
+    mod.updateRealtimeAuth(token);
+  }).catch(() => { /* ignore */ });
 };
 
 /**
- * Inicia sesión con credenciales directas locales o mediante Supabase Auth si está en la nube.
+ * Inicia sesión de forma segura:
+ * 1) En backend propio: RPC public.login_user con hash bcrypt en PostgreSQL y firma de JWT.
+ * 2) En Supabase Cloud: GoTrue Auth nativo.
  */
 export const loginUser = async (identifier: string, password: string): Promise<{ profile: UserProfile | null; error: string | null }> => {
-  const email = normalizeAuthIdentifier(identifier);
+  const cleanId = identifier.trim();
 
-  // 1. Autenticación rápida con usuarios semilla preconfigurados
-  const seed = SEED_USERS[email];
-  if (seed && seed.pass === password) {
-    const profile: UserProfile = {
-      id: seed.id,
-      role: seed.role,
-      branch_id: seed.branch_id,
-      full_name: seed.full_name
-    };
+  // 1. Backend propio PostgreSQL vía PostgREST RPC
+  if (supabase && !isSupabaseCloud) {
     try {
-      localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(profile));
-    } catch { /* ignore */ }
-    return { profile, error: null };
+      const { data, error } = await supabase.rpc('login_user', {
+        p_identifier: cleanId,
+        p_password: password
+      });
+
+      if (error) {
+        return { profile: null, error: error.message };
+      }
+
+      if (data && data.success && data.token && data.profile) {
+        const profile: UserProfile = {
+          id: data.profile.id,
+          role: data.profile.role as UserRole,
+          branch_id: data.profile.branch_id,
+          full_name: data.profile.full_name
+        };
+        setAuthSession(data.token, profile);
+        return { profile, error: null };
+      }
+
+      return { profile: null, error: data?.error || 'Credenciales incorrectas o usuario no registrado.' };
+    } catch (rpcErr: any) {
+      return { profile: null, error: rpcErr?.message || 'Error de conexión con el servidor de autenticación.' };
+    }
   }
 
-  // 2. Si estamos en Supabase Cloud, intentar autenticar con GoTrue Auth
+  // 2. Supabase Cloud GoTrue Auth
   if (supabase && isSupabaseCloud) {
+    const email = normalizeAuthIdentifier(cleanId);
     try {
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email,
@@ -99,18 +227,23 @@ export const loginUser = async (identifier: string, password: string): Promise<{
           full_name: profileData?.full_name || authData.user.user_metadata?.full_name || authData.user.email || 'Operador',
         };
 
-        try {
-          localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(profile));
-        } catch { /* ignore */ }
+        if (authData.session?.access_token) {
+          setAuthSession(authData.session.access_token, profile);
+        } else {
+          try {
+            localStorage.setItem(LOCAL_USER_STORAGE_KEY, JSON.stringify(profile));
+          } catch { /* ignore */ }
+        }
 
         return { profile, error: null };
       }
-    } catch {
-      // Continuar a fallback
+      return { profile: null, error: authError?.message || 'Error al autenticar en Supabase Cloud.' };
+    } catch (cloudErr: any) {
+      return { profile: null, error: cloudErr?.message || 'Error inesperado durante la autenticación.' };
     }
   }
 
-  return { profile: null, error: 'Credenciales incorrectas o usuario no registrado.' };
+  return { profile: null, error: 'Cliente de base de datos no disponible.' };
 };
 
 /**
@@ -120,8 +253,14 @@ export const getCurrentUserProfile = async (): Promise<UserProfile | null> => {
   // 1. Revisar almacenamiento local para respuesta instantánea
   try {
     const stored = localStorage.getItem(LOCAL_USER_STORAGE_KEY);
-    if (stored) {
-      return JSON.parse(stored) as UserProfile;
+    const storedToken = getStoredAuthToken();
+    if (stored && (isSupabaseCloud || storedToken)) {
+      const profile = JSON.parse(stored) as UserProfile;
+      // Re-asegurar que el token esté en los headers del cliente
+      if (storedToken && supabase) {
+        setAuthSession(storedToken, profile);
+      }
+      return profile;
     }
   } catch { /* ignore */ }
 
@@ -130,18 +269,18 @@ export const getCurrentUserProfile = async (): Promise<UserProfile | null> => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const { data: profile } = await supabase
+        const { data: profileData } = await supabase
           .from('user_profiles')
           .select('id, role, branch_id, full_name')
           .eq('id', user.id)
           .single();
 
-        if (profile) {
+        if (profileData) {
           return {
-            id: profile.id,
-            role: profile.role as UserRole,
-            branch_id: profile.branch_id,
-            full_name: profile.full_name,
+            id: profileData.id,
+            role: profileData.role as UserRole,
+            branch_id: profileData.branch_id,
+            full_name: profileData.full_name,
           };
         }
 
@@ -166,11 +305,206 @@ export const getCurrentUserProfile = async (): Promise<UserProfile | null> => {
 export const logoutUser = async (): Promise<void> => {
   try {
     localStorage.removeItem(LOCAL_USER_STORAGE_KEY);
+    localStorage.removeItem(LOCAL_AUTH_TOKEN_KEY);
   } catch { /* ignore */ }
 
-  if (supabase && isSupabaseCloud) {
+  if (supabase) {
     try {
-      await supabase.auth.signOut();
+      const rest = (supabase as any).rest;
+      if (rest && rest.headers) {
+        if (typeof rest.headers.delete === 'function') {
+          rest.headers.delete('Authorization');
+        } else {
+          delete rest.headers['Authorization'];
+        }
+      }
+      if ((supabase as any).realtime && typeof (supabase as any).realtime.setAuth === 'function') {
+        (supabase as any).realtime.setAuth(null);
+      }
     } catch { /* ignore */ }
+
+    if (isSupabaseCloud) {
+      try {
+        await supabase.auth.signOut();
+      } catch { /* ignore */ }
+    }
+  }
+
+  import('./realtime').then(mod => {
+    mod.updateRealtimeAuth('wms_edison_direct_postgres_anon_key_2026');
+  }).catch(() => { /* ignore */ });
+};
+
+export interface PasswordRequestItem {
+  id: string;
+  identifier: string;
+  notes: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  temp_password: string | null;
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+}
+
+export const requestPasswordReset = async (identifier: string, notes?: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('request_password_reset', {
+      p_identifier: identifier,
+      p_notes: notes || null
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error solicitando contraseña' };
   }
 };
+
+export const adminSetTemporaryPassword = async (requestId: string, tempPassword: string): Promise<{ success: boolean; temp_password?: string; error?: string; user_email?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_set_temporary_password', {
+      p_request_id: requestId,
+      p_temp_password: tempPassword
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error asignando contraseña temporal' };
+  }
+};
+
+export const changeMyPassword = async (newPassword: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('change_my_password', {
+      p_new_password: newPassword
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error cambiando contraseña' };
+  }
+};
+
+export const getPendingPasswordRequests = async (): Promise<PasswordRequestItem[]> => {
+  if (!supabase) return [];
+  try {
+    const { data, error } = await supabase
+      .from('password_requests')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error || !data) return [];
+    return data as PasswordRequestItem[];
+  } catch {
+    return [];
+  }
+};
+
+export const getPendingPasswordRequestsCount = async (): Promise<number> => {
+  if (!supabase) return 0;
+  try {
+    const { data, error } = await supabase.rpc('get_pending_password_requests_count');
+    if (error || data === null) return 0;
+    return Number(data) || 0;
+  } catch {
+    return 0;
+  }
+};
+
+export interface UserMatrixRecord {
+  id: string;
+  email: string;
+  full_name: string;
+  role: 'ADMIN' | 'ALMACEN' | 'VENTAS';
+  branch_id: string | null;
+  branch_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export const getUsersMatrix = async (): Promise<UserMatrixRecord[]> => {
+  if (!supabase) return [];
+  try {
+    const { data, error } = await supabase.rpc('get_users_matrix');
+    if (error || !data) {
+      console.warn('Error obteniendo matriz de usuarios:', error);
+      return [];
+    }
+    return data as UserMatrixRecord[];
+  } catch {
+    return [];
+  }
+};
+
+export const adminUpdateUserMatrix = async (
+  userId: string,
+  role: string,
+  branchId: string | null,
+  fullName?: string
+): Promise<{ success: boolean; message?: string; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_update_user_matrix', {
+      p_user_id: userId,
+      p_role: role,
+      p_branch_id: branchId || null,
+      p_full_name: fullName || null,
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error actualizando usuario en matriz' };
+  }
+};
+
+export const adminCreateUserMatrix = async (
+  email: string,
+  password: string,
+  fullName: string,
+  role: string,
+  branchId: string | null
+): Promise<{ success: boolean; user_id?: string; message?: string; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_create_user_matrix', {
+      p_email: email,
+      p_password: password,
+      p_full_name: fullName,
+      p_role: role,
+      p_branch_id: branchId || null,
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error creando usuario' };
+  }
+};
+
+export const adminDeleteUserMatrix = async (userId: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_delete_user_matrix', {
+      p_user_id: userId,
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error eliminando usuario' };
+  }
+};
+
+export const adminSetUserPassword = async (userId: string, password: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_set_user_password', {
+      p_user_id: userId,
+      p_password: password,
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error reasignando contraseña' };
+  }
+};
+

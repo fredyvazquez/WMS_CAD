@@ -16,26 +16,42 @@ import { KardexTimelineView } from './components/KardexTimelineView';
 import { Article360Modal } from './components/Article360Modal';
 import { ArticleSearchView } from './components/ArticleSearchView';
 import { useStore, scheduleAutoSave } from './store/useStore';
-import { initRealtimeSync, subscribeRealtimeStatus } from './lib/realtime';
+import { initRealtimeSync, disconnectRealtimeSync, subscribeRealtimeStatus } from './lib/realtime';
 import type { RealtimeConnectionState } from './lib/realtime';
 import { 
   Layers, Search, Package, Map as MapIcon, Lock, Unlock, Trash2, CloudUpload, CloudDownload, 
   X, Activity, User, Copy, List, Camera, RefreshCw, ChevronLeft, ChevronRight, 
   ChevronsLeft, ChevronsRight, Loader2, Filter, StickyNote, ScanBarcode,
   ShieldAlert, WifiOff, History, ClipboardCheck, Smartphone, Calculator, Clock,
-  Download, Upload, Settings, LayoutGrid, Table as TableIcon
+  Download, Upload, Settings, LayoutGrid, Table as TableIcon, Eye, EyeOff, KeyRound
 } from 'lucide-react';
 import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from './utils/codeStatus';
 import { ModuleSettingsModal, getStoredModuleConfig, type ModuleConfig } from './components/ModuleSettingsModal';
+import { DiscrepancyModal } from './components/DiscrepancyModal';
+import { SyncDiagnosticsModal } from './components/SyncDiagnosticsModal';
+import { 
+  RequestPasswordModal, 
+  AdminPasswordRequestsModal, 
+  ChangeMyPasswordModal 
+} from './components/PasswordManagementModal';
+import { getPendingPasswordRequestsCount } from './lib/supabase';
+import { subscribeDiscrepancyCount, getSyncDiscrepancyCount, initOfflineQueueManager } from './utils/offlineQueue';
 import type { Article } from './types';
 
 function App() {
   const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE' | 'SEARCH'>('LAYOUT');
   const [moduleConfig, setModuleConfig] = useState<ModuleConfig>(() => getStoredModuleConfig());
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showSyncDiagnosticsModal, setShowSyncDiagnosticsModal] = useState(false);
+  const [showDiscrepancyModal, setShowDiscrepancyModal] = useState(false);
+  const [discrepancyCount, setDiscrepancyCount] = useState(() => getSyncDiscrepancyCount());
   const [showPanel, setShowPanel] = useState(window.innerWidth >= 768);
   const [showGlobalScanner, setShowGlobalScanner] = useState(false);
   const [showPickingModal, setShowPickingModal] = useState(false);
+  const [showRequestPasswordModal, setShowRequestPasswordModal] = useState(false);
+  const [showAdminPasswordModal, setShowAdminPasswordModal] = useState(false);
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [pendingPasswordRequestsCount, setPendingPasswordRequestsCount] = useState(0);
   const [realtimeState, setRealtimeState] = useState<RealtimeConnectionState>('CONNECTING');
   const articles = useStore(state => state.articles);
   const branches = useStore(state => state.branches);
@@ -312,6 +328,7 @@ function App() {
 
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isRackPanelMinimized, setIsRackPanelMinimized] = useState(false);
@@ -323,15 +340,42 @@ function App() {
     }
   }, [searchQuery, isRackPanelMinimized]);
 
+  // Suscribirse al conteo de discrepancias en tiempo real
+  useEffect(() => {
+    const unsub = subscribeDiscrepancyCount(setDiscrepancyCount);
+    return unsub;
+  }, []);
+
+  const fetchPendingRequestsCount = async () => {
+    if (useStore.getState().currentUserRole === 'ADMIN') {
+      try {
+        const count = await getPendingPasswordRequestsCount();
+        setPendingPasswordRequestsCount(count);
+      } catch { /* ignore */ }
+    }
+  };
+
+  useEffect(() => {
+    if (currentUserRole === 'ADMIN') {
+      fetchPendingRequestsCount();
+      const interval = setInterval(fetchPendingRequestsCount, 20000);
+      window.addEventListener('focus', fetchPendingRequestsCount);
+      return () => {
+        clearInterval(interval);
+        window.removeEventListener('focus', fetchPendingRequestsCount);
+      };
+    }
+  }, [currentUserRole]);
+
   const lastSyncStateRef = useRef<string>('');
   const isSyncingRef = useRef<boolean>(false);
 
-  // Intentar restaurar sesión activa de Supabase al cargar
+  // Intentar restaurar sesión activa válida al cargar (descartando roles rehidratados sin JWT)
   useEffect(() => {
     let isMounted = true;
     (async () => {
       try {
-        const { getCurrentUserProfile } = await import('./lib/supabase');
+        const { getCurrentUserProfile, getStoredAuthToken, isSupabaseCloud } = await import('./lib/supabase');
         const profile = await getCurrentUserProfile();
         if (profile && isMounted) {
           setCurrentUserRole(profile.role);
@@ -339,6 +383,9 @@ function App() {
           if (profile.branch_id) {
             setActiveBranch(profile.branch_id);
           }
+        } else if (isMounted && !isSupabaseCloud && !getStoredAuthToken()) {
+          setCurrentUserRole(null);
+          setUserBranchScope(null);
         }
       } catch (err) {
         console.warn('Error verificando sesión inicial de Supabase:', err);
@@ -378,6 +425,7 @@ function App() {
 
   const handleLogout = async () => {
     if (confirm('¿Cerrar sesión en WMS Edison?')) {
+      disconnectRealtimeSync();
       try {
         const { logoutUser } = await import('./lib/supabase');
         await logoutUser();
@@ -389,27 +437,81 @@ function App() {
     }
   };
 
-  // Realtime WebSocket & Cloud Synchronization Hook (Event-Driven, Sin Polling)
+  // Carga única de catálogo estático y detector de nuevas versiones del bundle
   useEffect(() => {
-    // 1. Initial load: master catalog + cloud baseline
+    useStore.getState().loadCatalog().catch(() => {});
+
+    let currentBundleTag = '';
+    const versionCheckInterval = setInterval(async () => {
+      try {
+        const res = await fetch('/index.html?v=' + Date.now(), { cache: 'no-cache' });
+        if (res.ok) {
+          const text = await res.text();
+          const match = text.match(/index-[A-Za-z0-9_-]+\.js/);
+          if (match && match[0]) {
+            if (!currentBundleTag) {
+              currentBundleTag = match[0];
+            } else if (currentBundleTag !== match[0]) {
+              console.log('⚡ [WMS Edison] Nueva versión de código detectada en servidor:', match[0]);
+              window.location.reload();
+            }
+          }
+        }
+      } catch {}
+    }, 30000);
+
+    return () => {
+      clearInterval(versionCheckInterval);
+    };
+  }, []);
+
+  // Realtime WebSocket & Cloud Synchronization Hook (Solo con sesión autenticada y JWT válido)
+  useEffect(() => {
+    if (!currentUserRole) {
+      disconnectRealtimeSync();
+      setRealtimeState('DISCONNECTED');
+      return;
+    }
+
+    let isCancelled = false;
+
+    // 1. Cargar catálogo si aún está vacío + estado relacional/nube bajo RLS del usuario autenticado
     isSyncingRef.current = true;
-    useStore.getState().loadCatalog().then(() => {
-      return loadFromCloud();
-    }).then(() => {
-      lastSyncStateRef.current = JSON.stringify({
-         branches: useStore.getState().branches,
-         articlesCount: useStore.getState().articles.length
+    Promise.resolve()
+      .then(() => useStore.getState().articles.length === 0 ? useStore.getState().loadCatalog() : undefined)
+      .then(() => loadFromCloud())
+      .then(() => {
+        if (isCancelled) return;
+        lastSyncStateRef.current = JSON.stringify({
+           branches: useStore.getState().branches,
+           articlesCount: useStore.getState().articles.length
+        });
+        isSyncingRef.current = false;
+      })
+      .catch(() => {
+        isSyncingRef.current = false;
       });
-      isSyncingRef.current = false;
-    }).catch(() => {
-      isSyncingRef.current = false;
+
+    // Sincronizar fotos y auditorías locales pendientes hacia la nube una vez autenticado
+    import('./utils/articleMetadataDb').then(mod => {
+      mod.syncLocalMetadataToCloud().then(synced => {
+        if (synced > 0) {
+          console.log(`[WMS Edison] Se sincronizaron automáticamente ${synced} fotos/auditorías locales a la nube.`);
+        }
+      }).catch(e => console.warn('Error en sincronización de metadatos locales:', e));
     });
 
-    // 2. Initialize Realtime WebSocket connection (instant < 100ms sync across devices)
+    // 2. Initialize Realtime WebSocket connection con JWT válido (instant < 100ms sync across devices)
     initRealtimeSync();
     const unsubRealtime = subscribeRealtimeStatus((status) => {
       setRealtimeState(status);
     });
+
+    // 2b. Activar gestor global de cola offline IndexedDB y auto-flush al recuperar conectividad
+    const unsubOfflineQueue = initOfflineQueueManager(
+      (count) => useStore.getState().setOfflineQueueCount(count),
+      (tx, newQty) => useStore.getState().applyCellInventoryDelta(tx.cellId, tx.articleId, newQty)
+    );
 
     // 3. Immediately flush unsaved changes to cloud when app is minimized or phone is locked
     const handleVisibilityChange = () => {
@@ -426,6 +528,7 @@ function App() {
         }
       }
     };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const handleFocus = () => {
       const store = useStore.getState();
@@ -435,7 +538,7 @@ function App() {
     };
     window.addEventListener('focus', handleFocus);
 
-    // 4. Sincronización periódica ultra rápida (cada 4.5s en vez de 45s) para reflejo instantáneo entre celulares y terminales
+    // 4. Sincronización periódica ultra rápida (cada 4.5s) para reflejo instantáneo entre celulares y terminales
     const autoSyncInterval = setInterval(() => {
       const store = useStore.getState();
       if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving' && document.visibilityState === 'visible') {
@@ -444,12 +547,15 @@ function App() {
     }, 4500);
 
     return () => {
+      isCancelled = true;
       unsubRealtime();
+      unsubOfflineQueue();
+      disconnectRealtimeSync();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleFocus);
       clearInterval(autoSyncInterval);
     };
-  }, []);
+  }, [currentUserRole, loadFromCloud]);
 
   // Ensure activeRoomId belongs to the current activeLevel (MUST BE BEFORE EARLY RETURN)
   useEffect(() => {
@@ -528,7 +634,7 @@ function App() {
             <Layers size={32} />
           </div>
           <h1 className="text-2xl font-black text-slate-800 tracking-tight">WMS Edison</h1>
-          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.3</span></p>
+          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.8</span></p>
 
           {loginError && (
             <div className="w-full mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium animate-shake">
@@ -556,18 +662,30 @@ function App() {
               <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
                 Contraseña / PIN
               </label>
-              <input 
-                type="password"
-                placeholder="••••••••"
-                className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium tracking-wider"
-                value={loginPassword}
-                onChange={e => setLoginPassword(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') handleLogin();
-                }}
-                disabled={isLoggingIn}
-                autoComplete="current-password"
-              />
+              <div className="relative">
+                <input 
+                  type={showLoginPassword ? "text" : "password"}
+                  placeholder="••••••••"
+                  className="w-full p-3 pr-11 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium tracking-wider"
+                  value={loginPassword}
+                  onChange={e => setLoginPassword(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') handleLogin();
+                  }}
+                  disabled={isLoggingIn}
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 rounded-lg focus:outline-none transition-colors"
+                  onClick={() => setShowLoginPassword(prev => !prev)}
+                  title={showLoginPassword ? "Ocultar contraseña" : "Ver contraseña"}
+                  aria-label={showLoginPassword ? "Ocultar contraseña" : "Ver contraseña"}
+                >
+                  {showLoginPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
             </div>
 
             <button 
@@ -584,14 +702,33 @@ function App() {
                 <span>Ingresar al Sistema</span>
               )}
             </button>
+
+            {/* Solicitar contraseña temporal */}
+            <div className="pt-3 border-t border-slate-100 mt-2 text-center">
+              <button
+                type="button"
+                onClick={() => setShowRequestPasswordModal(true)}
+                className="text-xs text-blue-600 hover:text-blue-800 font-bold flex items-center justify-center gap-1.5 mx-auto transition-colors py-1 hover:underline"
+              >
+                <KeyRound size={14} />
+                <span>¿Olvidaste tu contraseña o requieres acceso temporal?</span>
+              </button>
+            </div>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-slate-100 w-full text-center">
+          <div className="mt-4 pt-3 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.3</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.8</strong>
             </span>
           </div>
         </div>
+
+        {/* Modal de Solicitud de Contraseña (Público) */}
+        <RequestPasswordModal
+          isOpen={showRequestPasswordModal}
+          onClose={() => setShowRequestPasswordModal(false)}
+          initialIdentifier={loginIdentifier}
+        />
       </div>
     );
   }
@@ -715,50 +852,70 @@ function App() {
             </button>
           )}
 
+          {/* Bandeja de Discrepancias Físicas */}
+          {(discrepancyCount > 0 || isAdmin) && (
+            <button 
+              className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 relative active:scale-95 transition-all ${
+                discrepancyCount > 0 
+                  ? 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 border border-rose-500/40 animate-pulse' 
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-white'
+              }`}
+              title={`Discrepancias Físicas: ${discrepancyCount} incidentes de stock pendientes de conciliar. Clic para auditar.`}
+              onClick={() => setShowDiscrepancyModal(true)}
+            >
+              <ShieldAlert size={19} />
+              {discrepancyCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-rose-500 text-white font-black text-[9px] w-4 h-4 rounded-full flex items-center justify-center">
+                  {discrepancyCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Indicador de WebSocket En Vivo (Visible para todos los usuarios) */}
-          <div 
-            className="w-10 h-6 flex items-center justify-center relative cursor-help flex-shrink-0"
-            title={
-              realtimeState === 'CONNECTED'
-                ? "⚡ WebSocket En Vivo: Conectado. Sincronización instantánea activa entre dispositivos."
-                : realtimeState === 'CONNECTING'
-                ? "⚡ WebSocket: Conectando..."
-                : "⚡ WebSocket: Desconectado. Reintentando reconexión..."
-            }
+          <button 
+            type="button"
+            onClick={() => setShowSyncDiagnosticsModal(true)}
+            className="w-10 h-6 flex items-center justify-center relative cursor-pointer flex-shrink-0 bg-transparent border-0 p-0 hover:scale-125 transition-transform group"
+            title="⚡ Estado de Sincronización y Red. Haz clic para ver detalles del sistema, cambios pendientes y telemetría."
           >
-            <span className="relative flex h-3 w-3 items-center justify-center">
+            <span className="relative flex h-3.5 w-3.5 items-center justify-center">
               {realtimeState === 'CONNECTED' ? (
                 <>
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.9)]"></span>
                 </>
               ) : realtimeState === 'CONNECTING' ? (
                 <>
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
                 </>
               ) : (
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500"></span>
               )}
             </span>
-          </div>
+          </button>
 
           {/* Badge de versión actual (Visible para todos los usuarios) */}
-          <span 
-            className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0" 
-            title="WMS Edison v1.2.2 - Sincronización ultraligera optimizada"
+          <button 
+            type="button"
+            onClick={() => setShowSyncDiagnosticsModal(true)}
+            className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0 hover:bg-emerald-500/30 transition-colors cursor-pointer" 
+            title="WMS Edison v1.2.8 - Haz clic para ver estado y diagnóstico del sistema"
           >
-            v1.2.2
-          </span>
+            v1.2.8
+          </button>
 
           {/* Badge informativo de cambios pendientes (Solo Admin) */}
           {isAdmin && hasPendingLocalChanges && (
-            <span 
-              className="px-1 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse text-center leading-none max-w-[54px] truncate flex-shrink-0" 
-              title="Tus modificaciones están guardadas en este dispositivo. Toca la nube para subirlas a los demás celulares."
+            <button 
+              type="button"
+              onClick={() => setShowSyncDiagnosticsModal(true)}
+              className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse text-center leading-none max-w-[54px] truncate flex-shrink-0 hover:bg-amber-500/35 transition-colors cursor-pointer" 
+              title="Tus modificaciones están guardadas en este dispositivo. Haz clic para ver el detalle de qué está pendiente."
             >
               Pendiente
-            </span>
+            </button>
           )}
 
           {/* Botón Guardar en la Nube (Solo Administrador) */}
@@ -883,25 +1040,36 @@ function App() {
           {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
           {moduleConfig.apkDownload && (
             <a
-              href="/wms_cad_v1.2.2.apk"
-              download="wms_cad_v1.2.2.apk"
+              href="/wms_cad_v1.2.8.apk"
+              download="wms_cad_v1.2.8.apk"
               className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
-              title="Descargar App Android (APK v1.2.2 - Ultraligera) para pistolas lectoras y celulares"
+              title="Descargar App Android (APK v1.2.8) para pistolas lectoras y celulares"
             >
               <Smartphone size={20} />
             </a>
           )}
 
-          {/* Botón de Engrane para Configurar Módulos y Herramientas (Solo Administrador) */}
-          {isAdmin && (
-            <button 
-              className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-amber-400 transition-colors" 
-              title="Configurar Módulos Visibles y Herramientas" 
-              onClick={() => setShowSettingsModal(true)}
-            >
-              <Settings size={20} />
-            </button>
-          )}
+          {/* Botón de Engrane para Configuración, Matriz, Seguridad y Solicitudes de Clave (Unificado) */}
+          <button 
+            className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 relative active:scale-95 transition-all ${
+              isAdmin && pendingPasswordRequestsCount > 0
+                ? 'bg-amber-500/25 text-amber-300 hover:bg-amber-500/40 border border-amber-500/50 animate-pulse'
+                : 'hover:bg-slate-800 text-slate-400 hover:text-amber-400 transition-colors'
+            }`}
+            title={
+              isAdmin && pendingPasswordRequestsCount > 0
+                ? `Panel de Configuración (${pendingPasswordRequestsCount} solicitudes pendientes de clave)`
+                : "Panel de Configuración, Permisos y Seguridad"
+            }
+            onClick={() => setShowSettingsModal(true)}
+          >
+            <Settings size={20} />
+            {isAdmin && pendingPasswordRequestsCount > 0 && (
+              <span className="absolute -top-1 -right-1 bg-amber-500 text-slate-950 font-black text-[9px] w-4 h-4 rounded-full flex items-center justify-center shadow-md">
+                {pendingPasswordRequestsCount}
+              </span>
+            )}
+          </button>
         </div>
         <button className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-red-400 transition-colors md:mt-1" title="Cerrar Sesión" onClick={handleLogout}>
           <X size={20} />
@@ -2156,12 +2324,22 @@ function App() {
         onClose={() => setShowPickingModal(false)}
       />
 
-      {/* Panel de Configuración de Módulos y Herramientas (Solo Administrador) */}
+      {/* Panel de Configuración de Módulos, Matriz, Seguridad y Solicitudes */}
       <ModuleSettingsModal
-        isOpen={showSettingsModal && isAdmin}
+        isOpen={showSettingsModal}
         onClose={() => setShowSettingsModal(false)}
         config={moduleConfig}
         onSaveConfig={handleSaveModuleConfig}
+        pendingRequestsCount={pendingPasswordRequestsCount}
+        onRequestsUpdated={fetchPendingRequestsCount}
+        userRole={currentUserRole || 'ADMIN'}
+      />
+
+      {/* Bandeja de Discrepancias Físicas & Auditoría */}
+      <DiscrepancyModal
+        isOpen={showDiscrepancyModal}
+        onClose={() => setShowDiscrepancyModal(false)}
+        userRole={currentUserRole || 'ADMIN'}
       />
 
       {/* Ficha Conectada 360° para cualquier artículo de cualquier módulo */}
@@ -2189,6 +2367,25 @@ function App() {
             }
           }
         }}
+      />
+
+      {/* Panel Administrador de Solicitudes de Contraseña (Solo Admin) */}
+      <AdminPasswordRequestsModal
+        isOpen={showAdminPasswordModal}
+        onClose={() => setShowAdminPasswordModal(false)}
+        onRequestsUpdated={fetchPendingRequestsCount}
+      />
+
+      {/* Modal Cambiar Mi Contraseña (Cualquier usuario logueado) */}
+      <ChangeMyPasswordModal
+        isOpen={showChangePasswordModal}
+        onClose={() => setShowChangePasswordModal(false)}
+      />
+
+      {/* Centro de Diagnóstico y Estado del Sistema (WMS Live Sync & Telemetry) */}
+      <SyncDiagnosticsModal
+        isOpen={showSyncDiagnosticsModal}
+        onClose={() => setShowSyncDiagnosticsModal(false)}
       />
     </div>
   );

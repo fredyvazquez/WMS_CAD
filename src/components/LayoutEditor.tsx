@@ -1,4 +1,4 @@
-import React, { useRef, useState, useMemo } from 'react';
+import React, { useRef, useState, useMemo, useCallback } from 'react';
 import { Stage, Layer, Rect, Text, Group, Transformer } from 'react-konva';
 import { useStore } from '../store/useStore';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
@@ -361,33 +361,61 @@ export const LayoutEditor: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  const rafWheelId = useRef<number | null>(null);
+
   const handleWheel = (e: any) => {
     e.evt.preventDefault();
     const stage = e.target.getStage();
+    if (!stage) return;
     
-    // Pinch to zoom or Ctrl+Scroll
-    if (e.evt.ctrlKey || e.evt.metaKey) {
-      const scaleBy = 1.05;
-      const oldScale = stage.scaleX();
-      const mousePointTo = {
-        x: stage.getPointerPosition().x / oldScale - stage.x() / oldScale,
-        y: stage.getPointerPosition().y / oldScale - stage.y() / oldScale,
-      };
+    const isZoom = e.evt.ctrlKey || e.evt.metaKey;
+    const deltaY = e.evt.deltaY;
+    const deltaX = e.evt.deltaX;
+    const pointer = stage.getPointerPosition();
 
-      const newScale = e.evt.deltaY < 0 ? oldScale * scaleBy : oldScale / scaleBy;
-      setStageScale(newScale);
-      setStagePos({
-        x: -(mousePointTo.x - stage.getPointerPosition().x / newScale) * newScale,
-        y: -(mousePointTo.y - stage.getPointerPosition().y / newScale) * newScale,
-      });
-    } else {
-      // Trackpad panning or normal mouse wheel panning
-      setStagePos(p => ({
-        x: p.x - e.evt.deltaX,
-        y: p.y - e.evt.deltaY
-      }));
+    if (rafWheelId.current !== null) {
+      cancelAnimationFrame(rafWheelId.current);
     }
+
+    rafWheelId.current = requestAnimationFrame(() => {
+      rafWheelId.current = null;
+      if (isZoom && pointer) {
+        const scaleBy = 1.05;
+        const oldScale = stage.scaleX();
+        const mousePointTo = {
+          x: pointer.x / oldScale - stage.x() / oldScale,
+          y: pointer.y / oldScale - stage.y() / oldScale,
+        };
+
+        const newScale = deltaY < 0 ? oldScale * scaleBy : oldScale / scaleBy;
+        setStageScale(newScale);
+        setStagePos({
+          x: -(mousePointTo.x - pointer.x / newScale) * newScale,
+          y: -(mousePointTo.y - pointer.y / newScale) * newScale,
+        });
+      } else {
+        setStagePos(p => ({
+          x: p.x - deltaX,
+          y: p.y - deltaY
+        }));
+      }
+    });
   };
+
+  const handleRackCacheRef = useCallback((node: any, isSelected: boolean) => {
+    if (!node) return;
+    if (isSelected) {
+      node.clearCache();
+    } else {
+      requestAnimationFrame(() => {
+        try {
+          if (node && typeof node.cache === 'function' && !node.isCached()) {
+            node.cache({ pixelRatio: 1 });
+          }
+        } catch { /* ignore */ }
+      });
+    }
+  }, []);
 
   const trRef = useRef<any>(null);
   const layerRef = useRef<any>(null);
@@ -417,10 +445,34 @@ export const LayoutEditor: React.FC = () => {
     return () => observer.disconnect();
   }, []);
 
-  if (!branch) return <div className="p-4">Seleccione una sucursal</div>;
-
   const GRID_SIZE = 50; // Visual grid
   const SNAP_SIZE = 10; // Drag snap step
+  const branchWidth = branch?.width || 2000;
+  const branchHeight = branch?.height || 1500;
+
+  // Viewport Culling Bounds (con 200px de margen en coordenadas de mundo para pan fluido)
+  const visibleBounds = useMemo(() => {
+    const margin = 200 / stageScale;
+    const minX = (-stagePos.x / stageScale) - margin;
+    const minY = (-stagePos.y / stageScale) - margin;
+    const maxX = ((-stagePos.x + dimensions.width) / stageScale) + margin;
+    const maxY = ((-stagePos.y + dimensions.height) / stageScale) + margin;
+    return { minX, minY, maxX, maxY };
+  }, [stagePos.x, stagePos.y, stageScale, dimensions.width, dimensions.height]);
+
+  const gridLines = useMemo(() => {
+    const lines = [];
+    for (let i = 0; i < branchWidth / GRID_SIZE; i++) {
+      lines.push(<Rect key={`v-${i}`} x={i * GRID_SIZE} y={0} width={1} height={branchHeight} fill="rgba(0,0,0,0.05)" listening={false} />);
+    }
+    for (let i = 0; i < branchHeight / GRID_SIZE; i++) {
+      lines.push(<Rect key={`h-${i}`} x={0} y={i * GRID_SIZE} width={branchWidth} height={1} fill="rgba(0,0,0,0.05)" listening={false} />);
+    }
+    return lines;
+  }, [branchWidth, branchHeight]);
+
+  if (!branch) return <div className="p-4">Seleccione una sucursal</div>;
+
   const snapToGrid = function(this: any, pos: any) {
     if (!this || !this.getParent) return pos; // Fallback
     // Convert proposed absolute pos to relative pos
@@ -437,15 +489,17 @@ export const LayoutEditor: React.FC = () => {
     return absoluteTransform.point({ x: snappedRelX, y: snappedRelY });
   };
 
-  const branchWidth = branch.width || 2000;
-  const branchHeight = branch.height || 1500;
-  const gridLines = [];
-  for (let i = 0; i < branchWidth / GRID_SIZE; i++) {
-    gridLines.push(<Rect key={`v-${i}`} x={i * GRID_SIZE} y={0} width={1} height={branchHeight} fill="rgba(0,0,0,0.05)" listening={false} />);
-  }
-  for (let i = 0; i < branchHeight / GRID_SIZE; i++) {
-    gridLines.push(<Rect key={`h-${i}`} x={0} y={i * GRID_SIZE} width={branchWidth} height={1} fill="rgba(0,0,0,0.05)" listening={false} />);
-  }
+  const isAABBVisible = (absX: number, absY: number, width: number, height: number) => {
+    return !(
+      absX + width < visibleBounds.minX ||
+      absX > visibleBounds.maxX ||
+      absY + height < visibleBounds.minY ||
+      absY > visibleBounds.maxY
+    );
+  };
+
+  const isLowLOD = stageScale < 0.35;
+  const isMediumLOD = stageScale < 0.70;
 
   return (
     <div className="w-full h-full bg-slate-200 overflow-hidden outline-none relative" ref={containerRef} tabIndex={0}>
@@ -598,11 +652,18 @@ export const LayoutEditor: React.FC = () => {
                   
                   {/* Racks in Area */}
                   {area.racks.map(rack => {
+                    const absX = (room.x || 50) + area.x + rack.x;
+                    const absY = (room.y || 50) + area.y + rack.y;
+                    const isSelected = selectedShapeIds.includes(rack.id);
+                    if (!isSelected && !isAABBVisible(absX, absY, rack.width, rack.depth)) {
+                      return null;
+                    }
                     const fillProps = getRackProps(rack);
                     return (
                       <Group
                         key={rack.id}
                         id={rack.id}
+                        ref={(node) => handleRackCacheRef(node, isSelected)}
                         x={rack.x}
                         y={rack.y}
                         rotation={rack.rotation}
@@ -627,6 +688,7 @@ export const LayoutEditor: React.FC = () => {
                         onDblTap={(e) => { e.cancelBubble = true; useStore.getState().setActiveRack(rack.id); }}
                         onDragStart={(e) => {
                           e.cancelBubble = true;
+                          try { e.target.clearCache(); } catch {}
                           if (selectedShapeIds.includes(rack.id)) {
                             dragStartNodes.current = {};
                             selectedShapeIds.forEach(id => {
@@ -652,6 +714,7 @@ export const LayoutEditor: React.FC = () => {
                         }}
                         onDragEnd={(e) => {
                           e.cancelBubble = true;
+                          try { e.target.cache({ pixelRatio: 1 }); } catch {}
                           if (e.target.id() === rack.id) {
                             if (selectedShapeIds.includes(rack.id) && dragStartNodes.current[rack.id]) {
                               const dx = e.target.x() - dragStartNodes.current[rack.id].x;
@@ -664,6 +727,7 @@ export const LayoutEditor: React.FC = () => {
                         }}
                         onTransform={(e) => {
                           const node = e.target;
+                          try { node.clearCache(); } catch {}
                           const scaleX = node.scaleX();
                           const scaleY = node.scaleY();
                           node.scaleX(1);
@@ -680,6 +744,7 @@ export const LayoutEditor: React.FC = () => {
                         }}
                         onTransformEnd={(e) => {
                           const node = e.target;
+                          try { node.cache({ pixelRatio: 1 }); } catch {}
                           useStore.getState().updateRackPosition(branch.id, room.id, area.id, rack.id, node.x(), node.y(), node.rotation());
                         }}
                       >
@@ -692,18 +757,20 @@ export const LayoutEditor: React.FC = () => {
                           fillLinearGradientEndPoint={fillProps.fillLinearGradientEndPoint}
                           fillLinearGradientColorStops={fillProps.fillLinearGradientColorStops}
                         />
-                        <Text 
-                          x={5} 
-                          y={5} 
-                          text={`${rack.name}${rack.notes ? ' 📝' : ''}`} 
-                          fontSize={13} 
-                          fill="#ffffff" 
-                          fontStyle="bold"
-                          shadowColor="#000000"
-                          shadowBlur={3}
-                          shadowOpacity={0.8}
-                        />
-                        {fillProps.subtitle && (
+                        {!isLowLOD && (
+                          <Text 
+                            x={5} 
+                            y={5} 
+                            text={`${rack.name}${rack.notes ? ' 📝' : ''}`} 
+                            fontSize={13} 
+                            fill="#ffffff" 
+                            fontStyle="bold"
+                            shadowColor={isMediumLOD ? undefined : "#000000"}
+                            shadowBlur={isMediumLOD ? 0 : 3}
+                            shadowOpacity={isMediumLOD ? 0 : 0.8}
+                          />
+                        )}
+                        {!isLowLOD && fillProps.subtitle && (
                           <Text 
                             x={5} 
                             y={20} 
@@ -711,9 +778,9 @@ export const LayoutEditor: React.FC = () => {
                             fontSize={9} 
                             fill="#ffffff" 
                             fontStyle="bold"
-                            shadowColor="#000000"
-                            shadowBlur={3}
-                            shadowOpacity={0.8}
+                            shadowColor={isMediumLOD ? undefined : "#000000"}
+                            shadowBlur={isMediumLOD ? 0 : 3}
+                            shadowOpacity={isMediumLOD ? 0 : 0.8}
                           />
                         )}
                         {selectedShapeIds.includes(rack.id) && (
@@ -727,11 +794,18 @@ export const LayoutEditor: React.FC = () => {
 
               {/* Racks outside areas but in room */}
               {room.racks.map(rack => {
+                 const absX = (room.x || 50) + rack.x;
+                 const absY = (room.y || 50) + rack.y;
+                 const isSelected = selectedShapeIds.includes(rack.id);
+                 if (!isSelected && !isAABBVisible(absX, absY, rack.width, rack.depth)) {
+                   return null;
+                 }
                  const fillProps = getRackProps(rack);
                  return (
                  <Group
                  key={rack.id}
                  id={rack.id}
+                 ref={(node) => handleRackCacheRef(node, isSelected)}
                  x={rack.x}
                  y={rack.y}
                  rotation={rack.rotation}
@@ -742,6 +816,7 @@ export const LayoutEditor: React.FC = () => {
                  onDblTap={(e) => { e.cancelBubble = true; useStore.getState().setActiveRack(rack.id); }}
                  onDragStart={(e) => {
                    e.cancelBubble = true;
+                   try { e.target.clearCache(); } catch {}
                    if (selectedShapeIds.includes(rack.id)) {
                      dragStartNodes.current = {};
                      selectedShapeIds.forEach(id => {
@@ -767,6 +842,7 @@ export const LayoutEditor: React.FC = () => {
                  }}
                  onDragEnd={(e) => {
                    e.cancelBubble = true;
+                   try { e.target.cache({ pixelRatio: 1 }); } catch {}
                    if (e.target.id() === rack.id) {
                      if (selectedShapeIds.includes(rack.id) && dragStartNodes.current[rack.id]) {
                        const dx = e.target.x() - dragStartNodes.current[rack.id].x;
@@ -779,6 +855,7 @@ export const LayoutEditor: React.FC = () => {
                  }}
                  onTransform={(e) => {
                     const node = e.target;
+                    try { node.clearCache(); } catch {}
                     const scaleX = node.scaleX();
                     const scaleY = node.scaleY();
                     node.scaleX(1);
@@ -795,6 +872,7 @@ export const LayoutEditor: React.FC = () => {
                  }}
                  onTransformEnd={(e) => {
                     const node = e.target;
+                    try { node.cache({ pixelRatio: 1 }); } catch {}
                     useStore.getState().updateRackPosition(branch.id, room.id, null, rack.id, node.x(), node.y(), node.rotation());
                  }}
                >
@@ -807,18 +885,20 @@ export const LayoutEditor: React.FC = () => {
                    fillLinearGradientEndPoint={fillProps.fillLinearGradientEndPoint}
                    fillLinearGradientColorStops={fillProps.fillLinearGradientColorStops}
                  />
-                 <Text 
-                   x={5} 
-                   y={5} 
-                   text={`${rack.name}${rack.notes ? ' 📝' : ''}`} 
-                   fontSize={13} 
-                   fill="#ffffff" 
-                   fontStyle="bold"
-                   shadowColor="#000000"
-                   shadowBlur={3}
-                   shadowOpacity={0.8}
-                 />
-                 {fillProps.subtitle && (
+                 {!isLowLOD && (
+                   <Text 
+                     x={5} 
+                     y={5} 
+                     text={`${rack.name}${rack.notes ? ' 📝' : ''}`} 
+                     fontSize={13} 
+                     fill="#ffffff" 
+                     fontStyle="bold"
+                     shadowColor={isMediumLOD ? undefined : "#000000"}
+                     shadowBlur={isMediumLOD ? 0 : 3}
+                     shadowOpacity={isMediumLOD ? 0 : 0.8}
+                   />
+                 )}
+                 {!isLowLOD && fillProps.subtitle && (
                    <Text 
                      x={5} 
                      y={20} 
@@ -826,9 +906,9 @@ export const LayoutEditor: React.FC = () => {
                      fontSize={9} 
                      fill="#ffffff" 
                      fontStyle="bold"
-                     shadowColor="#000000"
-                     shadowBlur={3}
-                     shadowOpacity={0.8}
+                     shadowColor={isMediumLOD ? undefined : "#000000"}
+                     shadowBlur={isMediumLOD ? 0 : 3}
+                     shadowOpacity={isMediumLOD ? 0 : 0.8}
                    />
                  )}
                  {selectedShapeIds.includes(rack.id) && (

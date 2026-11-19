@@ -286,3 +286,63 @@ export const formatBytes = (bytes: number): string => {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
+
+/**
+ * Rota una imagen en grados especificados (por defecto 90 grados a favor de las agujas del reloj).
+ */
+export const rotateImage = async (source: string, degrees = 90): Promise<string> => {
+  const img = await loadImage(source);
+  const canvas = document.createElement('canvas');
+  const normalizedDegrees = ((degrees % 360) + 360) % 360;
+  const rad = (normalizedDegrees * Math.PI) / 180;
+  const is90or270 = normalizedDegrees === 90 || normalizedDegrees === 270;
+  
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
+
+  canvas.width = is90or270 ? origH : origW;
+  canvas.height = is90or270 ? origW : origH;
+  
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return source;
+  
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(rad);
+  ctx.drawImage(img, -origW / 2, -origH / 2);
+  
+  return canvas.toDataURL('image/webp', 0.85);
+};
+
+/**
+ * Recorta una imagen en base a coordenadas rectangulares exactas.
+ */
+export const cropImage = async (
+  source: string, 
+  cropRect: { x: number; y: number; width: number; height: number }
+): Promise<string> => {
+  const img = await loadImage(source);
+  const canvas = document.createElement('canvas');
+  const w = Math.max(1, Math.round(cropRect.width));
+  const h = Math.max(1, Math.round(cropRect.height));
+  
+  canvas.width = w;
+  canvas.height = h;
+  
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return source;
+  
+  ctx.drawImage(
+    img, 
+    Math.round(cropRect.x), 
+    Math.round(cropRect.y), 
+    w, 
+    h, 
+    0, 
+    0, 
+    w, 
+    h
+  );
+  
+  return canvas.toDataURL('image/webp', 0.85);
+};
+

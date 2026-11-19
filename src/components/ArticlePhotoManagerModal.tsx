@@ -1,15 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { 
   X, Camera, Upload, Trash2, Check, Sparkles, 
-  Eye, AlertCircle, Sliders, SwitchCamera, Loader2, ShieldCheck
+  Eye, AlertCircle, Sliders, SwitchCamera, Loader2, ShieldCheck,
+  RotateCw, Crop, Zap, ZapOff
 } from 'lucide-react';
-import { optimizeImage, removeBackground, formatBytes } from '../utils/imageOptimizer';
+import { optimizeImage, removeBackground, formatBytes, rotateImage } from '../utils/imageOptimizer';
+import { ImageInteractiveCropper } from './ImageInteractiveCropper';
 import type { ArticleImage } from '../types';
 
 interface ArticlePhotoManagerModalProps {
   articleId: string;
   articleDescription: string;
   initialImages: ArticleImage[];
+  initialTab?: 'GALLERY' | 'CAMERA' | 'REVIEW_BG';
   onSave: (images: ArticleImage[]) => Promise<void>;
   onClose: () => void;
 }
@@ -31,6 +34,7 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   articleId,
   articleDescription,
   initialImages,
+  initialTab = 'GALLERY',
   onSave,
   onClose
 }) => {
@@ -50,7 +54,7 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
     }));
   });
 
-  const [activeTab, setActiveTab] = useState<'GALLERY' | 'CAMERA' | 'REVIEW_BG'>('GALLERY');
+  const [activeTab, setActiveTab] = useState<'GALLERY' | 'CAMERA' | 'REVIEW_BG'>(initialTab);
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number>(0);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -60,6 +64,14 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   const bgFeather = 2;
   const [bgMode, setBgMode] = useState<'transparent' | 'white' | 'light_gray'>('transparent');
   const [isBatchProcessing, setIsBatchProcessing] = useState(false);
+
+  // Estados para Linterna / Flash en cámara
+  const [isTorchOn, setIsTorchOn] = useState(false);
+  const [isTorchSupported, setIsTorchSupported] = useState(true);
+
+  // Estados para Rotación y Recorte de bordes
+  const [isRotating, setIsRotating] = useState(false);
+  const [croppingIndex, setCroppingIndex] = useState<number | null>(null);
 
   // Referencias para la cámara en vivo
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -72,17 +84,34 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   // Detener la cámara al salir o cambiar de pestaña
   const stopCamera = () => {
     if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(track => track.stop());
+      mediaStreamRef.current.getTracks().forEach(track => {
+        try {
+          track.applyConstraints({ advanced: [{ torch: false } as any] });
+        } catch { /* ignore */ }
+        track.stop();
+      });
       mediaStreamRef.current = null;
     }
     setIsCameraActive(false);
+    setIsTorchOn(false);
   };
 
-  useEffect(() => {
-    return () => {
-      stopCamera();
-    };
-  }, []);
+  // Alternar linterna / flash
+  const toggleTorch = async () => {
+    if (!mediaStreamRef.current) return;
+    const track = mediaStreamRef.current.getVideoTracks()[0];
+    if (!track) return;
+    try {
+      const nextTorch = !isTorchOn;
+      await track.applyConstraints({
+        advanced: [{ torch: nextTorch } as any]
+      });
+      setIsTorchOn(nextTorch);
+    } catch (err) {
+      console.warn('Error al alternar linterna/flash:', err);
+      setIsTorchOn(false);
+    }
+  };
 
   // Iniciar la cámara
   const startCamera = async (facing: 'environment' | 'user' = cameraFacing) => {
@@ -100,6 +129,16 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
 
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       mediaStreamRef.current = stream;
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        const caps = (track.getCapabilities && track.getCapabilities()) as any;
+        if (caps && 'torch' in caps) {
+          setIsTorchSupported(true);
+        } else {
+          setIsTorchSupported(true);
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.play();
@@ -121,6 +160,15 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
       }
     }
   };
+
+  useEffect(() => {
+    if (initialTab === 'CAMERA') {
+      startCamera();
+    }
+    return () => {
+      stopCamera();
+    };
+  }, []);
 
   // Cambiar entre cámara trasera y delantera
   const toggleCameraFacing = () => {
@@ -214,6 +262,52 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
     if (selectedPhotoIndex >= photos.length - 1) {
       setSelectedPhotoIndex(Math.max(0, photos.length - 2));
     }
+  };
+
+  // Rotar foto 90 grados a la derecha (sentido horario)
+  const handleRotatePhoto = async (index: number, degrees = 90) => {
+    const photo = photos[index];
+    if (!photo || isRotating) return;
+
+    setIsRotating(true);
+    setErrorMessage(null);
+    try {
+      const rotatedUrl = await rotateImage(photo.url, degrees);
+      let rotatedOriginal = photo.originalUrl;
+      if (photo.originalUrl && photo.originalUrl !== photo.url) {
+        rotatedOriginal = await rotateImage(photo.originalUrl, degrees);
+      } else {
+        rotatedOriginal = rotatedUrl;
+      }
+
+      let rotatedBgRemoved = photo.bgRemovedUrl;
+      if (photo.bgRemovedUrl) {
+        rotatedBgRemoved = await rotateImage(photo.bgRemovedUrl, degrees);
+      }
+
+      const opt = await optimizeImage(rotatedUrl, 1000, 1000, 0.85);
+
+      setPhotos(prev => prev.map((p, i) => {
+        if (i !== index) return p;
+        return {
+          ...p,
+          url: opt.dataUrl,
+          originalUrl: rotatedOriginal,
+          bgRemovedUrl: rotatedBgRemoved,
+          sizeBytes: opt.sizeBytes
+        };
+      }));
+    } catch (err: any) {
+      console.error('Error rotando imagen:', err);
+      setErrorMessage('No se pudo rotar la foto: ' + (err?.message || err));
+    } finally {
+      setIsRotating(false);
+    }
+  };
+
+  // Abrir editor de recorte / bordes interactivo
+  const openCropModal = (index: number) => {
+    setCroppingIndex(index);
   };
 
   // Procesar remoción de fondo para una foto individual
@@ -311,7 +405,7 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   const currentPhoto = photos[selectedPhotoIndex];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in">
+    <div className="fixed inset-0 z-[200] flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in">
       <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
         
         {/* ============================================================ */}
@@ -486,8 +580,23 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
                     </span>
                   </div>
 
-                  {/* Controles de cámara en pantalla */}
+                  {/* Controles de cámara en pantalla (Flash/Linterna + Cambio de cámara) */}
                   <div className="absolute top-3 right-3 flex items-center gap-2">
+                    {isTorchSupported && (
+                      <button
+                        type="button"
+                        onClick={toggleTorch}
+                        className={`p-2.5 rounded-xl backdrop-blur-md transition-all cursor-pointer border ${
+                          isTorchOn 
+                            ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/50 scale-105' 
+                            : 'bg-black/60 hover:bg-black/80 text-white border-white/20'
+                        }`}
+                        title={isTorchOn ? "Apagar Flash / Linterna" : "Encender Flash / Linterna"}
+                      >
+                        {isTorchOn ? <Zap size={18} className="fill-current text-slate-950" /> : <ZapOff size={18} />}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={toggleCameraFacing}
@@ -656,6 +765,25 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
                           </span>
 
                           <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleRotatePhoto(idx, 90)}
+                              disabled={isRotating}
+                              className="p-1 text-sky-400 hover:text-white hover:bg-sky-600/80 rounded transition-colors cursor-pointer"
+                              title="Girar foto 90° a la derecha"
+                            >
+                              <RotateCw size={12} className={isRotating ? "animate-spin" : ""} />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => openCropModal(idx)}
+                              className="p-1 text-amber-400 hover:text-white hover:bg-amber-600/80 rounded transition-colors cursor-pointer"
+                              title="Ajustar bordes / Recortar foto"
+                            >
+                              <Crop size={12} />
+                            </button>
+
                             {photo.bgRemovedUrl && (
                               <button
                                 type="button"
@@ -753,8 +881,29 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => handleRotatePhoto(selectedPhotoIndex, 90)}
+                    disabled={isRotating}
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-sky-600/80 text-slate-200 hover:text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700 transition-colors"
+                    title="Girar foto 90° a la derecha"
+                  >
+                    <RotateCw size={12} className={isRotating ? "animate-spin" : ""} />
+                    <span>Girar 90°</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openCropModal(selectedPhotoIndex)}
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-amber-600/80 text-slate-200 hover:text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700 transition-colors"
+                    title="Ajustar bordes / Recortar"
+                  >
+                    <Crop size={12} />
+                    <span>Recortar</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => togglePhotoOriginal(selectedPhotoIndex)}
-                    className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700"
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700"
                   >
                     <Eye size={12} />
                     <span>{currentPhoto.hasBgRemoved ? 'Ver Original' : 'Ver Sin Fondo'}</span>
@@ -910,6 +1059,31 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
         </div>
 
       </div>
+
+      {/* ============================================================ */}
+      {/* MODAL DE RECORTE INTERACTIVO (Arrastrar esquinas al ras)     */}
+      {/* ============================================================ */}
+      {croppingIndex !== null && photos[croppingIndex] && (
+        <ImageInteractiveCropper
+          imageUrl={photos[croppingIndex].url}
+          title={`Ajustar Bordes y Recortar Foto #${croppingIndex + 1}`}
+          onApplyCrop={(croppedDataUrl) => {
+            setPhotos(prev => prev.map((p, i) => {
+              if (i !== croppingIndex) return p;
+              return {
+                ...p,
+                url: croppedDataUrl,
+                originalUrl: croppedDataUrl,
+                hasBgRemoved: false,
+                bgRemovedUrl: undefined
+              };
+            }));
+            setCroppingIndex(null);
+          }}
+          onCancel={() => setCroppingIndex(null)}
+        />
+      )}
+
     </div>
   );
 };

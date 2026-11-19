@@ -3,8 +3,12 @@ import {
   X, Settings, Map, List, ClipboardCheck, History, 
   ShieldAlert, Calculator, Clock, Package, Activity, 
   ScanBarcode, CloudUpload, Download, Smartphone, 
-  Check, RotateCcw, Sparkles, SlidersHorizontal, Box
+  Check, RotateCcw, Sparkles, SlidersHorizontal, Box,
+  ShieldCheck, KeyRound, Lock, MessageSquare
 } from 'lucide-react';
+import { UserRoleAreaMatrix } from './UserRoleAreaMatrix';
+import { AdminPasswordRequestsView, ChangeMyPasswordView } from './PasswordManagementModal';
+import { WhatsAppSettingsPanel } from './WhatsAppSettingsPanel';
 
 export interface ModuleConfig {
   // Módulos / Vistas
@@ -63,28 +67,50 @@ export function saveStoredModuleConfig(cfg: ModuleConfig): void {
   }
 }
 
+export type SettingsTabType = 'MATRIX' | 'REQUESTS' | 'SECURITY' | 'MODULES' | 'ACTIONS' | 'WHATSAPP';
+
 interface ModuleSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   config: ModuleConfig;
   onSaveConfig: (newConfig: ModuleConfig) => void;
+  pendingRequestsCount?: number;
+  onRequestsUpdated?: () => void;
+  userRole?: string;
+  initialTab?: SettingsTabType;
 }
 
 export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
   isOpen,
   onClose,
   config,
-  onSaveConfig
+  onSaveConfig,
+  pendingRequestsCount = 0,
+  onRequestsUpdated,
+  userRole = 'ADMIN',
+  initialTab
 }) => {
   const [localConfig, setLocalConfig] = useState<ModuleConfig>(config);
-  const [activeTab, setActiveTab] = useState<'MODULES' | 'ACTIONS'>('MODULES');
+  const [activeTab, setActiveTab] = useState<SettingsTabType>(() => {
+    if (initialTab) return initialTab;
+    if (userRole !== 'ADMIN') return 'SECURITY';
+    if (pendingRequestsCount > 0) return 'REQUESTS';
+    return 'MATRIX';
+  });
 
   // Sincronizar estado local al abrir
   React.useEffect(() => {
     if (isOpen) {
       setLocalConfig(config);
+      if (initialTab) {
+        setActiveTab(initialTab);
+      } else if (userRole !== 'ADMIN') {
+        setActiveTab('SECURITY');
+      } else if (pendingRequestsCount > 0) {
+        setActiveTab('REQUESTS');
+      }
     }
-  }, [isOpen, config]);
+  }, [isOpen, config, initialTab, userRole, pendingRequestsCount]);
 
   if (!isOpen) return null;
 
@@ -270,7 +296,13 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-white w-full max-w-2xl max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
+      <div className={`bg-white w-full ${
+        activeTab === 'MATRIX' || activeTab === 'REQUESTS'
+          ? 'max-w-6xl'
+          : activeTab === 'SECURITY'
+          ? 'max-w-xl'
+          : 'max-w-2xl'
+      } max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 transition-all duration-200 animate-in fade-in zoom-in-95`}>
         
         {/* Modal Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 flex-shrink-0">
@@ -280,13 +312,38 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-bold">Personalizar Módulos y Herramientas</h2>
-                <span className="bg-blue-500/20 text-blue-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-blue-500/30">
-                  {activeModulesCount} Activos
-                </span>
+                <h2 className="text-base sm:text-lg font-bold">
+                  {activeTab === 'MATRIX'
+                    ? 'Panel de Control: Matriz Rol • Área • Usuario'
+                    : activeTab === 'REQUESTS'
+                    ? 'Bandeja de Solicitudes de Contraseña'
+                    : activeTab === 'SECURITY'
+                    ? 'Seguridad y Cambio de Mi Contraseña'
+                    : activeTab === 'MODULES'
+                    ? 'Personalizar Módulos y Pantallas'
+                    : 'Botones y Acciones de la Barra'}
+                </h2>
+                {activeTab === 'MODULES' && (
+                  <span className="bg-blue-500/20 text-blue-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-blue-500/30">
+                    {activeModulesCount} Activos
+                  </span>
+                )}
+                {activeTab === 'REQUESTS' && pendingRequestsCount > 0 && (
+                  <span className="bg-amber-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                    {pendingRequestsCount} Pendientes
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
-                Oculta las secciones que no necesites ahora para mantener tu espacio de trabajo limpio.
+                {activeTab === 'MATRIX'
+                  ? 'Gestiona usuarios, asigna roles operativos y restringe el acceso a sucursales y bodegas.'
+                  : activeTab === 'REQUESTS'
+                  ? 'Asigna contraseñas temporales a los operadores para que puedan entrar y cambiarlas.'
+                  : activeTab === 'SECURITY'
+                  ? 'Actualiza tu contraseña personal de forma segura en PostgreSQL.'
+                  : activeTab === 'MODULES'
+                  ? 'Oculta o muestra secciones para mantener tu espacio de trabajo enfocado.'
+                  : 'Configura botones de sincronización, respaldos JSON y descarga de la app móvil.'}
               </p>
             </div>
           </div>
@@ -298,85 +355,168 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Modal Presets Rápidos */}
-        <div className="p-4 sm:px-6 bg-slate-50 border-b border-slate-200 flex-shrink-0">
-          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-2">
-            Perfiles Rápidos de Trabajo:
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={applyPresetRacksOnly}
-              className="p-2.5 bg-white hover:bg-blue-50 border border-slate-300 hover:border-blue-400 rounded-xl text-left transition-all group flex items-start gap-2.5 shadow-xs"
-            >
-              <div className="p-1.5 bg-blue-100 text-blue-700 rounded-lg group-hover:scale-105 transition-transform">
-                <Box size={16} />
-              </div>
-              <div>
-                <strong className="text-xs text-slate-800 block">Solo Modo Racks</strong>
-                <span className="text-[10px] text-slate-500">Oculta todo excepto el diseño CAD y racks</span>
-              </div>
-            </button>
+        {/* Modal Presets Rápidos (Solo en Pestaña Módulos) */}
+        {activeTab === 'MODULES' && (
+          <div className="p-4 sm:px-6 bg-slate-50 border-b border-slate-200 flex-shrink-0">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-2">
+              Perfiles Rápidos de Trabajo:
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={applyPresetRacksOnly}
+                className="p-2.5 bg-white hover:bg-blue-50 border border-slate-300 hover:border-blue-400 rounded-xl text-left transition-all group flex items-start gap-2.5 shadow-xs"
+              >
+                <div className="p-1.5 bg-blue-100 text-blue-700 rounded-lg group-hover:scale-105 transition-transform">
+                  <Box size={16} />
+                </div>
+                <div>
+                  <strong className="text-xs text-slate-800 block">Solo Modo Racks</strong>
+                  <span className="text-[10px] text-slate-500">Oculta todo excepto el diseño CAD y racks</span>
+                </div>
+              </button>
 
-            <button
-              type="button"
-              onClick={applyPresetStandardOps}
-              className="p-2.5 bg-white hover:bg-emerald-50 border border-slate-300 hover:border-emerald-400 rounded-xl text-left transition-all group flex items-start gap-2.5 shadow-xs"
-            >
-              <div className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg group-hover:scale-105 transition-transform">
-                <Sparkles size={16} />
-              </div>
-              <div>
-                <strong className="text-xs text-slate-800 block">Almacén Estándar</strong>
-                <span className="text-[10px] text-slate-500">Racks, Inventario, Conteo y Kardex</span>
-              </div>
-            </button>
+              <button
+                type="button"
+                onClick={applyPresetStandardOps}
+                className="p-2.5 bg-white hover:bg-emerald-50 border border-slate-300 hover:border-emerald-400 rounded-xl text-left transition-all group flex items-start gap-2.5 shadow-xs"
+              >
+                <div className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg group-hover:scale-105 transition-transform">
+                  <Sparkles size={16} />
+                </div>
+                <div>
+                  <strong className="text-xs text-slate-800 block">Almacén Estándar</strong>
+                  <span className="text-[10px] text-slate-500">Racks, Inventario, Conteo y Kardex</span>
+                </div>
+              </button>
 
-            <button
-              type="button"
-              onClick={applyPresetEnableAll}
-              className="p-2.5 bg-white hover:bg-purple-50 border border-slate-300 hover:border-purple-400 rounded-xl text-left transition-all group flex items-start gap-2.5 shadow-xs"
-            >
-              <div className="p-1.5 bg-purple-100 text-purple-700 rounded-lg group-hover:scale-105 transition-transform">
-                <SlidersHorizontal size={16} />
-              </div>
-              <div>
-                <strong className="text-xs text-slate-800 block">Mostrar Todo</strong>
-                <span className="text-[10px] text-slate-500">Activa todas las vistas analíticas</span>
-              </div>
-            </button>
+              <button
+                type="button"
+                onClick={applyPresetEnableAll}
+                className="p-2.5 bg-white hover:bg-purple-50 border border-slate-300 hover:border-purple-400 rounded-xl text-left transition-all group flex items-start gap-2.5 shadow-xs"
+              >
+                <div className="p-1.5 bg-purple-100 text-purple-700 rounded-lg group-hover:scale-105 transition-transform">
+                  <SlidersHorizontal size={16} />
+                </div>
+                <div>
+                  <strong className="text-xs text-slate-800 block">Mostrar Todo</strong>
+                  <span className="text-[10px] text-slate-500">Activa todas las vistas analíticas</span>
+                </div>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Tab Switcher */}
-        <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-2 flex-shrink-0 bg-white">
-          <button
-            type="button"
-            onClick={() => setActiveTab('MODULES')}
-            className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 ${
-              activeTab === 'MODULES'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <span>Módulos y Pantallas ({activeModulesCount})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('ACTIONS')}
-            className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 ${
-              activeTab === 'ACTIONS'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <span>Botones de Barra (Nube, JSON, APK)</span>
-          </button>
+        <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-1 sm:gap-2 flex-shrink-0 bg-white overflow-x-auto">
+          {userRole === 'ADMIN' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('MATRIX')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  activeTab === 'MATRIX'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <ShieldCheck size={15} />
+                <span>Matriz Rol • Área • Usuario</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('REQUESTS')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap relative ${
+                  activeTab === 'REQUESTS'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <KeyRound size={15} />
+                <span>Solicitudes de Clave</span>
+                {pendingRequestsCount > 0 && (
+                  <span className="bg-amber-500 text-slate-950 font-black text-[9px] w-4 h-4 rounded-full flex items-center justify-center animate-pulse shadow-xs">
+                    {pendingRequestsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('SECURITY')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  activeTab === 'SECURITY'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Lock size={15} />
+                <span>Mi Contraseña</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('MODULES')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  activeTab === 'MODULES'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <SlidersHorizontal size={15} />
+                <span>Módulos ({activeModulesCount})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('ACTIONS')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  activeTab === 'ACTIONS'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Smartphone size={15} />
+                <span>Herramientas de Barra</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('WHATSAPP')}
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  activeTab === 'WHATSAPP'
+                    ? 'border-emerald-600 text-emerald-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <MessageSquare size={15} />
+                <span>Alertas WhatsApp</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('SECURITY')}
+              className="px-3 py-2 text-xs font-bold border-b-2 border-blue-600 text-blue-600 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Lock size={15} />
+              <span>Mi Contraseña y Seguridad</span>
+            </button>
+          )}
         </div>
 
-        {/* Modal Body: Lista de Toggles */}
+        {/* Modal Body */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-2.5">
-          {activeTab === 'MODULES' ? (
+          {activeTab === 'MATRIX' ? (
+            <UserRoleAreaMatrix />
+          ) : activeTab === 'REQUESTS' ? (
+            <AdminPasswordRequestsView onRequestsUpdated={onRequestsUpdated} />
+          ) : activeTab === 'SECURITY' ? (
+            <ChangeMyPasswordView onSuccess={onClose} />
+          ) : activeTab === 'WHATSAPP' ? (
+            <WhatsAppSettingsPanel />
+          ) : activeTab === 'MODULES' ? (
             moduleItems.map((item) => {
               const IconComp = item.icon;
               const isEnabled = localConfig[item.key];
@@ -473,32 +613,92 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
 
         {/* Modal Footer */}
         <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between flex-shrink-0">
-          <button 
-            type="button"
-            onClick={handleResetDefaults}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-200/60 rounded-lg transition-colors"
-          >
-            <RotateCcw size={14} />
-            <span>Restablecer</span>
-          </button>
+          {activeTab === 'MATRIX' ? (
+            <>
+              <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>Los cambios en roles, áreas y accesos se guardan en tiempo real en PostgreSQL.</span>
+              </div>
+              <button 
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all"
+              >
+                Cerrar Matriz
+              </button>
+            </>
+          ) : activeTab === 'REQUESTS' ? (
+            <>
+              <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                <span>Atiende las solicitudes para que los operadores reciban su clave temporal.</span>
+              </div>
+              <button 
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all"
+              >
+                Cerrar Solicitudes
+              </button>
+            </>
+          ) : activeTab === 'SECURITY' ? (
+            <>
+              <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                <span>Tu contraseña se encripta de forma segura con bcrypt en PostgreSQL.</span>
+              </div>
+              <button 
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all"
+              >
+                Cerrar
+              </button>
+            </>
+          ) : activeTab === 'WHATSAPP' ? (
+            <>
+              <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span>Las alertas críticas se notifican inmediatamente a los destinatarios configurados.</span>
+              </div>
+              <button 
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all"
+              >
+                Cerrar
+              </button>
+            </>
+          ) : (
+            <>
+              <button 
+                type="button"
+                onClick={handleResetDefaults}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-200/60 rounded-lg transition-colors"
+              >
+                <RotateCcw size={14} />
+                <span>Restablecer</span>
+              </button>
 
-          <div className="flex items-center gap-2">
-            <button 
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 rounded-xl"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveAndApply}
-              className="flex items-center gap-1.5 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-all"
-            >
-              <Check size={16} />
-              <span>Guardar y Aplicar</span>
-            </button>
-          </div>
+              <div className="flex items-center gap-2">
+                <button 
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAndApply}
+                  className="flex items-center gap-1.5 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm rounded-xl shadow-lg shadow-blue-500/20 active:scale-95 transition-all"
+                >
+                  <Check size={16} />
+                  <span>Guardar y Aplicar</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
       </div>

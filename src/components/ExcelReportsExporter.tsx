@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
+import { getEffectiveStock } from '../utils/inventoryCalculations';
 import { 
   FileSpreadsheet, Download, Filter
 } from 'lucide-react';
@@ -37,9 +38,9 @@ export const ExcelReportsExporter: React.FC = () => {
         'NOMBRE PROVEEDOR': r.providerName || '',
         'ALMACEN': r.warehouseId || 'ALMACEN',
         'UBICACION RACK': r.rackLocation || '',
-        'EXISTENCIA ACTUAL': r.physicalStock || 0,
+        'EXISTENCIA ACTUAL': getEffectiveStock(r),
         'COSTO UNITARIO': r.unitCost || 0,
-        'VALOR STOCK ($)': (r.physicalStock || 0) * (r.unitCost || 0),
+        'VALOR STOCK ($)': getEffectiveStock(r) * (r.unitCost || 0),
         'VENTAS ANUALES (PZAS)': r.annualSalesUnits || 0,
         'DEMANDA DIARIA': r.avgDailyDemand || 0,
         'LEAD TIME (DIAS)': r.leadTimeDays || 7,
@@ -56,7 +57,7 @@ export const ExcelReportsExporter: React.FC = () => {
 
       // 3. Hoja 2: Resumen Ejecutivo
       const totalArticles = filtered.length;
-      const totalValueStock = filtered.reduce((acc, r) => acc + ((r.physicalStock || 0) * (r.unitCost || 0)), 0);
+      const totalValueStock = filtered.reduce((acc, r) => acc + (getEffectiveStock(r) * (r.unitCost || 0)), 0);
       const criticalCount = filtered.filter(r => r.stockStatus === 'CRITICAL' || r.stockStatus === 'OUT_OF_STOCK').length;
       const reorderCount = filtered.filter(r => r.stockStatus === 'REORDER').length;
       const overstockCount = filtered.filter(r => r.stockStatus === 'OVERSTOCK').length;
@@ -75,14 +76,18 @@ export const ExcelReportsExporter: React.FC = () => {
 
       // 4. Hoja 3: Sugerencia de Compras (Artículos en Reorden)
       const reorderRows = filtered
-        .filter(r => (r.physicalStock || 0) <= (r.reorderPoint || 0))
+        .filter(r => {
+          const current = getEffectiveStock(r);
+          return current <= (r.reorderPoint || 0) && (r.reorderPoint || 0) > 0;
+        })
         .map(r => {
-          const qty = Math.max(1, (r.maxStock || 0) - (r.physicalStock || 0));
+          const current = getEffectiveStock(r);
+          const qty = Math.max(1, (r.maxStock || 0) - current);
           return {
             'CLAVE': r.id,
             'DESCRIPCION': r.description,
             'PROVEEDOR': r.provider,
-            'STOCK ACTUAL': r.physicalStock || 0,
+            'STOCK ACTUAL': current,
             'ROP': r.reorderPoint || 0,
             'STOCK MAXIMO': r.maxStock || 0,
             'CANTIDAD SUGERIDA': qty,

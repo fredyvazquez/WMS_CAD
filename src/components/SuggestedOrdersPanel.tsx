@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { useStore } from '../store/useStore';
 import { CODE_STATUS_DEFINITIONS } from '../utils/codeStatus';
+import { getEffectiveStock } from '../utils/inventoryCalculations';
 import { ProviderCatalogOrderModal } from './ProviderCatalogOrderModal';
 import { 
   ShoppingCart, AlertCircle, 
@@ -55,7 +56,11 @@ export const SuggestedOrdersPanel: React.FC = () => {
 
   // Artículos que necesitan orden (excluyendo títulos y estatus no aptos)
   const reorderCandidates = useMemo(() => {
-    return records.filter(r => (r.physicalStock || 0) <= (r.reorderPoint || 0) && (r.reorderPoint || 0) > 0);
+    return records.filter(r => {
+      const currentStock = getEffectiveStock(r);
+      const rp = r.reorderPoint || 0;
+      return currentStock <= rp && rp > 0;
+    });
   }, [records]);
 
   // Agrupar items del carrito por proveedor
@@ -77,7 +82,8 @@ export const SuggestedOrdersPanel: React.FC = () => {
       // Ignorar títulos de listas de precios ('T') o guiones
       if (c.codeStatus === 'T') return;
 
-      const needed = Math.max(1, (c.maxStock || 0) - (c.physicalStock || 0));
+      const currentStock = getEffectiveStock(c);
+      const needed = Math.max(1, (c.maxStock || 0) - currentStock);
       addToCart({
         id: c.id,
         provider: c.provider,
@@ -85,7 +91,7 @@ export const SuggestedOrdersPanel: React.FC = () => {
         quantityToOrder: needed,
         unitCost: c.unitCost || 0,
         reorderPoint: c.reorderPoint,
-        currentStock: c.physicalStock || 0,
+        currentStock,
         codeStatus: c.codeStatus,
         abcCategory: c.abcCategory
       });

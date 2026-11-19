@@ -3,7 +3,7 @@ import { useStore } from '../store/useStore';
 import { 
   Search, Camera, X, MapPin, Eye, Map as MapIcon, 
   Copy, Check, Building2, Package, Layers, 
-  DollarSign, Tag, AlertCircle, 
+  Tag, AlertCircle, 
   ArrowRight, Clock, Sparkles, FileText, Ruler, Link2,
   RefreshCw, Warehouse, ChevronLeft, ChevronRight, Maximize2,
   Edit3, Loader2
@@ -21,6 +21,14 @@ import {
   calculatePhotoCoverage, 
   type CoverageStats 
 } from '../utils/articleMetadataDb';
+import { ExchangeRateModal } from './ExchangeRateModal';
+import { 
+  getStoredExchangeRates, 
+  convertToMxn, 
+  fetchLiveExchangeRates, 
+  getArticleCurrency,
+  type ExchangeRates 
+} from '../utils/exchangeRates';
 import type { Article, ArticleMetadata, ArticleImage } from '../types';
 
 interface ArticleSearchViewProps {
@@ -37,19 +45,26 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
   const articles = useStore(state => state.articles);
   const branches = useStore(state => state.branches);
   const currentUserRole = useStore(state => state.currentUserRole);
+  const searchRemoteArticles = useStore(state => state.searchRemoteArticles);
 
   const [query, setQuery] = useState(initialSku);
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
   const [selectedPriceList, setSelectedPriceList] = useState<'a' | 'b' | 'c' | 'd' | 'e' | 'f'>('a');
   const [selectedMetadata, setSelectedMetadata] = useState<ArticleMetadata | null>(null);
   const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<Article[]>([]);
+  const [isSearchingRemote, setIsSearchingRemote] = useState(false);
 
   // Modales
   const [showScanner, setShowScanner] = useState(false);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [showEditMetadataModal, setShowEditMetadataModal] = useState(false);
   const [showCoveragePanel, setShowCoveragePanel] = useState(false);
+  const [showExchangeModal, setShowExchangeModal] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  // Tipos de cambio (USD / EUR a MXN)
+  const [exchangeRates, setExchangeRates] = useState<ExchangeRates>(getStoredExchangeRates);
 
   // Estadísticas de cobertura fotográfica
   const [coverageStats, setCoverageStats] = useState<CoverageStats>(() => {
@@ -96,6 +111,19 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     }
   }, [articles.length]);
 
+  // Sincronizar tipo de cambio oficial en vivo y escuchar actualizaciones globales
+  useEffect(() => {
+    fetchLiveExchangeRates().then(rates => {
+      setExchangeRates(rates);
+    }).catch(() => {});
+
+    const onUpdate = (e: any) => {
+      if (e.detail) setExchangeRates(e.detail);
+    };
+    window.addEventListener('wms_exchange_rate_updated', onUpdate);
+    return () => window.removeEventListener('wms_exchange_rate_updated', onUpdate);
+  }, []);
+
   // Cargar metadatos (fotos, notas, medidas, sustituto) del artículo seleccionado
   const loadMetadata = async (sku: string) => {
     setIsLoadingMetadata(true);
@@ -118,15 +146,30 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     loadMetadata(art.id);
   };
 
-  // Selección inicial si viene con initialSku
+  // Selección inicial si viene con initialSku (con respaldo remoto en PostgreSQL)
   useEffect(() => {
-    if (initialSku && initialSku.trim()) {
-      const match = articlesMap.get(initialSku.trim().toUpperCase());
-      if (match) {
-        handleSelectArticle(match);
-      }
+    const cleanSku = initialSku.trim().toUpperCase();
+    if (!cleanSku) return;
+
+    const match = articlesMap.get(cleanSku);
+    if (match) {
+      handleSelectArticle(match);
+      return;
     }
-  }, [initialSku, articlesMap]);
+
+    let cancelled = false;
+    searchRemoteArticles(cleanSku, 5, 0)
+      .then(({ items }) => {
+        if (cancelled || items.length === 0) return;
+        const exact = items.find(item => item.id.trim().toUpperCase() === cleanSku) || items[0];
+        handleSelectArticle(exact);
+      })
+      .catch(() => { /* fallback silencioso */ });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialSku, articlesMap, searchRemoteArticles]);
 
   // Autofocus en el input al entrar a la pantalla
   useEffect(() => {
@@ -150,8 +193,8 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     });
   };
 
-  // Sugerencias de búsqueda dinámica (máximo 8 resultados)
-  const suggestions = useMemo(() => {
+  // Sugerencias locales rápidas en RAM (máximo 8 resultados)
+  const localSuggestions = useMemo(() => {
     const q = query.trim().toUpperCase();
     if (!q || q.length < 2) return [];
 
@@ -180,8 +223,60 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     return results;
   }, [query, articles]);
 
+  // Complemento remoto vía RPC search_articles cuando RAM está incompleta o hay < 8 coincidencias
+  useEffect(() => {
+    const clean = query.trim();
+    if (selectedArticle || clean.length < 2 || localSuggestions.length >= 8) {
+      setRemoteSuggestions([]);
+      setIsSearchingRemote(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingRemote(true);
+    const timer = setTimeout(() => {
+      searchRemoteArticles(clean, 8, 0)
+        .then(({ items }) => {
+          if (!cancelled) {
+            setRemoteSuggestions(items);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setRemoteSuggestions([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setIsSearchingRemote(false);
+          }
+        });
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, selectedArticle, localSuggestions.length, searchRemoteArticles]);
+
+  // Sugerencias unificadas (locales prioritarias + resultados remotos deduplicados)
+  const suggestions = useMemo(() => {
+    const merged: Article[] = [...localSuggestions];
+    const seen = new Set(localSuggestions.map(item => item.id.trim().toUpperCase()));
+
+    for (const remoteItem of remoteSuggestions) {
+      const upperId = remoteItem.id.trim().toUpperCase();
+      if (!seen.has(upperId)) {
+        seen.add(upperId);
+        merged.push(articlesMap.get(upperId) || remoteItem);
+        if (merged.length >= 8) break;
+      }
+    }
+    return merged;
+  }, [localSuggestions, remoteSuggestions, articlesMap]);
+
   // Manejador cuando el usuario presiona Enter o envía el formulario
-  const handleSearchSubmit = (e?: React.FormEvent) => {
+  const handleSearchSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const clean = query.trim().toUpperCase();
     if (!clean) return;
@@ -196,11 +291,24 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     // Si hay sugerencias, tomar la primera
     if (suggestions.length > 0) {
       handleSelectArticle(suggestions[0]);
+      return;
+    }
+
+    // Respaldo en PostgreSQL si el artículo aún no está en memoria local
+    setIsSearchingRemote(true);
+    try {
+      const { items } = await searchRemoteArticles(clean, 8, 0);
+      if (items.length > 0) {
+        const remoteExact = items.find(item => item.id.trim().toUpperCase() === clean) || items[0];
+        handleSelectArticle(articlesMap.get(remoteExact.id.trim().toUpperCase()) || remoteExact);
+      }
+    } finally {
+      setIsSearchingRemote(false);
     }
   };
 
   // Escaneo de código de barras
-  const handleScanBarcode = (scannedCode: string) => {
+  const handleScanBarcode = async (scannedCode: string) => {
     setShowScanner(false);
     const code = scannedCode.trim().toUpperCase();
     if (!code) return;
@@ -209,11 +317,24 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     const match = articlesMap.get(code);
     if (match) {
       handleSelectArticle(match);
-    } else {
-      const found = articles.find(a => a.id.toUpperCase() === code || a.description?.toUpperCase().includes(code));
-      if (found) {
-        handleSelectArticle(found);
+      return;
+    }
+
+    const found = articles.find(a => a.id.toUpperCase() === code || a.description?.toUpperCase().includes(code));
+    if (found) {
+      handleSelectArticle(found);
+      return;
+    }
+
+    setIsSearchingRemote(true);
+    try {
+      const { items } = await searchRemoteArticles(code, 8, 0);
+      if (items.length > 0) {
+        const remoteExact = items.find(item => item.id.trim().toUpperCase() === code) || items[0];
+        handleSelectArticle(articlesMap.get(remoteExact.id.trim().toUpperCase()) || remoteExact);
       }
+    } finally {
+      setIsSearchingRemote(false);
     }
   };
 
@@ -321,24 +442,23 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     ? CODE_STATUS_DEFINITIONS[selectedArticle.codeStatus] 
     : null;
 
-  // Costo oficial del ERP o estimado
-  const costInfo = useMemo(() => {
-    if (!selectedArticle) return { amount: 0, isOfficial: false, isEstimated: false };
-    const directCost = selectedArticle.cost ?? selectedArticle.unitCost ?? 0;
-    if (directCost > 0) {
-      return { amount: directCost, isOfficial: true, isEstimated: false };
-    }
-    if (selectedArticle.prices?.a && selectedArticle.prices.a > 0) {
-      return { amount: Math.round(selectedArticle.prices.a * 0.6), isOfficial: false, isEstimated: true };
-    }
-    return { amount: 0, isOfficial: false, isEstimated: false };
-  }, [selectedArticle]);
-
   // Precio actual de la lista seleccionada en el menú desplegable
   const currentSelectedPrice = useMemo(() => {
     if (!selectedArticle?.prices) return 0;
     return selectedArticle.prices[selectedPriceList] || 0;
   }, [selectedArticle, selectedPriceList]);
+
+  // Moneda oficial de venta desde catálogo y luz.xlsx
+  const articleCurrency = useMemo(() => {
+    const sku = selectedArticle?.id || query;
+    if (!sku) return { sale: 'MN' as const, cost: 'MN' as const };
+    return getArticleCurrency(sku, selectedArticle || undefined);
+  }, [selectedArticle, query]);
+
+  // Conversión oficial a MXN según moneda de venta de luz.xlsx
+  const saleConversion = useMemo(() => {
+    return convertToMxn(currentSelectedPrice, articleCurrency.sale, exchangeRates);
+  }, [currentSelectedPrice, articleCurrency.sale, exchangeRates]);
 
   // Artículo sustituto enlazado si existe
   const substituteArticle = useMemo(() => {
@@ -377,6 +497,27 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
+              {/* Apartado en la esquina: Tipo de Cambio (USD y EUR a Pesos MXN) */}
+              <button
+                type="button"
+                onClick={() => setShowExchangeModal(true)}
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 hover:border-emerald-500/50 rounded-xl text-xs flex items-center gap-2 transition-all cursor-pointer shadow-md group"
+                title="Tipo de Cambio oficial (Dólar y Euro a Pesos MXN). Clic para consultar o poner un valor propio."
+              >
+                <div className="flex items-center gap-1 font-mono font-bold text-emerald-400">
+                  <span className="text-[10px] text-slate-400 uppercase font-sans font-medium">USD:</span>
+                  <span>${exchangeRates.usdToMxn.toFixed(2)}</span>
+                </div>
+                <span className="text-slate-600 font-mono">|</span>
+                <div className="flex items-center gap-1 font-mono font-bold text-purple-400">
+                  <span className="text-[10px] text-slate-400 uppercase font-sans font-medium">EUR:</span>
+                  <span>${exchangeRates.eurToMxn.toFixed(2)}</span>
+                </div>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 group-hover:bg-emerald-600 group-hover:text-white transition-colors font-sans">
+                  Editar ✎
+                </span>
+              </button>
+
               {/* Botón de Auditoría de Cobertura de Fotos */}
               <button
                 type="button"
@@ -452,7 +593,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
           </form>
 
           {/* Menú Desplegable de Sugerencias en Tiempo Real */}
-          {!selectedArticle && suggestions.length > 0 && (
+          {!selectedArticle && query.trim().length >= 2 && (suggestions.length > 0 || isSearchingRemote) && (
             <div className="bg-slate-900 border border-slate-700 rounded-xl overflow-hidden shadow-2xl divide-y divide-slate-800 animate-in fade-in max-h-72 overflow-y-auto">
               {suggestions.map((art) => {
                 const def = art.codeStatus ? CODE_STATUS_DEFINITIONS[art.codeStatus] : null;
@@ -494,6 +635,12 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                   </button>
                 );
               })}
+              {isSearchingRemote && (
+                <div className="px-4 py-2 text-xs text-slate-400 flex items-center gap-2 bg-slate-900/90">
+                  <Loader2 size={13} className="animate-spin text-blue-400 shrink-0" />
+                  <span>Consultando catálogo en PostgreSQL...</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -874,40 +1021,9 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 4: COSTOS, PRECIOS Y DATOS TÉCNICOS                 */}
+              {/* TARJETA 4: PRECIOS DE VENTA Y DATOS TÉCNICOS                 */}
               {/* ============================================================ */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {/* Costo ERP */}
-                <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between text-slate-400 mb-1">
-                      <span className="text-[11px] font-bold uppercase tracking-wider">Costo ERP</span>
-                      <div className="flex items-center gap-1">
-                        {costInfo.isOfficial ? (
-                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                            LUZ OFICIAL
-                          </span>
-                        ) : costInfo.isEstimated ? (
-                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                            ESTIMADO
-                          </span>
-                        ) : null}
-                        <DollarSign size={16} className="text-emerald-400" />
-                      </div>
-                    </div>
-                    <div className="text-xl md:text-2xl font-black text-emerald-400 font-mono tracking-tight mt-1">
-                      {costInfo.amount > 0 ? `$${costInfo.amount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'Consultar ERP'}
-                    </div>
-                  </div>
-                  <span className="text-[10px] text-slate-400 block mt-2 border-t border-slate-800/80 pt-1.5">
-                    {costInfo.isOfficial 
-                      ? 'Costo unitario oficial base luz.xlsx' 
-                      : costInfo.isEstimated 
-                      ? 'Estimado (60% de Lista A)' 
-                      : 'Sin costo registrado'}
-                  </span>
-                </div>
-
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {/* Precio Venta con Menú Desplegable */}
                 <div className="bg-slate-950 border border-slate-800 p-4 rounded-2xl shadow-lg flex flex-col justify-between">
                   <div>
@@ -915,38 +1031,78 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                       <div className="flex items-center gap-1.5 text-slate-400">
                         <Tag size={15} className="text-blue-400 shrink-0" />
                         <span className="text-[11px] font-bold uppercase tracking-wider">Precio Lista</span>
+                        <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold border ${
+                          saleConversion.originalCurrency === 'US'
+                            ? 'bg-blue-500/20 text-blue-300 border-blue-500/30'
+                            : saleConversion.originalCurrency === 'EU'
+                            ? 'bg-purple-500/20 text-purple-300 border-purple-500/30'
+                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                        }`}>
+                          {saleConversion.label}
+                        </span>
                       </div>
                       
                       {/* Dropdown de Listas de Precios */}
                       <select
                         value={selectedPriceList}
                         onChange={(e) => setSelectedPriceList(e.target.value as any)}
-                        className="bg-slate-900 border border-slate-700 hover:border-blue-500 text-blue-300 text-[11px] font-bold rounded-lg px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer transition-colors max-w-[130px] truncate"
+                        className="bg-slate-900 border border-slate-700 hover:border-blue-500 text-blue-300 text-[11px] font-bold rounded-lg px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer transition-colors max-w-[145px] truncate"
                         title="Desplegar demás costos y precios de lista"
                       >
-                        <option value="a">Lista A ({selectedArticle.prices?.a ? `$${selectedArticle.prices.a.toLocaleString('es-MX')}` : 'N/A'})</option>
-                        <option value="b">Lista B ({selectedArticle.prices?.b ? `$${selectedArticle.prices.b.toLocaleString('es-MX')}` : 'N/A'})</option>
-                        <option value="c">Lista C ({selectedArticle.prices?.c ? `$${selectedArticle.prices.c.toLocaleString('es-MX')}` : 'N/A'})</option>
-                        <option value="d">Lista D ({selectedArticle.prices?.d ? `$${selectedArticle.prices.d.toLocaleString('es-MX')}` : 'N/A'})</option>
-                        <option value="e">Lista E ({selectedArticle.prices?.e ? `$${selectedArticle.prices.e.toLocaleString('es-MX')}` : 'N/A'})</option>
-                        <option value="f">Lista F ({selectedArticle.prices?.f ? `$${selectedArticle.prices.f.toLocaleString('es-MX')}` : 'N/A'})</option>
+                        {(['a', 'b', 'c', 'd', 'e', 'f'] as const).map(letter => {
+                          const rawVal = selectedArticle.prices?.[letter] || 0;
+                          const conv = convertToMxn(rawVal, articleCurrency.sale, exchangeRates);
+                          const text = rawVal > 0 
+                            ? (conv.isConverted 
+                                ? `$${rawVal.toLocaleString('es-MX', { minimumFractionDigits: 2 })} ${conv.label} → $${conv.amountMxn.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN` 
+                                : `$${rawVal.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN`)
+                            : 'N/A';
+                          return (
+                            <option key={letter} value={letter}>Lista {letter.toUpperCase()} ({text})</option>
+                          );
+                        })}
                       </select>
                     </div>
 
-                    <div className="flex items-baseline justify-between gap-2 mt-1">
-                      <div className="text-xl md:text-2xl font-black text-blue-400 font-mono tracking-tight">
-                        {currentSelectedPrice > 0 ? `$${currentSelectedPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : 'N/A'}
+                    {currentSelectedPrice > 0 ? (
+                      saleConversion.isConverted ? (
+                        <div className="mt-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <div className="text-xl md:text-2xl font-black text-emerald-400 font-mono tracking-tight">
+                              ${saleConversion.amountMxn.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
+                            </div>
+                            <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase">
+                              Lista {selectedPriceList.toUpperCase()}
+                            </span>
+                          </div>
+                          <div className="text-xs font-mono font-bold text-blue-300 mt-0.5 flex items-center justify-between">
+                            <span>Base: ${saleConversion.originalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })} {saleConversion.label}</span>
+                            <span className="text-[10px] text-emerald-400/90 font-bold">T.C. ${saleConversion.rate.toFixed(2)} MXN/{saleConversion.label}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-baseline justify-between gap-2 mt-1">
+                          <div className="text-xl md:text-2xl font-black text-blue-400 font-mono tracking-tight">
+                            ${currentSelectedPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN
+                          </div>
+                          <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase">
+                            Lista {selectedPriceList.toUpperCase()}
+                          </span>
+                        </div>
+                      )
+                    ) : (
+                      <div className="text-xl md:text-2xl font-black text-slate-500 font-mono tracking-tight mt-1">
+                        N/A
                       </div>
-                      <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase">
-                        Lista {selectedPriceList.toUpperCase()}
-                      </span>
-                    </div>
+                    )}
 
                     {/* Chips rápidos de cambio directo (A, B, C, D) */}
                     <div className="flex items-center gap-1 mt-2">
                       {(['a', 'b', 'c', 'd'] as const).map(listKey => {
                         const isCurrent = selectedPriceList === listKey;
-                        const hasVal = Boolean(selectedArticle.prices?.[listKey] && selectedArticle.prices[listKey]! > 0);
+                        const pVal = selectedArticle.prices?.[listKey] || 0;
+                        const hasVal = pVal > 0;
+                        const pConv = convertToMxn(pVal, articleCurrency.sale, exchangeRates);
                         return (
                           <button
                             key={listKey}
@@ -959,7 +1115,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                                 ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800'
                                 : 'bg-slate-900/50 text-slate-600 border border-slate-900'
                             }`}
-                            title={`Ver ${listKey.toUpperCase()}: ${selectedArticle.prices?.[listKey] ? `$${selectedArticle.prices[listKey]!.toLocaleString('es-MX')}` : 'Sin precio'}`}
+                            title={`Ver ${listKey.toUpperCase()}: ${hasVal ? (pConv.isConverted ? `$${pVal} ${pConv.label} ($${pConv.amountMxn} MXN)` : `$${pVal} MXN`) : 'Sin precio'}`}
                           >
                             {listKey.toUpperCase()}
                           </button>
@@ -1414,6 +1570,16 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
           )}
         </div>
       )}
+
+      {/* ============================================================ */}
+      {/* MODAL 6: GESTOR Y CONSULTA DE TIPO DE CAMBIO (USD/EUR A MXN) */}
+      {/* ============================================================ */}
+      <ExchangeRateModal
+        isOpen={showExchangeModal}
+        onClose={() => setShowExchangeModal(false)}
+        rates={exchangeRates}
+        onRatesUpdated={(newRates) => setExchangeRates(newRates)}
+      />
 
     </div>
   );

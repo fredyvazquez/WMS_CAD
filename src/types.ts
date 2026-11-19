@@ -22,6 +22,8 @@ export interface Article {
   unit?: string;
   cost?: number;
   unitCost?: number;
+  currencySale?: 'MN' | 'US' | 'EU' | string;
+  currencyCost?: 'MN' | 'US' | 'EU' | string;
   providerSku?: string;
   prices?: {
     a?: number;
@@ -43,11 +45,33 @@ export interface ArticleImage {
   sizeBytes?: number;
 }
 
+export interface PhysicalAuditEntry {
+  id: string;
+  date: string;
+  countedQuantity: number;
+  theoreticalQuantity: number;
+  difference: number;
+  operator: string;
+  notes?: string;
+  branchName?: string;
+}
+
+export interface PhysicalAuditRecord {
+  lastCountedQuantity: number;
+  theoreticalQuantity: number;
+  difference: number;
+  lastCountedAt: string;
+  countedBy: string;
+  notes?: string;
+  history?: PhysicalAuditEntry[];
+}
+
 export interface ArticleMetadata {
   article_id: string;
   notes?: string;
   dimensions?: string; // ej: "3/4 pulg x 2 pulg" o "12mm x 50mm"
   technical_details?: Record<string, any>;
+  physical_audit?: PhysicalAuditRecord; // Conteo físico registrado sin alterar teórico
   substitute_article_id?: string; // Clave del artículo nuevo o reemplazo
   substitute_notes?: string; // Nota explicativa del reemplazo
   images: ArticleImage[]; // Hasta 5 imágenes
@@ -64,6 +88,9 @@ export interface CellItem {
   physicalQuantity?: number; // Conteo físico registrado en bodega
   notes?: string;
   registeredAt?: string; // Fecha de registro/conteo físico
+  boxId?: string; // Clave o ID de la caja/gaveta (ej. 'CAJA-1', 'GAVETA-A')
+  boxName?: string; // Nombre de la caja (ej. 'Caja 1', 'Caja Tornillos')
+  subSlot?: 'A' | 'B' | string; // Para celdas divididas en dos ('A' = Izq/Arriba, 'B' = Der/Abajo)
 }
 
 export interface Cell {
@@ -77,6 +104,13 @@ export interface Cell {
   items?: CellItem[]; // For multiple subdivisions
   notes?: string;
   registeredAt?: string;
+  colSpan?: number;
+  rowSpan?: number;
+  isMergedChild?: boolean;
+  mergedParentId?: string;
+  splitType?: 'none' | 'vertical' | 'horizontal'; // 'vertical' (Izq/Der) o 'horizontal' (Arriba/Abajo)
+  subdivisions?: number; // 2 si está dividida en dos
+  disabled?: boolean; // Indica si la celda ha sido eliminada o desactivada del rack
 }
 
 export interface Rack {
@@ -245,6 +279,8 @@ export interface InventoryRecord {
   
   unitCost: number;
   unitPrice?: number;
+  currencyCost?: string;
+  currencySale?: string;
   annualSalesUnits?: number;
   avgDailyDemand?: number;
   
@@ -390,4 +426,49 @@ export interface InternalMovementsSummary {
   exitsCount: number;
   entriesCount: number;
 }
+
+export interface PendingRackDiff {
+  id: string;
+  name: string;
+  branchName: string;
+  roomName: string;
+  areaName?: string;
+  changeType: 'MOVED' | 'PROPERTIES' | 'ADDED' | 'CELLS_MODIFIED';
+  details: string;
+}
+
+export interface PendingSyncAnalysis {
+  hasPendingLocalChanges: boolean;
+  syncStatus: 'idle' | 'saving' | 'saved' | 'error';
+  lastSyncError: string | null;
+  lastLoadedUpdatedAt: string | null;
+  modifiedRacks: PendingRackDiff[];
+  offlineTxCount: number;
+  offlineTransactions: any[];
+  isIdenticalToBaseline: boolean;
+  totalArticlesCount: number;
+  totalRacksCount: number;
+  totalCellsCount: number;
+  totalBranchesCount: number;
+}
+
+export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
+
+export interface SystemLog {
+  id?: string;
+  created_at?: string;
+  level: LogLevel;
+  module: string;
+  message: string;
+  stack?: string;
+  context?: Record<string, any>;
+  fingerprint?: string;
+  branch_id?: string;
+  user_id?: string;
+  resolved?: boolean;
+  resolved_at?: string;
+  resolved_by?: string;
+}
+
+
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useRef, useEffect } from 'react';
 import type { Room } from '../types';
 import { Compass, ZoomIn, ZoomOut, Target, Maximize2 } from 'lucide-react';
 
@@ -67,6 +67,21 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'focused' | 'full'>('focused');
   const [zoomScale, setZoomScale] = useState<number>(1.0);
+  const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  const svgContainerRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+
+  // Gesture refs for mobile pinch-to-zoom and drag-to-pan
+  const pinchStartRef = useRef<{ dist: number; startZoomScale: number } | null>(null);
+  const touchPanRef = useRef<{ startX: number; startY: number; startPan: { x: number; y: number }; hasMoved: boolean } | null>(null);
+  const lastTapRef = useRef<number>(0);
+  const wasDraggingRef = useRef<boolean>(false);
+
+  // Reset pan whenever active rack or room changes
+  useEffect(() => {
+    setPanOffset({ x: 0, y: 0 });
+  }, [activeRackId, room.id]);
 
   // Extract all racks in the room with exact Konva absolute coordinates and rotated bounds
   const { racks, activeRack, currentViewBox } = useMemo(() => {
@@ -169,15 +184,15 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
 
       vbW = baseW * zoomScale;
       vbH = baseH * zoomScale;
-      vbX = cx - vbW / 2;
-      vbY = cy - vbH / 2;
+      vbX = cx - vbW / 2 + panOffset.x;
+      vbY = cy - vbH / 2 + panOffset.y;
     } else if (viewMode === 'full') {
       vbW = fullW * zoomScale;
       vbH = fullH * zoomScale;
       const cx = fullMinX + fullW / 2;
       const cy = fullMinY + fullH / 2;
-      vbX = cx - vbW / 2;
-      vbY = cy - vbH / 2;
+      vbX = cx - vbW / 2 + panOffset.x;
+      vbY = cy - vbH / 2 + panOffset.y;
     }
 
     return {
@@ -185,23 +200,156 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
       activeRack: active,
       currentViewBox: { minX: vbX, minY: vbY, width: vbW, height: vbH }
     };
-  }, [room, activeRackId, otherLocationRackIds, viewMode, zoomScale]);
+  }, [room, activeRackId, otherLocationRackIds, viewMode, zoomScale, panOffset]);
 
   const roomW = room.width || 1200;
   const roomH = room.height || 1800;
   const refW = currentViewBox.width;
 
   const handleZoomIn = () => {
-    setZoomScale(prev => Math.max(0.4, prev * 0.8));
+    setZoomScale(prev => Math.max(0.18, prev * 0.75));
   };
 
   const handleZoomOut = () => {
-    setZoomScale(prev => Math.min(2.5, prev * 1.25));
+    setZoomScale(prev => Math.min(3.5, prev * 1.33));
   };
 
   const handleResetZoom = () => {
     setZoomScale(1.0);
+    setPanOffset({ x: 0, y: 0 });
     setViewMode('focused');
+  };
+
+  // Gestos táctiles nativos para celular: Pinch to Zoom (2 dedos) y Desplazamiento (1 dedo)
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      // Pinch to Zoom con 2 dedos
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      pinchStartRef.current = {
+        dist: Math.max(10, dist),
+        startZoomScale: zoomScale
+      };
+      touchPanRef.current = null;
+    } else if (e.touches.length === 1) {
+      // Detección de doble toque táctil para zoom rápido
+      const now = Date.now();
+      if (now - lastTapRef.current < 300) {
+        if (zoomScale < 0.9) {
+          setZoomScale(1.0);
+          setPanOffset({ x: 0, y: 0 });
+        } else {
+          setZoomScale(0.42);
+        }
+        lastTapRef.current = 0;
+        touchPanRef.current = null;
+        return;
+      }
+      lastTapRef.current = now;
+
+      const t = e.touches[0];
+      touchPanRef.current = {
+        startX: t.clientX,
+        startY: t.clientY,
+        startPan: { ...panOffset },
+        hasMoved: false
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchStartRef.current) {
+      if (e.cancelable) e.preventDefault();
+      wasDraggingRef.current = true;
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const currentDist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      const factor = currentDist / pinchStartRef.current.dist;
+
+      // factor > 1 (separando dedos) => zoom in (menor zoomScale)
+      // factor < 1 (juntando dedos) => zoom out (mayor zoomScale)
+      const nextScale = pinchStartRef.current.startZoomScale / factor;
+      const clampedScale = Math.min(3.5, Math.max(0.18, nextScale));
+      setZoomScale(clampedScale);
+    } else if (e.touches.length === 1 && touchPanRef.current) {
+      const t = e.touches[0];
+      const dx = t.clientX - touchPanRef.current.startX;
+      const dy = t.clientY - touchPanRef.current.startY;
+
+      if (Math.hypot(dx, dy) > 5) {
+        touchPanRef.current.hasMoved = true;
+        wasDraggingRef.current = true;
+        if (e.cancelable) e.preventDefault();
+
+        if (svgRef.current) {
+          const rect = svgRef.current.getBoundingClientRect();
+          const scaleX = currentViewBox.width / (rect.width || 1);
+          const scaleY = currentViewBox.height / (rect.height || 1);
+
+          setPanOffset({
+            x: touchPanRef.current.startPan.x - dx * scaleX,
+            y: touchPanRef.current.startPan.y - dy * scaleY
+          });
+        }
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length < 2) {
+      pinchStartRef.current = null;
+    }
+    if (e.touches.length === 0) {
+      touchPanRef.current = null;
+      setTimeout(() => {
+        wasDraggingRef.current = false;
+      }, 140);
+    }
+  };
+
+  // Zoom con rueda de mouse (en desktop)
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const zoomFactor = e.deltaY < 0 ? 0.85 : 1.18;
+    setZoomScale(prev => Math.min(3.5, Math.max(0.18, prev * zoomFactor)));
+  };
+
+  // Arrastre con mouse en desktop
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialPan = { ...panOffset };
+
+    const onMouseMove = (moveEvt: MouseEvent) => {
+      const dx = moveEvt.clientX - startX;
+      const dy = moveEvt.clientY - startY;
+      if (Math.hypot(dx, dy) > 4) {
+        wasDraggingRef.current = true;
+        if (svgRef.current) {
+          const rect = svgRef.current.getBoundingClientRect();
+          const scaleX = currentViewBox.width / (rect.width || 1);
+          const scaleY = currentViewBox.height / (rect.height || 1);
+          setPanOffset({
+            x: initialPan.x - dx * scaleX,
+            y: initialPan.y - dy * scaleY
+          });
+        }
+      }
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      setTimeout(() => {
+        wasDraggingRef.current = false;
+      }, 140);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
   };
 
   // Separar en capas de profundidad:
@@ -219,7 +367,7 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
         <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
           <button
             type="button"
-            onClick={() => { setViewMode('focused'); setZoomScale(1.0); }}
+            onClick={() => { setViewMode('focused'); setZoomScale(1.0); setPanOffset({ x: 0, y: 0 }); }}
             className={`px-2 py-0.5 text-[10px] font-bold rounded flex items-center gap-1 transition-all cursor-pointer ${
               viewMode === 'focused'
                 ? 'bg-amber-500 text-slate-950 shadow-xs'
@@ -232,7 +380,7 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => { setViewMode('full'); setZoomScale(1.0); }}
+            onClick={() => { setViewMode('full'); setZoomScale(1.0); setPanOffset({ x: 0, y: 0 }); }}
             className={`px-2 py-0.5 text-[10px] font-bold rounded flex items-center gap-1 transition-all cursor-pointer ${
               viewMode === 'full'
                 ? 'bg-blue-600 text-white shadow-xs'
@@ -245,13 +393,13 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
           </button>
         </div>
 
-        {/* Zoom Controls */}
+        {/* Zoom Controls con porcentaje dinámico */}
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={handleZoomIn}
             className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white active:scale-90 transition-all cursor-pointer"
-            title="Acercar mapa (Zoom In)"
+            title="Acercar mapa (Zoom In - también puedes pellizcar con dos dedos)"
           >
             <ZoomIn size={12} />
           </button>
@@ -259,26 +407,36 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
             type="button"
             onClick={handleZoomOut}
             className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white active:scale-90 transition-all cursor-pointer"
-            title="Alejar mapa (Zoom Out)"
+            title="Alejar mapa (Zoom Out - también puedes pellizcar con dos dedos)"
           >
             <ZoomOut size={12} />
           </button>
           <button
             type="button"
             onClick={handleResetZoom}
-            className="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-mono active:scale-90 transition-all cursor-pointer"
-            title="Re-centrar en el rack actual"
+            className="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-mono active:scale-90 transition-all cursor-pointer min-w-[38px] text-center"
+            title="Restablecer zoom (100%) y centrar plano"
           >
-            100%
+            {Math.round((1 / zoomScale) * 100)}%
           </button>
         </div>
       </div>
 
-      {/* Mini-map SVG Canvas */}
-      <div className="relative w-full aspect-4/3 bg-slate-900/95 overflow-hidden flex items-center justify-center">
+      {/* Mini-map SVG Canvas con soporte táctil nativo (Pinch-to-zoom y Pan) */}
+      <div 
+        ref={svgContainerRef}
+        className="relative w-full aspect-4/3 bg-slate-900/95 overflow-hidden flex items-center justify-center touch-none cursor-grab active:cursor-grabbing select-none"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onWheel={handleWheel}
+        onMouseDown={handleMouseDown}
+      >
         <svg
+          ref={svgRef}
           viewBox={`${currentViewBox.minX} ${currentViewBox.minY} ${currentViewBox.width} ${currentViewBox.height}`}
-          className="w-full h-full block"
+          className="w-full h-full block pointer-events-auto"
           preserveAspectRatio="xMidYMid meet"
         >
           {/* Room Boundary Walls */}
@@ -327,7 +485,10 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
                 key={rk.id} 
                 transform={`translate(${rk.absX}, ${rk.absY}) rotate(${rk.rotation || 0})`}
                 className="cursor-pointer group"
-                onClick={() => onSelectRack?.(rk.id)}
+                onClick={() => {
+                  if (wasDraggingRef.current) return;
+                  onSelectRack?.(rk.id);
+                }}
               >
                 <rect
                   x={0}
@@ -362,7 +523,10 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
                 key={rk.id} 
                 transform={`translate(${rk.absX}, ${rk.absY}) rotate(${rk.rotation || 0})`}
                 className="cursor-pointer group select-none" 
-                onClick={() => onSelectRack?.(rk.id)}
+                onClick={() => {
+                  if (wasDraggingRef.current) return;
+                  onSelectRack?.(rk.id);
+                }}
               >
                 <rect
                   x={0}
@@ -398,7 +562,10 @@ export const WarehouseMiniMap: React.FC<WarehouseMiniMapProps> = ({
                 key={rk.id} 
                 transform={`translate(${rk.absX}, ${rk.absY}) rotate(${rk.rotation || 0})`}
                 className="cursor-pointer select-none" 
-                onClick={() => onSelectRack?.(rk.id)}
+                onClick={() => {
+                  if (wasDraggingRef.current) return;
+                  onSelectRack?.(rk.id);
+                }}
               >
                 {/* Halo fijo centrado exactamente en el perímetro del rack */}
                 <rect

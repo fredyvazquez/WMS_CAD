@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import * as XLSX from 'xlsx';
 import { 
   X, UploadCloud, CheckCircle2, AlertTriangle, 
   Loader2, Database, Layers, ShieldCheck, Calendar,
@@ -7,6 +6,7 @@ import {
   Layers3, Filter, Hash, Search
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
+import { parseWorkbookWorker } from '../hooks/useAnalyticsWorker';
 import { 
   syncBatchTransactions, 
   fetchLatestTransactionInfo, 
@@ -82,7 +82,7 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
   const [fileName, setFileName] = useState<string | null>(null);
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [selectedSheet, setSelectedSheet] = useState<string>('');
-  const [rawWorkbook, setRawWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const fileBufferRef = useRef<ArrayBuffer | null>(null);
 
   const [isParsing, setIsParsing] = useState(false);
   const [allParsedRows, setAllParsedRows] = useState<KardexMovementRow[]>([]);
@@ -243,8 +243,8 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
     return b?.id || branches[0]?.id || 'b-1';
   };
 
-  // Manejador de selección de archivo Excel
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Manejador de selección de archivo Excel con Web Worker asíncrono
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -254,40 +254,38 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
     setImportStatus('idle');
     setCompletedSummary(null);
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = evt.target?.result;
-        const wb = XLSX.read(data, { type: 'binary', cellDates: true });
-        setRawWorkbook(wb);
-        setSheetNames(wb.SheetNames);
-        
-        // Auto-seleccionar hoja preferida (año actual / kardex)
-        const currentYear = new Date().getFullYear().toString();
-        let defaultSheet = wb.SheetNames[0];
-        const preferred = wb.SheetNames.find(s => s.toLowerCase().includes(currentYear) || s.toLowerCase().includes('kardex'));
-        if (preferred) defaultSheet = preferred;
-        
+    try {
+      const buffer = await file.arrayBuffer();
+      fileBufferRef.current = buffer.slice(0);
+
+      const parsed = await parseWorkbookWorker(buffer);
+      setSheetNames(parsed.sheetNames);
+
+      const currentYear = new Date().getFullYear().toString();
+      let defaultSheet = parsed.activeSheet;
+      const preferred = parsed.sheetNames.find(s => s.toLowerCase().includes(currentYear) || s.toLowerCase().includes('kardex'));
+
+      if (preferred && preferred !== parsed.activeSheet && fileBufferRef.current) {
+        defaultSheet = preferred;
+        const reParsed = await parseWorkbookWorker(fileBufferRef.current.slice(0), preferred);
         setSelectedSheet(defaultSheet);
-        processSheet(wb, defaultSheet);
-      } catch (err: any) {
-        console.error('Error leyendo archivo Excel:', err);
-        setStatusMessage(`Error leyendo archivo: ${err.message}`);
-        setIsParsing(false);
+        processRows(reParsed.rawRows, defaultSheet);
+      } else {
+        setSelectedSheet(defaultSheet);
+        processRows(parsed.rawRows, defaultSheet);
       }
-    };
-    reader.readAsBinaryString(file);
+    } catch (err: any) {
+      console.error('Error leyendo archivo Excel en worker:', err);
+      setStatusMessage(`Error leyendo archivo: ${err.message}`);
+      setIsParsing(false);
+    }
   };
 
-  // Procesar hoja seleccionada detectando Folio, Serie, Fecha, Clave y Cantidades
-  const processSheet = (wb: XLSX.WorkBook, sheetName: string) => {
+  // Procesar filas de la hoja seleccionada detectando Folio, Serie, Fecha, Clave y Cantidades
+  const processRows = (rawRows: any[][], _sheetName?: string) => {
     setIsParsing(true);
     try {
-      const ws = wb.Sheets[sheetName];
-      if (!ws) throw new Error(`Hoja "${sheetName}" no encontrada.`);
-
-      const rawRows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
-      if (rawRows.length < 2) throw new Error('La hoja seleccionada no contiene suficientes filas.');
+      if (!rawRows || rawRows.length < 2) throw new Error('La hoja seleccionada no contiene suficientes filas.');
 
       // Localizar encabezados
       let headerRowIndex = 0;
@@ -489,11 +487,19 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
     }
   };
 
-  const handleSheetChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+  const handleSheetChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const sheet = e.target.value;
     setSelectedSheet(sheet);
-    if (rawWorkbook) {
-      processSheet(rawWorkbook, sheet);
+    if (fileBufferRef.current) {
+      setIsParsing(true);
+      try {
+        const reParsed = await parseWorkbookWorker(fileBufferRef.current.slice(0), sheet);
+        processRows(reParsed.rawRows, sheet);
+      } catch (err: any) {
+        console.error('Error cambiando de hoja:', err);
+        setStatusMessage(`Error procesando hoja: ${err.message}`);
+        setIsParsing(false);
+      }
     }
   };
 

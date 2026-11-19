@@ -11,10 +11,13 @@ import {
   calculateInventoryMetrics, 
   performAbcAnalysis,
   calculateProviderMetricsFromTransactions,
+  getEffectiveStock,
   type ComputedProviderMetrics,
   type TransactionInputItem
 } from '../utils/inventoryCalculations';
 import { getCachedAnalyzerData, setCachedAnalyzerData } from '../utils/analyzerDb';
+import { calculateAbcWorker } from '../hooks/useAnalyticsWorker';
+import { getStoredExchangeRates } from '../utils/exchangeRates';
 
 export type DatasetScope = 'WAREHOUSE' | 'FULL_CATALOG';
 
@@ -528,7 +531,8 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         for (const item of eligibleItems) {
           if (deficitAmount <= 0 && deficitPieces <= 0) break;
           const cost = item.unitCost > 0 ? item.unitCost : 50;
-          const maxAllowed = Math.max(1, (item.maxStock || 10) - (item.physicalStock || 0));
+          const currentStock = getEffectiveStock(item);
+          const maxAllowed = Math.max(1, (item.maxStock || 10) - currentStock);
           const unitsForAmount = deficitAmount > 0 ? Math.ceil(deficitAmount / cost) : 0;
           const neededUnits = Math.min(maxAllowed, Math.max(unitsForAmount, deficitPieces, 1));
 
@@ -544,7 +548,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
                 quantityToOrder: neededUnits,
                 unitCost: cost,
                 reorderPoint: item.reorderPoint,
-                currentStock: item.physicalStock || 0,
+                currentStock,
                 codeStatus: item.codeStatus,
                 abcCategory: item.abcCategory
               });
@@ -603,15 +607,21 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         });
 
         const currentPeriod = get().periodDays || 30;
-        let finalRecords = Array.from(recordsMap.values()).map(rec => {
+        const finalRecords = Array.from(recordsMap.values()).map(rec => {
           rec.theoreticalStock = computeTheoreticalStock(rec.initialStock || 0, rec.entries || 0, rec.exits || 0);
           rec.rotation = (rec.theoreticalStock || 0) > 0 ? (rec.exits || 0) / rec.theoreticalStock : (rec.exits || 0);
           const metrics = calculateInventoryMetrics(rec.exits || 0, rec.leadTimeDays, currentPeriod);
           return { ...rec, ...metrics };
         });
-        
-        finalRecords = performAbcAnalysis(finalRecords);
+
         set({ inventoryRecords: finalRecords });
+        const currentRates = getStoredExchangeRates();
+        void calculateAbcWorker(finalRecords, currentRates)
+          .then((abcRecords) => set({ inventoryRecords: abcRecords }))
+          .catch((err) => {
+            console.warn('[useAnalyzerStore] Fallback ABC sync:', err);
+            set({ inventoryRecords: performAbcAnalysis(finalRecords, currentRates) });
+          });
       },
 
       saveAnalyzerToCloud: async () => {

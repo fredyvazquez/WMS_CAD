@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { InternalMovementRecord, InternalMovementsSummary } from '../types';
+import { parseWorkbookWorker } from '../hooks/useAnalyticsWorker';
 
 // Normalización de texto tolerante a mayúsculas, espacios y acentos
 const normalizeStr = (val: any): string => {
@@ -106,23 +107,9 @@ export async function parseInternalMovementsFile(
   } = options;
 
   const data = await file.arrayBuffer();
-  const wb = XLSX.read(data, { type: 'array', cellDates: true });
+  const { rawRows } = await parseWorkbookWorker(data);
 
-  if (!wb.SheetNames || wb.SheetNames.length === 0) {
-    throw new Error('El archivo no contiene hojas de cálculo.');
-  }
-
-  // Buscar hoja de movimientos o tomar la primera
-  const sheetName = wb.SheetNames.find(s => {
-    const n = normalizeStr(s);
-    return n.includes('mov') || n.includes('intern') || n.includes('taller') || n.includes('fabric');
-  }) || wb.SheetNames[0];
-
-  const ws = wb.Sheets[sheetName];
-  if (!ws) throw new Error(`No se pudo leer la hoja "${sheetName}".`);
-
-  const rawRows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
-  if (rawRows.length < 2) {
+  if (!rawRows || rawRows.length < 2) {
     throw new Error('El archivo no contiene suficientes renglones de datos.');
   }
 

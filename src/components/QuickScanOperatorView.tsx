@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useStore } from '../store/useStore';
 import { CameraScanner } from './CameraScanner';
 import { PickingRouteModal } from './PickingRouteModal';
@@ -6,9 +6,13 @@ import {
   ScanBarcode, CheckCircle2, AlertCircle, 
   Plus, Minus, Smartphone, MapPin, Package, Camera, 
   RotateCcw, History, ArrowRight, Volume2, VolumeX, Printer,
-  Route, Wifi, WifiOff, RefreshCw
+  Route, Wifi, WifiOff, RefreshCw, ShieldAlert, Download
 } from 'lucide-react';
-import { printLocationLabels } from '../utils/barcodeGenerator';
+import { printLocationLabels, downloadLabelsZpl } from '../utils/barcodeGenerator';
+import { DiscrepancyModal } from './DiscrepancyModal';
+import { subscribeDiscrepancyCount, getSyncDiscrepancyCount } from '../utils/offlineQueue';
+import { attachIndustrialScannerListeners, playScanFeedback } from '../utils/industrialScanner';
+import { logger } from '../lib/logger';
 
 interface ScanHistoryItem {
   id: string;
@@ -35,6 +39,13 @@ export const QuickScanOperatorView: React.FC = () => {
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [showPickingModal, setShowPickingModal] = useState(false);
+  const [showDiscrepancyModal, setShowDiscrepancyModal] = useState(false);
+  const [discrepancyCount, setDiscrepancyCount] = useState(() => getSyncDiscrepancyCount());
+
+  useEffect(() => {
+    const unsub = subscribeDiscrepancyCount(setDiscrepancyCount);
+    return unsub;
+  }, []);
 
   // Scanned location state
   const [scannedCellLocation, setScannedCellLocation] = useState<string>('');
@@ -57,46 +68,14 @@ export const QuickScanOperatorView: React.FC = () => {
   const [showCamera, setShowCamera] = useState(false);
   const [cameraMode, setCameraMode] = useState<'CELL' | 'ARTICLE'>('CELL');
 
-  // History log
+  // History log & scanner diagnostics
   const [history, setHistory] = useState<ScanHistoryItem[]>([]);
+  const [lastScanSource, setLastScanSource] = useState<'HID_WEDGE' | 'ZEBRA_DATAWEDGE' | 'SIMULATED' | null>(null);
 
-  // Keyboard wedge rapid barcode buffer
-  const keyBufferRef = useRef<string>('');
-  const lastKeyTimeRef = useRef<number>(0);
-
-  // Sound feedback using Web Audio API
+  // Sound & haptic feedback using unified industrialScanner utility
   const playSound = useCallback((type: 'SUCCESS' | 'ERROR') => {
     if (!soundEnabled) return;
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      if (type === 'SUCCESS') {
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(850, ctx.currentTime);
-        gain.gain.setValueAtTime(0.25, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.12);
-        if ('vibrate' in navigator) navigator.vibrate(80);
-      } else {
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(220, ctx.currentTime);
-        gain.gain.setValueAtTime(0.3, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.3);
-        if ('vibrate' in navigator) navigator.vibrate([150, 80, 150]);
-      }
-    } catch {
-      // AudioContext unavailable
-    }
+    playScanFeedback(type);
   }, [soundEnabled]);
 
   // Article lookup
@@ -195,37 +174,13 @@ export const QuickScanOperatorView: React.FC = () => {
     }
   }, [step, resolveLocationBarcode, playSound]);
 
-  // Escuchar eventos globales de teclado (Keyboard Wedge de lectores Zebra/Honeywell)
+  // Escuchar eventos de escáner industrial (Láser HID Wedge + Intents Zebra DataWedge Android)
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Si el foco está en un input normal y escribe lento, ignorar
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'text' && !target.classList.contains('scanner-input')) {
-        return;
-      }
-
-      const now = Date.now();
-      const diff = now - lastKeyTimeRef.current;
-      lastKeyTimeRef.current = now;
-
-      if (e.key === 'Enter') {
-        if (keyBufferRef.current.length >= 2) {
-          const barcode = keyBufferRef.current;
-          keyBufferRef.current = '';
-          handleBarcodeScanned(barcode);
-          e.preventDefault();
-        }
-      } else if (e.key.length === 1) {
-        // Si el tiempo entre teclas es menor a 60ms, es un lector láser enviando caracteres
-        if (diff > 120 && keyBufferRef.current.length > 0) {
-          keyBufferRef.current = '';
-        }
-        keyBufferRef.current += e.key;
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    const detach = attachIndustrialScannerListeners((scan) => {
+      setLastScanSource(scan.source);
+      handleBarcodeScanned(scan.barcode);
+    });
+    return detach;
   }, [handleBarcodeScanned]);
 
   // Listener de conectividad online/offline
@@ -326,6 +281,12 @@ export const QuickScanOperatorView: React.FC = () => {
       setQuantityDelta(1);
     } else {
       playSound('ERROR');
+      logger.error('OPERATOR_SCAN', `Fallo en ajuste de stock: ${res.error}`, {
+        cellId: resolvedCell.id,
+        rackName: resolvedCell.rackName,
+        articleId: scannedArticleId,
+        delta: deltaToApply,
+      });
       setFeedbackMessage({ type: 'error', text: `Error de servidor: ${res.error}` });
     }
   };
@@ -373,8 +334,25 @@ export const QuickScanOperatorView: React.FC = () => {
                   <WifiOff size={10} /> SIN CONEXIÓN
                 </span>
               )}
+              {discrepancyCount > 0 && (
+                <button
+                  onClick={() => setShowDiscrepancyModal(true)}
+                  className="text-[10px] bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 px-2 py-0.5 rounded-full border border-rose-500/40 font-mono font-bold flex items-center gap-1 transition-all animate-pulse"
+                  title="Existen discrepancias físicas de stock pendientes de conciliación"
+                >
+                  <ShieldAlert size={10} />
+                  {discrepancyCount} DISCREPANCIA{discrepancyCount > 1 ? 'S' : ''}
+                </button>
+              )}
             </h2>
-            <p className="text-[11px] text-slate-400">Terminal móvil para piso de almacén</p>
+            <p className="text-[11px] text-slate-400">
+              Terminal móvil para piso de almacén
+              {lastScanSource && (
+                <span className="ml-2 font-mono text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/30">
+                  {lastScanSource === 'HID_WEDGE' ? '⚡ Láser USB/BT' : lastScanSource === 'ZEBRA_DATAWEDGE' ? '🦓 Zebra DataWedge' : 'Simulador'}
+                </span>
+              )}
+            </p>
           </div>
         </div>
 
@@ -458,7 +436,7 @@ export const QuickScanOperatorView: React.FC = () => {
                 </p>
                 <p className="text-[11px] font-mono text-blue-400 mt-0.5">{resolvedCell.barcode}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button 
                   type="button"
                   onClick={() => {
@@ -477,6 +455,25 @@ export const QuickScanOperatorView: React.FC = () => {
                 >
                   <Printer size={13} className="text-slate-400" />
                   <span>Etiqueta</span>
+                </button>
+                <button 
+                  type="button"
+                  onClick={() => {
+                    downloadLabelsZpl([{
+                      barcodeLocation: resolvedCell.barcode,
+                      branchName: resolvedCell.branchName,
+                      rackName: resolvedCell.rackName,
+                      row: resolvedCell.row + 1,
+                      col: resolvedCell.col + 1,
+                      articleId: scannedArticleId || undefined,
+                      articleDescription: currentArticle?.description || undefined,
+                    }], `celda_${resolvedCell.rackName}_r${resolvedCell.row + 1}_c${resolvedCell.col + 1}.zpl`);
+                  }}
+                  className="text-xs font-bold text-blue-300 hover:text-white bg-blue-900/40 hover:bg-blue-800/60 px-2.5 py-1.5 rounded-lg border border-blue-700/50 flex items-center gap-1 active:scale-95 transition-all shadow-sm"
+                  title="Descargar archivo ZPL-II para impresora Zebra"
+                >
+                  <Download size={12} />
+                  <span>ZPL</span>
                 </button>
                 <button 
                   onClick={() => { setStep(1); setResolvedCell(null); }}
@@ -541,12 +538,52 @@ export const QuickScanOperatorView: React.FC = () => {
             <div className="p-3 bg-slate-900 rounded-xl border border-slate-700 space-y-1">
               <div className="flex items-center justify-between">
                 <span className="text-base font-black font-mono text-amber-400">{currentArticle?.id}</span>
-                <button 
-                  onClick={() => { setStep(2); setScannedArticleId(''); }}
-                  className="text-xs font-bold text-blue-400 hover:text-blue-300"
-                >
-                  Cambiar
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      if (!currentArticle) return;
+                      printLocationLabels([{
+                        barcodeLocation: currentArticle.id,
+                        codeText: currentArticle.id,
+                        description: currentArticle.description,
+                        articleId: currentArticle.id,
+                        articleDescription: currentArticle.description,
+                        branchName: resolvedCell?.branchName
+                      }]);
+                    }}
+                    className="text-[11px] font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2 py-1 rounded border border-slate-700 flex items-center gap-1 active:scale-95 transition-all"
+                    title="Imprimir etiqueta térmica del producto"
+                  >
+                    <Printer size={12} />
+                    <span>Etiqueta</span>
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      if (!currentArticle) return;
+                      downloadLabelsZpl([{
+                        barcodeLocation: currentArticle.id,
+                        codeText: currentArticle.id,
+                        description: currentArticle.description,
+                        articleId: currentArticle.id,
+                        articleDescription: currentArticle.description,
+                        branchName: resolvedCell?.branchName
+                      }], `sku_${currentArticle.id}.zpl`);
+                    }}
+                    className="text-[11px] font-bold text-blue-300 hover:text-white bg-blue-900/40 hover:bg-blue-800/60 px-2 py-1 rounded border border-blue-700/50 flex items-center gap-1 active:scale-95 transition-all"
+                    title="Descargar ZPL del SKU"
+                  >
+                    <Download size={11} />
+                    <span>ZPL</span>
+                  </button>
+                  <button 
+                    onClick={() => { setStep(2); setScannedArticleId(''); }}
+                    className="text-xs font-bold text-blue-400 hover:text-blue-300 pl-1"
+                  >
+                    Cambiar
+                  </button>
+                </div>
               </div>
               <p className="text-xs text-slate-300 line-clamp-2">{currentArticle?.description}</p>
               <div className="flex items-center gap-4 pt-1 text-[11px] text-slate-400">
@@ -731,6 +768,12 @@ export const QuickScanOperatorView: React.FC = () => {
       <PickingRouteModal
         isOpen={showPickingModal}
         onClose={() => setShowPickingModal(false)}
+      />
+
+      {/* Discrepancy Modal */}
+      <DiscrepancyModal
+        isOpen={showDiscrepancyModal}
+        onClose={() => setShowDiscrepancyModal(false)}
       />
     </div>
   );

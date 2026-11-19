@@ -15,6 +15,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
+import { getEffectiveStock } from '../utils/inventoryCalculations';
 
 type AnalyzerTab = 'HUB_360' | 'METRICS' | 'NEGATIVES_AUDIT' | 'CART' | 'PROVIDERS' | 'REQUISITIONS' | 'LOCATIONS' | 'FORECAST' | 'EXPORTS';
 
@@ -51,7 +52,7 @@ export const InventoryAnalyzer: React.FC = () => {
     let sum = 0;
     for (let i = 0; i < records.length; i++) {
       const r = records[i];
-      const current = r.physicalStock !== null ? r.physicalStock : (r.theoreticalStock || 0);
+      const current = getEffectiveStock(r);
       const overstockQty = Math.max(0, current - (r.maxStock || 0));
       sum += (overstockQty * (r.unitCost || 0));
     }
@@ -62,7 +63,8 @@ export const InventoryAnalyzer: React.FC = () => {
     let count = 0;
     for (let i = 0; i < records.length; i++) {
       const r = records[i];
-      if ((r.physicalStock || 0) <= (r.reorderPoint || 0) && (r.reorderPoint || 0) > 0) {
+      const current = getEffectiveStock(r);
+      if (current <= (r.reorderPoint || 0) && (r.reorderPoint || 0) > 0) {
         count++;
       }
     }

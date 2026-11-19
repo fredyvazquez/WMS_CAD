@@ -4,17 +4,19 @@ import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { 
   X, Save, Plus, Trash2, ScanBarcode, Camera, Search, Info, 
   ArrowLeft, Minus, Edit2, Package, CheckCircle2,
-  ArrowDown, ArrowUp, ArrowDownUp, RotateCcw, GripVertical,
+  ArrowDown, ArrowDownUp, RotateCcw, GripVertical,
   AlertTriangle, Check, StickyNote, ShieldAlert, Printer,
   ArrowRightLeft, Tag, Layers, ChevronDown, Clock, Maximize2, Minimize2,
-  ChevronLeft, ChevronRight, MapPin
+  ChevronLeft, ChevronRight, MapPin, Split, PackagePlus,
+  ArrowLeftRight, MoveHorizontal
 } from 'lucide-react';
 import { CameraScanner } from './CameraScanner';
 import { TransferModal } from './TransferModal';
+import { RackBoxManagerModal } from './RackBoxManagerModal';
 import { WarehouseMiniMap } from './WarehouseMiniMap';
 import { getCellCssGradient } from '../utils/rackColors';
 import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from '../utils/codeStatus';
-import { printLocationLabels, printRackHeaderLabel } from '../utils/barcodeGenerator';
+import { printLocationLabels, printRackHeaderLabel, downloadLabelsZpl } from '../utils/barcodeGenerator';
 import type { CellItem } from '../types';
 
 // Helper to check if an article is unknown (no description / missing)
@@ -101,16 +103,43 @@ export const RackFrontalView: React.FC = () => {
     return map;
   }, [articles]);
 
-  const [selectedCell, setSelectedCell] = useState<{row: number, col: number, items: CellItem[]} | null>(null);
+  const [selectedCell, setSelectedCell] = useState<{
+    row: number; 
+    col: number; 
+    items: CellItem[]; 
+    activeSubSlot?: 'A' | 'B';
+  } | null>(null);
 
   // For the active edit form of an item inside the selected cell
-  const [editingItem, setEditingItem] = useState<{id?: string, articleId?: string, quantity?: number | string, notes?: string, registeredAt?: string} | null>(null);
-  const [editingModalItem, setEditingModalItem] = useState<{id: string, articleId: string, quantity: number | string, notes?: string, registeredAt?: string} | null>(null);
+  const [editingItem, setEditingItem] = useState<{
+    id?: string; 
+    articleId?: string; 
+    quantity?: number | string; 
+    notes?: string; 
+    registeredAt?: string;
+    boxName?: string;
+    subSlot?: 'A' | 'B' | string;
+  } | null>(null);
+  const [editingModalItem, setEditingModalItem] = useState<{
+    id: string; 
+    articleId: string; 
+    quantity: number | string; 
+    notes?: string; 
+    registeredAt?: string;
+    boxName?: string;
+    subSlot?: 'A' | 'B' | string;
+  } | null>(null);
   const [showRackNotesModal, setShowRackNotesModal] = useState(false);
   const [rackNotesDraft, setRackNotesDraft] = useState('');
   const [showPrintMenu, setShowPrintMenu] = useState(false);
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
   const [rowDensity, setRowDensity] = useState<'compact' | 'normal' | 'expanded'>('normal');
+  const [selectedBoxAssignment, setSelectedBoxAssignment] = useState<string>('');
+  const [isBoxModalOpen, setIsBoxModalOpen] = useState(false);
+  const [boxModalInitialBoxName, setBoxModalInitialBoxName] = useState<string | null>(null);
+  const [boxModalCellCoord, setBoxModalCellCoord] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
+  const [selectedRange, setSelectedRange] = useState<{ startRow: number; startCol: number; endRow: number; endCol: number } | null>(null);
+  const [rangeSelectMode, setRangeSelectMode] = useState<boolean>(false);
 
   const [showCamera, setShowCamera] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
@@ -137,6 +166,204 @@ export const RackFrontalView: React.FC = () => {
   const isDraggingRef = React.useRef<boolean>(false);
   const startDragRef = React.useRef<any>(null);
   const executeMoveAndShiftRef = React.useRef<any>(null);
+
+  // Floating MiniMap Horizontal Movement & Docking State (permite mover de lado a lado horizontalmente)
+  const [miniMapSide, setMiniMapSide] = useState<'right' | 'left' | 'custom'>('right');
+  const [miniMapPosX, setMiniMapPosX] = useState<number | null>(null);
+  const [isDraggingMiniMap, setIsDraggingMiniMap] = useState<boolean>(false);
+  const miniMapBoxRef = React.useRef<HTMLDivElement | null>(null);
+  const rackGridWrapperRef = React.useRef<HTMLDivElement | null>(null);
+  const miniMapDragStartRef = React.useRef<{ startX: number; initialLeft: number } | null>(null);
+
+  // Auto-clamp horizontal position on resize
+  React.useEffect(() => {
+    const handleResize = () => {
+      if (miniMapSide === 'custom' && miniMapPosX !== null && rackGridWrapperRef.current && miniMapBoxRef.current) {
+        const containerW = rackGridWrapperRef.current.clientWidth;
+        const boxW = miniMapBoxRef.current.offsetWidth;
+        const maxLeft = Math.max(12, containerW - boxW - 12);
+        if (miniMapPosX > maxLeft) {
+          setMiniMapPosX(maxLeft);
+        }
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [miniMapSide, miniMapPosX]);
+
+  // MiniMap Horizontal Pointer Drag Handlers (restringido estrictamente al eje horizontal)
+  const handleMiniMapPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button')) return;
+
+    if (!miniMapBoxRef.current || !rackGridWrapperRef.current) return;
+
+    const boxRect = miniMapBoxRef.current.getBoundingClientRect();
+    const containerRect = rackGridWrapperRef.current.getBoundingClientRect();
+    const currentLeft = boxRect.left - containerRect.left;
+
+    miniMapDragStartRef.current = {
+      startX: e.clientX,
+      initialLeft: currentLeft
+    };
+    setIsDraggingMiniMap(true);
+    setMiniMapSide('custom');
+    setMiniMapPosX(currentLeft);
+
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Fallback
+    }
+  };
+
+  const handleMiniMapPointerMove = (e: React.PointerEvent) => {
+    if (!isDraggingMiniMap || !miniMapDragStartRef.current || !miniMapBoxRef.current || !rackGridWrapperRef.current) return;
+
+    const deltaX = e.clientX - miniMapDragStartRef.current.startX;
+    const containerWidth = rackGridWrapperRef.current.clientWidth;
+    const boxWidth = miniMapBoxRef.current.offsetWidth;
+    const padding = 12;
+
+    const minX = padding;
+    const maxX = Math.max(padding, containerWidth - boxWidth - padding);
+
+    const proposedLeft = miniMapDragStartRef.current.initialLeft + deltaX;
+    const clampedLeft = Math.max(minX, Math.min(maxX, proposedLeft));
+
+    setMiniMapPosX(clampedLeft);
+  };
+
+  const handleMiniMapPointerUp = (e: React.PointerEvent) => {
+    if (!isDraggingMiniMap) return;
+    setIsDraggingMiniMap(false);
+    miniMapDragStartRef.current = null;
+
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // Fallback
+    }
+
+    if (!miniMapBoxRef.current || !rackGridWrapperRef.current) return;
+
+    const containerWidth = rackGridWrapperRef.current.clientWidth;
+    const boxWidth = miniMapBoxRef.current.offsetWidth;
+    const currentLeft = miniMapPosX ?? (containerWidth - boxWidth - 12);
+    const snapMargin = 40;
+
+    if (currentLeft <= 12 + snapMargin) {
+      setMiniMapSide('left');
+      setMiniMapPosX(null);
+    } else if (currentLeft >= containerWidth - boxWidth - 12 - snapMargin) {
+      setMiniMapSide('right');
+      setMiniMapPosX(null);
+    }
+  };
+
+  const toggleMiniMapSide = () => {
+    if (miniMapSide === 'left') {
+      setMiniMapSide('right');
+      setMiniMapPosX(null);
+    } else if (miniMapSide === 'right') {
+      setMiniMapSide('left');
+      setMiniMapPosX(null);
+    } else {
+      if (!miniMapBoxRef.current || !rackGridWrapperRef.current) {
+        setMiniMapSide('left');
+        setMiniMapPosX(null);
+        return;
+      }
+      const containerWidth = rackGridWrapperRef.current.clientWidth;
+      const boxWidth = miniMapBoxRef.current.offsetWidth;
+      const currentLeft = miniMapPosX ?? (containerWidth - boxWidth - 12);
+      const midpoint = (containerWidth - boxWidth) / 2;
+
+      if (currentLeft >= midpoint) {
+        setMiniMapSide('left');
+        setMiniMapPosX(null);
+      } else {
+        setMiniMapSide('right');
+        setMiniMapPosX(null);
+      }
+    }
+  };
+
+  const getMiniMapFloatingStyle = (): React.CSSProperties => {
+    const base: React.CSSProperties = {
+      position: 'absolute',
+      bottom: '12px',
+      zIndex: 30,
+      maxWidth: 'calc(100% - 24px)'
+    };
+
+    if (isDraggingMiniMap) {
+      base.transition = 'none';
+      base.left = `${miniMapPosX ?? 12}px`;
+    } else if (miniMapSide === 'custom' && miniMapPosX !== null) {
+      base.transition = 'left 0.25s ease-out';
+      base.left = `${miniMapPosX}px`;
+    } else if (miniMapSide === 'left') {
+      base.transition = 'left 0.3s cubic-bezier(0.16, 1, 0.3, 1), right 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+      base.left = '12px';
+    } else {
+      base.transition = 'left 0.3s cubic-bezier(0.16, 1, 0.3, 1), right 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+      base.right = '12px';
+    }
+
+    return base;
+  };
+
+  // Gesto táctil de 2 dedos sobre el rack para alternar densidad de vista (Compacto, Normal, Amplio)
+  const gridPinchRef = React.useRef<{ dist: number; startDensity: 'compact' | 'normal' | 'expanded' } | null>(null);
+
+  const handleGridTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      gridPinchRef.current = { dist, startDensity: rowDensity };
+    }
+  };
+
+  const handleGridTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && gridPinchRef.current) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const currentDist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      const diff = currentDist - gridPinchRef.current.dist;
+
+      if (diff > 45) {
+        if (gridPinchRef.current.startDensity === 'compact') {
+          setRowDensity('normal');
+          gridPinchRef.current = { dist: currentDist, startDensity: 'normal' };
+          if (navigator.vibrate) navigator.vibrate(20);
+        } else if (gridPinchRef.current.startDensity === 'normal') {
+          setRowDensity('expanded');
+          gridPinchRef.current = { dist: currentDist, startDensity: 'expanded' };
+          if (navigator.vibrate) navigator.vibrate(20);
+        }
+      } else if (diff < -45) {
+        if (gridPinchRef.current.startDensity === 'expanded') {
+          setRowDensity('normal');
+          gridPinchRef.current = { dist: currentDist, startDensity: 'normal' };
+          if (navigator.vibrate) navigator.vibrate(20);
+        } else if (gridPinchRef.current.startDensity === 'normal') {
+          setRowDensity('compact');
+          gridPinchRef.current = { dist: currentDist, startDensity: 'compact' };
+          if (navigator.vibrate) navigator.vibrate(20);
+        }
+      }
+    }
+  };
+
+  const handleGridTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length < 2) {
+      gridPinchRef.current = null;
+    }
+  };
 
   React.useEffect(() => {
     const handleWindowPointerMove = (e: PointerEvent) => {
@@ -293,9 +520,10 @@ export const RackFrontalView: React.FC = () => {
     if (!selectedCell || !currentRack) return;
     const cellInRack = currentRack.cells?.find((c: any) => c.row === selectedCell.row && c.col === selectedCell.col);
     if (cellInRack) {
+      const stableId = cellInRack.id || `c-${cellInRack.row}-${cellInRack.col}-legacy-0`;
       const liveItems = cellInRack.items && cellInRack.items.length > 0 
         ? cellInRack.items 
-        : (cellInRack.articleId ? [{ id: `${Date.now()}`, articleId: cellInRack.articleId, quantity: cellInRack.quantity || 1 }] : []);
+        : (cellInRack.articleId ? [{ id: stableId, articleId: cellInRack.articleId, quantity: cellInRack.quantity || 1 }] : []);
       const prevStr = JSON.stringify(selectedCell.items || []);
       const liveStr = JSON.stringify(liveItems);
       if (prevStr !== liveStr) {
@@ -335,6 +563,57 @@ export const RackFrontalView: React.FC = () => {
     }
     return { rack: foundRk || null, foundRoom: rm || null };
   }, [branch, activeRackId, currentRack]);
+
+  const currentSelectedCellRecord = useMemo(() => {
+    if (!selectedCell || !rack?.cells) return null;
+    return rack.cells.find((c: any) => c.row === selectedCell.row && c.col === selectedCell.col) || null;
+  }, [selectedCell, rack?.cells]);
+
+  const selectionBounds = useMemo(() => {
+    if (!selectedRange) {
+      if (!selectedCell) return null;
+      return {
+        minRow: selectedCell.row,
+        maxRow: selectedCell.row,
+        minCol: selectedCell.col,
+        maxCol: selectedCell.col,
+        rowsCount: 1,
+        colsCount: 1,
+        isMulti: false
+      };
+    }
+    const minRow = Math.min(selectedRange.startRow, selectedRange.endRow);
+    const maxRow = Math.max(selectedRange.startRow, selectedRange.endRow);
+    const minCol = Math.min(selectedRange.startCol, selectedRange.endCol);
+    const maxCol = Math.max(selectedRange.startCol, selectedRange.endCol);
+    const rowsCount = maxRow - minRow + 1;
+    const colsCount = maxCol - minCol + 1;
+    return {
+      minRow,
+      maxRow,
+      minCol,
+      maxCol,
+      rowsCount,
+      colsCount,
+      isMulti: rowsCount > 1 || colsCount > 1
+    };
+  }, [selectedRange, selectedCell]);
+
+  const isCellInSelection = (r: number, c: number) => {
+    if (!selectionBounds) return false;
+    return r >= selectionBounds.minRow && r <= selectionBounds.maxRow &&
+           c >= selectionBounds.minCol && c <= selectionBounds.maxCol;
+  };
+
+  const existingBoxNames = useMemo(() => {
+    if (!selectedCell || !selectedCell.items) return [];
+    const set = new Set<string>();
+    selectedCell.items.forEach(i => {
+      const name = i.boxName || i.boxId;
+      if (name) set.add(name);
+    });
+    return Array.from(set);
+  }, [selectedCell?.items]);
 
   // Datos del artículo inspeccionado y sus ubicaciones en la bodega
   const targetArticle = useMemo(() => {
@@ -479,7 +758,15 @@ export const RackFrontalView: React.FC = () => {
     
     const nowIso = new Date().toISOString();
     const newItems = [...selectedCell.items];
-    const existingIndex = newItems.findIndex(i => i.articleId.trim().toUpperCase() === cleanCode);
+    const subSlot = selectedCell.activeSubSlot;
+    const boxName = selectedBoxAssignment ? selectedBoxAssignment.trim() : undefined;
+    const boxId = boxName ? boxName.toUpperCase().replace(/\s+/g, '-') : undefined;
+
+    const existingIndex = newItems.findIndex(i => 
+      i.articleId.trim().toUpperCase() === cleanCode &&
+      (!subSlot || i.subSlot === subSlot) &&
+      (!boxName || (i.boxName || i.boxId) === boxName)
+    );
     
     if (existingIndex >= 0) {
       newItems[existingIndex] = {
@@ -492,7 +779,9 @@ export const RackFrontalView: React.FC = () => {
         id: Date.now().toString() + Math.random().toString(36).substring(7),
         articleId: cleanCode,
         quantity: qty || 1,
-        registeredAt: nowIso
+        registeredAt: nowIso,
+        ...(subSlot ? { subSlot } : {}),
+        ...(boxName ? { boxName, boxId } : {})
       });
     }
     
@@ -576,26 +865,34 @@ export const RackFrontalView: React.FC = () => {
     }
     const itemNote = rawNote.length > 0 ? rawNote : undefined;
 
+    const activeSubSlot = editingItem.subSlot || selectedCell.activeSubSlot;
+    const boxName = editingItem.boxName || (selectedBoxAssignment ? selectedBoxAssignment.trim() : undefined);
+    const boxId = boxName ? boxName.toUpperCase().replace(/\s+/g, '-') : undefined;
+
     const nowIso = new Date().toISOString();
     let newItems = [...selectedCell.items];
     const existingIndex = newItems.findIndex(i => i.id === itemId);
     if (existingIndex >= 0) {
       const updatedItem: any = {
+        ...newItems[existingIndex],
         id: itemId,
         articleId: cleanCode,
         quantity: validQuantity,
-        registeredAt: nowIso
+        registeredAt: nowIso,
+        ...(activeSubSlot ? { subSlot: activeSubSlot } : {}),
+        ...(boxName ? { boxName, boxId } : {})
       };
       if (itemNote) {
         updatedItem.notes = itemNote;
       }
       newItems[existingIndex] = updatedItem;
     } else {
-      // Para códigos estándar de catálogo, sumar cantidad si ya existe
-      // Para SIN-CODIGO, solo agrupar si la nota coincide exactamente; si la nota es distinta, registrar como item separado
+      // Para códigos estándar de catálogo, sumar cantidad si ya existe en la misma sub-celda y caja
       const sameCodeIndex = newItems.findIndex(i => {
         const matchesCode = i.articleId.trim().toUpperCase() === cleanCode;
         if (!matchesCode) return false;
+        if (activeSubSlot && i.subSlot !== activeSubSlot) return false;
+        if (boxName && (i.boxName || i.boxId) !== boxName) return false;
         if (isNoCode) {
           return (i.notes || '').trim().toLowerCase() === (itemNote || '').trim().toLowerCase();
         }
@@ -619,7 +916,9 @@ export const RackFrontalView: React.FC = () => {
           id: itemId,
           articleId: cleanCode,
           quantity: validQuantity,
-          registeredAt: nowIso
+          registeredAt: nowIso,
+          ...(activeSubSlot ? { subSlot: activeSubSlot } : {}),
+          ...(boxName ? { boxName, boxId } : {})
         };
         if (itemNote) {
           newItem.notes = itemNote;
@@ -662,6 +961,18 @@ export const RackFrontalView: React.FC = () => {
           updated.notes = itemNote;
         } else {
           delete updated.notes;
+        }
+        if (editingModalItem.boxName !== undefined) {
+          if (editingModalItem.boxName.trim()) {
+            updated.boxName = editingModalItem.boxName.trim();
+            updated.boxId = updated.boxName.toLowerCase().replace(/\s+/g, '-');
+          } else {
+            delete updated.boxName;
+            delete updated.boxId;
+          }
+        }
+        if (editingModalItem.subSlot !== undefined) {
+          updated.subSlot = editingModalItem.subSlot;
         }
         return updated;
       }
@@ -749,6 +1060,32 @@ export const RackFrontalView: React.FC = () => {
     printLocationLabels(labels);
   };
 
+  const handleDownloadRackZpl = () => {
+    if (!rack || !branch) return;
+    const labels = [];
+    for (let r = 0; r < rack.rows; r++) {
+      for (let c = 0; c < rack.cols; c++) {
+        const foundCell = rack.cells?.find((cell: any) => cell.row === r && cell.col === c);
+        const barcode = (foundCell as any)?.barcode_location || `LOC-${branch.id}-${rack.name}-R${r + 1}-C${c + 1}`;
+        const firstItem = foundCell?.items?.[0];
+        const artId = firstItem ? firstItem.articleId : foundCell?.articleId;
+        const art = artId ? articleMap.get(artId.trim().toUpperCase()) : null;
+
+        labels.push({
+          barcodeLocation: barcode,
+          branchName: branch.name,
+          rackName: rack.name,
+          row: r + 1,
+          col: c + 1,
+          articleId: artId || null,
+          articleDescription: art?.description || null,
+        });
+      }
+    }
+    downloadLabelsZpl(labels, `rack_${rack.name}_zpl_etiquetas.zpl`);
+    showToastNotification(`Descargado archivo ZPL con ${labels.length} etiquetas para impresora térmica Zebra.`);
+  };
+
   const handlePrintHeaderLabel = () => {
     if (!rack || !branch) return;
     printRackHeaderLabel(rack.name, branch.name, foundRoom?.name);
@@ -816,69 +1153,757 @@ export const RackFrontalView: React.FC = () => {
     return rack.cells.some((c: any) => c.row === rowIndex && ((c.items && c.items.length > 0) || (c.articleId && c.quantity > 0)));
   };
 
-  const handleAddRowTop = () => {
+  const handleDeleteCell = (row: number, col: number) => {
     if (!rack || isVentas) return;
-    const newRows = rack.rows + 1;
-    const existingCells = rack.cells || [];
-    const newCells = existingCells.map((c: any) => ({
-      ...c,
-      row: c.row + 1,
-      id: `${rack.id}-${c.row + 1}-${c.col}`
-    }));
-    updateRackProperties(rack.id, { rows: newRows, cells: newCells });
-    if (selectedCell) {
-      setSelectedCell({ ...selectedCell, row: selectedCell.row + 1 });
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    let cell = currentCells.find((c: any) => c.row === row && c.col === col);
+    
+    // Check if cell has items or quantity
+    const hasItems = cell && ((cell.items && cell.items.length > 0) || (cell.articleId && cell.quantity > 0));
+    const itemsCount = cell?.items?.length || (cell?.articleId ? 1 : 0);
+    const totalQty = cell?.items?.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0) || Number(cell?.quantity) || 0;
+
+    if (hasItems) {
+      const confirmed = window.confirm(
+        `⚠️ ADVERTENCIA: La celda Fila ${row + 1} - Columna ${col + 1} contiene ${itemsCount} artículo(s) (${totalQty} piezas en total).\n\n¿Estás seguro de que deseas eliminar esta celda? Los artículos serán desasignados del rack.`
+      );
+      if (!confirmed) return;
     }
-    showToastNotification(`Nuevo renglón superior agregado (Fila 1). Filas totales: ${newRows}`);
+
+    if (!cell) {
+      cell = {
+        id: `${rack.id}-${row}-${col}`,
+        row,
+        col,
+        articleId: null,
+        quantity: 0,
+        items: [],
+        disabled: true
+      };
+      currentCells.push(cell);
+    } else {
+      // If it was a merged parent, unmark children
+      currentCells.forEach((c: any) => {
+        if (c.mergedParentId === cell.id) {
+          delete c.isMergedChild;
+          delete c.mergedParentId;
+        }
+      });
+      cell.disabled = true;
+      cell.items = [];
+      cell.articleId = null;
+      cell.quantity = 0;
+      cell.splitType = 'none';
+      cell.subdivisions = 1;
+      delete cell.colSpan;
+      delete cell.rowSpan;
+      delete cell.isMergedChild;
+      delete cell.mergedParentId;
+    }
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({
+      row,
+      col,
+      items: [],
+      activeSubSlot: undefined
+    });
+    showToastNotification(`Celda F${row + 1}-C${col + 1} eliminada.`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([35]);
+  };
+
+  const handleRestoreCell = (row: number, col: number) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    let cell = currentCells.find((c: any) => c.row === row && c.col === col);
+    if (!cell) {
+      cell = {
+        id: `${rack.id}-${row}-${col}`,
+        row,
+        col,
+        articleId: null,
+        quantity: 0,
+        items: [],
+        disabled: false
+      };
+      currentCells.push(cell);
+    } else {
+      cell.disabled = false;
+    }
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({
+      row,
+      col,
+      items: cell.items || [],
+      activeSubSlot: undefined
+    });
+    showToastNotification(`Celda F${row + 1}-C${col + 1} restaurada y habilitada.`);
+    useStore.getState().saveToCloud();
     if (navigator.vibrate) navigator.vibrate([30]);
   };
 
-  const handleAddRowBottom = () => {
+  const handleSplitCell = (row: number, col: number, splitType: 'vertical' | 'horizontal') => {
     if (!rack || isVentas) return;
-    const newRows = rack.rows + 1;
-    updateRackProperties(rack.id, { rows: newRows });
-    showToastNotification(`Nuevo renglón inferior agregado (Fila ${newRows}). Filas totales: ${newRows}`);
-    if (navigator.vibrate) navigator.vibrate([30]);
-  };
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const cell = ensureCellExists(currentCells, row, col, rack.id);
 
-  const handleDeleteRowTop = () => {
-    if (!rack || rack.rows <= 1 || isVentas) return;
-    if (hasItemsInRow(0)) {
-      alert('No se puede eliminar el renglón superior porque contiene artículos. Vacía las casillas de la Fila 1 primero.');
-      return;
-    }
-    const newRows = rack.rows - 1;
-    const remainingCells = (rack.cells || [])
-      .filter((c: any) => c.row !== 0)
-      .map((c: any) => ({
-        ...c,
-        row: c.row - 1,
-        id: `${rack.id}-${c.row - 1}-${c.col}`
+    cell.splitType = splitType;
+    cell.subdivisions = 2;
+
+    // Assign existing items to subSlot 'A' by default
+    if (cell.items && cell.items.length > 0) {
+      cell.items = cell.items.map((i: any) => ({
+        ...i,
+        subSlot: i.subSlot || 'A'
       }));
-    updateRackProperties(rack.id, { rows: newRows, cells: remainingCells });
-    if (selectedCell) {
-      if (selectedCell.row === 0) setSelectedCell(null);
-      else setSelectedCell({ ...selectedCell, row: selectedCell.row - 1 });
+    } else if (cell.articleId) {
+      cell.items = [{
+        id: `${Date.now()}-a`,
+        articleId: cell.articleId,
+        quantity: cell.quantity || 1,
+        subSlot: 'A'
+      }];
     }
-    showToastNotification(`Renglón superior eliminado. Filas totales: ${newRows}`);
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({
+      row,
+      col,
+      items: cell.items || [],
+      activeSubSlot: 'A'
+    });
+    showToastNotification(`✅ Celda dividida en 2 (${splitType === 'vertical' ? 'Vertical ◫: Izq / Der' : 'Horizontal ⬒: Arriba / Abajo'}).`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleUnsplitCell = (row: number, col: number) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const cell = currentCells.find((c: any) => c.row === row && c.col === col);
+    if (!cell) return;
+
+    cell.splitType = 'none';
+    cell.subdivisions = 1;
+    if (cell.items) {
+      cell.items = cell.items.map((i: any) => {
+        const { subSlot, ...rest } = i;
+        return rest;
+      });
+    }
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({
+      row,
+      col,
+      items: cell.items || [],
+      activeSubSlot: undefined
+    });
+    showToastNotification('División removida: celda unificada en 1 solo espacio.');
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleOpenBoxModalForCell = (boxName?: string) => {
+    const targetRow = selectedCell?.row ?? 0;
+    const targetCol = selectedCell?.col ?? 0;
+    setBoxModalCellCoord({ row: targetRow, col: targetCol });
+    setBoxModalInitialBoxName(boxName || null);
+    setIsBoxModalOpen(true);
+  };
+
+  const handleOpenBoxModalForRack = () => {
+    const targetRow = selectedCell?.row ?? 0;
+    const targetCol = selectedCell?.col ?? 0;
+    setBoxModalCellCoord({ row: targetRow, col: targetCol });
+    setBoxModalInitialBoxName(null);
+    setIsBoxModalOpen(true);
+  };
+
+  const handleSaveBoxFromModal = ({
+    boxName,
+    selectedItemIds,
+    cellRow,
+    cellCol,
+    originalBoxName
+  }: {
+    boxName: string;
+    selectedItemIds: string[];
+    cellRow: number;
+    cellCol: number;
+    originalBoxName?: string;
+  }) => {
+    if (!rack || isVentas) return;
+    const cleanBoxName = boxName.trim();
+    if (!cleanBoxName) return;
+    const cleanBoxId = cleanBoxName.toUpperCase().replace(/\s+/g, '-');
+
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const targetCell = ensureCellExists(currentCells, cellRow, cellCol, rack.id);
+
+    if (!targetCell.items || targetCell.items.length === 0) {
+      if (targetCell.articleId) {
+        targetCell.items = [{
+          id: targetCell.id || `c-${cellRow}-${cellCol}-item-0`,
+          articleId: targetCell.articleId,
+          quantity: targetCell.quantity || 1
+        }];
+      } else {
+        targetCell.items = [];
+      }
+    }
+
+    // If any items were selected from OTHER cells of the rack, move them to targetCell
+    currentCells.forEach((c: any) => {
+      if (c.row === cellRow && c.col === cellCol) return;
+      if (c.items && c.items.length > 0) {
+        const itemsToMove = c.items.filter((it: any) => selectedItemIds.includes(it.id));
+        if (itemsToMove.length > 0) {
+          c.items = c.items.filter((it: any) => !selectedItemIds.includes(it.id));
+          if (c.items.length > 0) {
+            c.articleId = c.items[0].articleId;
+            c.quantity = c.items[0].quantity;
+          } else {
+            c.articleId = null;
+            c.quantity = 0;
+          }
+          itemsToMove.forEach((it: any) => {
+            targetCell.items.push({
+              ...it,
+              boxName: cleanBoxName,
+              boxId: cleanBoxId
+            });
+          });
+        }
+      }
+    });
+
+    // Update targetCell items
+    targetCell.items = targetCell.items.map((i: any) => {
+      if (selectedItemIds.includes(i.id)) {
+        return {
+          ...i,
+          boxName: cleanBoxName,
+          boxId: cleanBoxId
+        };
+      }
+      // If was previously in this box, but operator UNCHECKED it -> strip box (becomes loose in cell)
+      const wasInThisBox = (originalBoxName && (i.boxName === originalBoxName || i.boxId === originalBoxName)) ||
+                            (i.boxName === cleanBoxName || i.boxId === cleanBoxId);
+      if (wasInThisBox) {
+        const { boxName: _, boxId: __, ...rest } = i;
+        return rest;
+      }
+      return i;
+    });
+
+    if (targetCell.items.length > 0) {
+      targetCell.articleId = targetCell.items[0].articleId;
+      targetCell.quantity = targetCell.items[0].quantity;
+    } else {
+      targetCell.articleId = null;
+      targetCell.quantity = 0;
+    }
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    updateCellItems(rack.id, cellRow, cellCol, targetCell.items);
+
+    if (selectedCell?.row === cellRow && selectedCell?.col === cellCol) {
+      setSelectedCell({
+        row: cellRow,
+        col: cellCol,
+        items: targetCell.items,
+        activeSubSlot: selectedCell?.activeSubSlot
+      });
+    }
+
+    showToastNotification(`📦 Caja "${cleanBoxName}" guardada con éxito (${selectedItemIds.length} artículos).`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleDeleteBoxFromModal = ({
+    boxName,
+    cellRow,
+    cellCol
+  }: {
+    boxName: string;
+    cellRow: number;
+    cellCol: number;
+  }) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const cell = currentCells.find((c: any) => c.row === cellRow && c.col === cellCol);
+    if (!cell || !cell.items) return;
+
+    cell.items = cell.items.map((i: any) => {
+      if (i.boxName === boxName || i.boxId === boxName) {
+        const { boxId, boxName, ...rest } = i;
+        return rest;
+      }
+      return i;
+    });
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    updateCellItems(rack.id, cellRow, cellCol, cell.items);
+
+    if (selectedCell?.row === cellRow && selectedCell?.col === cellCol) {
+      setSelectedCell({
+        row: cellRow,
+        col: cellCol,
+        items: cell.items,
+        activeSubSlot: selectedCell?.activeSubSlot
+      });
+    }
+
+    showToastNotification(`Caja "${boxName}" desagrupada (los artículos quedan sueltos en la celda).`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([25]);
+  };
+
+  const handleRemoveItemFromBox = (
+    itemId: string,
+    row: number = selectedCell?.row ?? 0,
+    col: number = selectedCell?.col ?? 0
+  ) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const cell = currentCells.find((c: any) => c.row === row && c.col === col);
+    if (!cell || !cell.items) return;
+
+    cell.items = cell.items.map((i: any) => {
+      if (i.id === itemId) {
+        const { boxId, boxName, ...rest } = i;
+        return rest;
+      }
+      return i;
+    });
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    updateCellItems(rack.id, row, col, cell.items);
+    setSelectedCell({
+      row,
+      col,
+      items: cell.items,
+      activeSubSlot: selectedCell?.activeSubSlot
+    });
+    showToastNotification('Artículo retirado de la caja (ahora está suelto en la celda).');
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([25]);
+  };
+
+  const handleDeleteBox = (
+    boxName: string,
+    row: number = selectedCell?.row ?? 0,
+    col: number = selectedCell?.col ?? 0
+  ) => {
+    handleDeleteBoxFromModal({ boxName, cellRow: row, cellCol: col });
+  };
+
+  const handleToggleItemSubSlot = (
+    itemId: string,
+    row: number = selectedCell?.row ?? 0,
+    col: number = selectedCell?.col ?? 0
+  ) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const cell = currentCells.find((c: any) => c.row === row && c.col === col);
+    if (!cell || !cell.items) return;
+
+    cell.items = cell.items.map((i: any) => {
+      if (i.id === itemId) {
+        const nextSlot = i.subSlot === 'B' ? 'A' : 'B';
+        return { ...i, subSlot: nextSlot };
+      }
+      return i;
+    });
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({
+      row,
+      col,
+      items: cell.items,
+      activeSubSlot: selectedCell?.activeSubSlot
+    });
+    showToastNotification(`Artículo movido de sub-celda.`);
     useStore.getState().saveToCloud();
   };
 
-  const handleDeleteRowBottom = () => {
-    if (!rack || rack.rows <= 1 || isVentas) return;
-    const lastRowIndex = rack.rows - 1;
-    if (hasItemsInRow(lastRowIndex)) {
-      alert(`No se puede eliminar el renglón inferior porque contiene artículos. Vacía las casillas de la Fila ${rack.rows} primero.`);
+  const renderSlotContent = (
+    items: any[],
+    density: 'compact' | 'normal' | 'expanded',
+    targetSku?: string | null
+  ) => {
+    const isTarget = (sku?: string) => Boolean(targetSku && sku && sku.trim().toUpperCase() === targetSku.trim().toUpperCase());
+
+    // Group items by Box
+    const boxGroups: Record<string, { boxName: string; items: any[]; totalQty: number }> = {};
+    const looseItems: any[] = [];
+
+    items.forEach((it: any) => {
+      if (it.boxName || it.boxId) {
+        const bKey = it.boxName || it.boxId;
+        if (!boxGroups[bKey]) {
+          boxGroups[bKey] = { boxName: bKey, items: [], totalQty: 0 };
+        }
+        boxGroups[bKey].items.push(it);
+        boxGroups[bKey].totalQty += (Number(it.quantity) || 0);
+      } else {
+        looseItems.push(it);
+      }
+    });
+
+    const boxKeys = Object.keys(boxGroups);
+
+    if (items.length === 0) {
+      return (
+        <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none">
+          <span className="text-[10px] md:text-xs text-slate-400 font-semibold">Vacío</span>
+        </div>
+      );
+    }
+
+    // When items are grouped in Boxes:
+    if (boxKeys.length > 0) {
+      if (density === 'compact') {
+        return (
+          <div className="my-auto w-full text-center px-0.5 pointer-events-none flex flex-col justify-center">
+            {/* Cajas dispuestas horizontalmente en vista compacta */}
+            <div className="flex flex-row items-stretch gap-0.5 w-full overflow-hidden">
+              {boxKeys.map(k => (
+                <div 
+                  key={k} 
+                  className="flex-1 min-w-0 text-[7.5px] md:text-[8.5px] font-black text-amber-950 bg-amber-100/90 px-0.5 py-0.5 rounded border border-amber-300 shadow-2xs text-left"
+                  title={`Caja: ${boxGroups[k].boxName} (${boxGroups[k].items.map(i => `${i.articleId}: ${i.quantity}`).join(', ')})`}
+                >
+                  <div className="flex items-center justify-between text-[7px] font-bold text-amber-900 border-b border-amber-200/60 pb-0.2 mb-0.5">
+                    <span className="truncate flex items-center gap-0.5">
+                      <Package size={8} className="text-amber-700 shrink-0" />
+                      <span className="truncate">{boxGroups[k].boxName}</span>
+                    </span>
+                    <span className="shrink-0">{boxGroups[k].totalQty}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {boxGroups[k].items.slice(0, 2).map(bi => (
+                      <div 
+                        key={bi.id}
+                        className={`flex items-center justify-between text-[6.5px] font-mono px-0.5 rounded ${
+                          isTarget(bi.articleId) ? 'bg-amber-300 text-slate-950 font-bold' : 'bg-white/70 text-slate-800'
+                        }`}
+                      >
+                        <span className="truncate">{bi.articleId}</span>
+                        <span className="shrink-0 ml-0.5 text-slate-500">({bi.quantity})</span>
+                      </div>
+                    ))}
+                    {boxGroups[k].items.length > 2 && (
+                      <div className="text-[6px] text-amber-800 font-bold text-center">+{boxGroups[k].items.length - 2}</div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {looseItems.length > 0 && (
+              <div className="text-[7px] text-slate-500 font-bold truncate mt-0.5">+{looseItems.length} suelto(s)</div>
+            )}
+          </div>
+        );
+      }
+
+      // Normal or Expanded density:
+      return (
+        <div className="my-auto w-full h-full flex flex-col justify-center px-0.5 py-0.5 pointer-events-none overflow-hidden">
+          {/* Cajas dispuestas de forma horizontal (una al lado de la otra) */}
+          <div className="flex flex-row items-stretch gap-1 w-full overflow-x-auto no-scrollbar">
+            {boxKeys.map(k => {
+              const bg = boxGroups[k];
+              const hasTargetInBox = bg.items.some(bi => isTarget(bi.articleId));
+              return (
+                <div 
+                  key={k} 
+                  className={`flex-1 min-w-[75px] bg-gradient-to-b from-amber-50 to-amber-100/95 border rounded-md p-1 shadow-2xs text-left flex flex-col justify-start ${
+                    hasTargetInBox ? 'border-amber-500 ring-2 ring-amber-400' : 'border-amber-300/90'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[8px] md:text-[9.5px] font-black text-amber-950 border-b border-amber-200/80 pb-0.5 mb-1 leading-none shrink-0">
+                    <span className="flex items-center gap-0.5 truncate mr-0.5">
+                      <Package size={10} className="text-amber-700 shrink-0" />
+                      <span className="truncate font-extrabold">{bg.boxName}</span>
+                    </span>
+                    <span className="text-[7.5px] bg-amber-200/90 text-amber-900 px-1 rounded font-bold shrink-0 border border-amber-300">
+                      {bg.totalQty} pz
+                    </span>
+                  </div>
+                  {/* Artículos de esta caja en fila vertical (uno debajo de otro) */}
+                  <div className="flex flex-col gap-0.5 max-h-24 md:max-h-36 overflow-y-auto no-scrollbar w-full flex-1">
+                    {bg.items.map(bi => {
+                      const isTargetItem = isTarget(bi.articleId);
+                      return (
+                        <div 
+                          key={bi.id} 
+                          className={`text-[7.5px] md:text-[8.5px] font-black px-1 py-0.5 rounded border shadow-2xs flex items-center justify-between gap-0.5 w-full ${
+                            isTargetItem
+                              ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500 font-black'
+                              : 'bg-white/95 border-amber-200/90 text-slate-800'
+                          }`}
+                          title={`${bi.articleId}: ${bi.quantity} pz`}
+                        >
+                          <span className="truncate mr-0.5 font-mono">{bi.articleId}</span>
+                          <span className="text-slate-600 font-bold shrink-0 text-[7px] md:text-[7.5px] bg-amber-50 px-0.5 py-0.1 rounded border border-amber-200/60">
+                            {bi.quantity}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {looseItems.length > 0 && (
+            <div className={`text-[8.5px] font-extrabold truncate px-1 py-0.5 mt-0.5 text-center shrink-0 rounded bg-white/85 border border-slate-200 ${
+              looseItems.some(i => isTarget(i.articleId)) ? 'text-amber-800 bg-amber-100 border-amber-300 font-black' : 'text-slate-700'
+            }`}>
+              {looseItems.length === 1 ? `Suelto: ${looseItems[0].articleId}` : `+${looseItems.length} suelto(s)`}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // Standard rendering when no boxes:
+    const text = items.length > 1 ? `Múltiples (${items.length})` : items[0]?.articleId || 'Vacío';
+    return (
+      <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none">
+        <div className={`text-xs md:text-sm font-extrabold truncate w-full leading-tight text-slate-900`}>
+          {text}
+        </div>
+        {items.length > 1 && (
+          <div className="flex flex-wrap justify-center gap-0.5 mt-0.5 max-h-6 overflow-hidden">
+            {items.slice(0, 3).map((it, idx) => (
+              <span key={idx} className={`text-[8px] md:text-[9px] px-1 py-0.2 rounded border font-mono font-bold truncate max-w-[70px] ${
+                isTarget(it.articleId) ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500' : 'bg-white/80 border-slate-200 text-slate-700'
+              }`}>
+                {it.articleId}
+              </span>
+            ))}
+            {items.length > 3 && (
+              <span className="text-[8px] text-slate-500 font-bold">+{items.length - 3}</span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const ensureCellExists = (cells: any[], row: number, col: number, rackId: string) => {
+    let cell = cells.find((c: any) => c.row === row && c.col === col);
+    if (!cell) {
+      cell = {
+        id: `${rackId}-${row}-${col}`,
+        row,
+        col,
+        articleId: null,
+        quantity: 0,
+        items: []
+      };
+      cells.push(cell);
+    }
+    return cell;
+  };
+
+  const handleMergeRight = (row: number, col: number) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const parentCell = ensureCellExists(currentCells, row, col, rack.id);
+    const currentColSpan = parentCell.colSpan || 1;
+    const currentRowSpan = parentCell.rowSpan || 1;
+    const targetCol = col + currentColSpan;
+
+    if (targetCol >= rack.cols) {
+      showToastNotification('⚠️ No se puede combinar lateralmente: la celda ya alcanzó el límite derecho del rack.');
       return;
     }
-    const newRows = rack.rows - 1;
-    const remainingCells = (rack.cells || []).filter((c: any) => c.row !== lastRowIndex);
-    updateRackProperties(rack.id, { rows: newRows, cells: remainingCells });
-    if (selectedCell && selectedCell.row === lastRowIndex) {
-      setSelectedCell(null);
+
+    // Collect all items from the column cells being merged
+    const collectedItems: any[] = [];
+    for (let r = row; r < row + currentRowSpan; r++) {
+      const targetCell = ensureCellExists(currentCells, r, targetCol, rack.id);
+      if (targetCell.items && targetCell.items.length > 0) {
+        collectedItems.push(...targetCell.items);
+      } else if (targetCell.articleId && targetCell.quantity > 0) {
+        collectedItems.push({
+          id: `merged-${Date.now()}-${r}-${targetCol}`,
+          articleId: targetCell.articleId,
+          quantity: targetCell.quantity,
+          registeredAt: new Date().toISOString()
+        });
+      }
+      targetCell.isMergedChild = true;
+      targetCell.mergedParentId = parentCell.id;
+      targetCell.items = [];
+      targetCell.quantity = 0;
+      targetCell.articleId = null;
     }
-    showToastNotification(`Renglón inferior eliminado. Filas totales: ${newRows}`);
+
+    const mergedItems = [...(parentCell.items || []), ...collectedItems];
+    parentCell.colSpan = currentColSpan + 1;
+    parentCell.items = mergedItems;
+    parentCell.quantity = mergedItems.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0);
+    parentCell.articleId = mergedItems[0]?.articleId || null;
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({ row, col, items: mergedItems });
+    showToastNotification(`Celdas combinadas lateralmente (${parentCell.colSpan} columnas de ancho).`);
     useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleMergeDown = (row: number, col: number) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const parentCell = ensureCellExists(currentCells, row, col, rack.id);
+    const currentColSpan = parentCell.colSpan || 1;
+    const currentRowSpan = parentCell.rowSpan || 1;
+    const targetRow = row + currentRowSpan;
+
+    if (targetRow >= rack.rows) {
+      showToastNotification('⚠️ No se puede combinar verticalmente: la celda ya alcanzó el nivel inferior del rack.');
+      return;
+    }
+
+    // Collect all items from the row cells being merged
+    const collectedItems: any[] = [];
+    for (let c = col; c < col + currentColSpan; c++) {
+      const targetCell = ensureCellExists(currentCells, targetRow, c, rack.id);
+      if (targetCell.items && targetCell.items.length > 0) {
+        collectedItems.push(...targetCell.items);
+      } else if (targetCell.articleId && targetCell.quantity > 0) {
+        collectedItems.push({
+          id: `merged-${Date.now()}-${targetRow}-${c}`,
+          articleId: targetCell.articleId,
+          quantity: targetCell.quantity,
+          registeredAt: new Date().toISOString()
+        });
+      }
+      targetCell.isMergedChild = true;
+      targetCell.mergedParentId = parentCell.id;
+      targetCell.items = [];
+      targetCell.quantity = 0;
+      targetCell.articleId = null;
+    }
+
+    const mergedItems = [...(parentCell.items || []), ...collectedItems];
+    parentCell.rowSpan = currentRowSpan + 1;
+    parentCell.items = mergedItems;
+    parentCell.quantity = mergedItems.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0);
+    parentCell.articleId = mergedItems[0]?.articleId || null;
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({ row, col, items: mergedItems });
+    showToastNotification(`Celdas combinadas verticalmente (${parentCell.rowSpan} filas de alto).`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleUnmergeCell = (row: number, col: number) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const parentCell = currentCells.find((c: any) => c.row === row && c.col === col);
+    if (!parentCell) return;
+
+    const spanRows = parentCell.rowSpan || 1;
+    const spanCols = parentCell.colSpan || 1;
+
+    // Reset all children
+    currentCells.forEach((c: any) => {
+      const isChildOfThis = c.mergedParentId === parentCell.id || 
+        (c.row >= row && c.row < row + spanRows && c.col >= col && c.col < col + spanCols && !(c.row === row && c.col === col));
+      if (isChildOfThis) {
+        c.isMergedChild = false;
+        c.mergedParentId = undefined;
+        c.colSpan = 1;
+        c.rowSpan = 1;
+      }
+    });
+
+    parentCell.colSpan = 1;
+    parentCell.rowSpan = 1;
+    parentCell.isMergedChild = false;
+    parentCell.mergedParentId = undefined;
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedCell({ row, col, items: parentCell.items || [] });
+    showToastNotification('Celdas separadas a dimensiones estándar (1×1).');
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleCombineSelectedRange = () => {
+    if (!rack || isVentas || !selectionBounds || !selectionBounds.isMulti) return;
+    const { minRow, maxRow, minCol, maxCol, rowsCount, colsCount } = selectionBounds;
+
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const masterCell = ensureCellExists(currentCells, minRow, minCol, rack.id);
+
+    const allCollectedItems: any[] = [];
+
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        const targetCell = ensureCellExists(currentCells, r, c, rack.id);
+
+        if (r === minRow && c === minCol) {
+          // Master cell
+          if (targetCell.items && targetCell.items.length > 0) {
+            allCollectedItems.push(...targetCell.items);
+          } else if (targetCell.articleId && targetCell.quantity > 0) {
+            allCollectedItems.push({
+              id: `merged-${Date.now()}-${r}-${c}`,
+              articleId: targetCell.articleId,
+              quantity: targetCell.quantity,
+              registeredAt: new Date().toISOString()
+            });
+          }
+        } else {
+          // Child cell absorbed into master
+          if (targetCell.items && targetCell.items.length > 0) {
+            allCollectedItems.push(...targetCell.items);
+          } else if (targetCell.articleId && targetCell.quantity > 0) {
+            allCollectedItems.push({
+              id: `merged-${Date.now()}-${r}-${c}`,
+              articleId: targetCell.articleId,
+              quantity: targetCell.quantity,
+              registeredAt: new Date().toISOString()
+            });
+          }
+          targetCell.isMergedChild = true;
+          targetCell.mergedParentId = masterCell.id;
+          targetCell.colSpan = 1;
+          targetCell.rowSpan = 1;
+          targetCell.items = [];
+          targetCell.quantity = 0;
+          targetCell.articleId = null;
+        }
+      }
+    }
+
+    // Set master cell properties
+    masterCell.rowSpan = rowsCount;
+    masterCell.colSpan = colsCount;
+    masterCell.isMergedChild = false;
+    masterCell.mergedParentId = undefined;
+    masterCell.items = allCollectedItems;
+    masterCell.quantity = allCollectedItems.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0);
+    masterCell.articleId = allCollectedItems[0]?.articleId || null;
+
+    updateRackProperties(rack.id, { cells: currentCells });
+    setSelectedRange(null);
+    setRangeSelectMode(false);
+    setSelectedCell({ row: minRow, col: minCol, items: allCollectedItems });
+    showToastNotification(`✅ Celdas combinadas: ${rowsCount} Filas × ${colsCount} Columnas.`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([40, 60]);
   };
 
   const startDrag = (rIndex: number, cIndex: number, clientX: number, clientY: number) => {
@@ -900,18 +1925,24 @@ export const RackFrontalView: React.FC = () => {
 
   const applyNewGrid = (grid: any[][], previousCellsSnapshot: any[], message: string) => {
     if (!rack) return;
+    const currentMap = new Map<string, any>((rack.cells || []).map((c: any) => [`${c.row}-${c.col}`, c]));
     const newCells: any[] = [];
     for (let r = 0; r < rack.rows; r++) {
       for (let c = 0; c < rack.cols; c++) {
         const items = grid[r][c];
         const first = items.length > 0 ? items[0] : null;
+        const oldCell = currentMap.get(`${r}-${c}`);
         newCells.push({
           id: `${rack.id}-${r}-${c}`,
           row: r,
           col: c,
           articleId: first ? first.articleId : null,
           quantity: items.reduce((acc: number, i: any) => acc + i.quantity, 0),
-          items: items
+          items: items,
+          ...(oldCell?.colSpan ? { colSpan: oldCell.colSpan } : {}),
+          ...(oldCell?.rowSpan ? { rowSpan: oldCell.rowSpan } : {}),
+          ...(oldCell?.isMergedChild ? { isMergedChild: oldCell.isMergedChild } : {}),
+          ...(oldCell?.mergedParentId ? { mergedParentId: oldCell.mergedParentId } : {}),
         });
       }
     }
@@ -1136,6 +2167,20 @@ export const RackFrontalView: React.FC = () => {
                         <div className="text-[10px] text-slate-500 font-normal">Matriz completa ({rack.rows * rack.cols} ubicaciones)</div>
                       </div>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPrintMenu(false);
+                        handleDownloadRackZpl();
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-800 hover:bg-amber-50 hover:text-amber-800 flex items-center gap-2.5 transition-colors cursor-pointer border-t border-slate-100 mt-0.5 pt-1.5"
+                    >
+                      <Tag size={15} className="text-amber-600 flex-shrink-0" />
+                      <div>
+                        <div className="font-bold text-amber-900">Rollo Térmico ZPL (Zebra)</div>
+                        <div className="text-[10px] text-amber-700 font-normal">Archivo .zpl para impresoras industriales térmicas</div>
+                      </div>
+                    </button>
                   </div>
                 )}
               </div>
@@ -1320,10 +2365,17 @@ export const RackFrontalView: React.FC = () => {
 
         <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
           {/* Column for Grid with floating MiniMap */}
-          <div className={`flex-1 relative overflow-hidden flex flex-col ${selectedCell ? 'hidden md:flex' : 'flex'}`}>
+          <div 
+            ref={rackGridWrapperRef}
+            className={`flex-1 relative overflow-hidden flex flex-col ${selectedCell ? 'hidden md:flex' : 'flex'}`}
+          >
             {/* Content (Grid) */}
             <div 
               ref={gridContainerRef}
+              onTouchStart={handleGridTouchStart}
+              onTouchMove={handleGridTouchMove}
+              onTouchEnd={handleGridTouchEnd}
+              onTouchCancel={handleGridTouchEnd}
               className={`flex-1 p-2 sm:p-3 md:p-4 bg-slate-100 flex flex-col items-center justify-start ${
                 draggedCell ? 'overflow-hidden touch-none' : 'overflow-auto'
               } w-full`}
@@ -1331,96 +2383,147 @@ export const RackFrontalView: React.FC = () => {
             <div className="w-full max-w-5xl flex flex-col items-center mx-auto my-0">
               {/* Top Toolbar / Density & Controls */}
               <div className="w-full flex items-center justify-between gap-2 p-2 mb-2 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200 shrink-0 flex-wrap">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-black text-slate-700 bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200 shadow-2xs">
+                    {rack.rows} Filas × {rack.cols} Cols
+                  </span>
+
                   {!isVentas && (
                     <>
                       <button
                         type="button"
-                        onClick={handleAddRowTop}
-                        className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 transition-all"
-                        title="Insertar un renglón al inicio del rack (desplaza todas las filas abajo)"
+                        onClick={() => {
+                          const next = !rangeSelectMode;
+                          setRangeSelectMode(next);
+                          if (!next) setSelectedRange(null);
+                        }}
+                        className={`text-xs font-bold px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shadow-sm cursor-pointer ${
+                          rangeSelectMode || selectedRange
+                            ? 'bg-indigo-600 text-white ring-2 ring-indigo-300'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
+                        }`}
+                        title="Seleccionar múltiples celdas con Shift para combinarlas (toca una celda y luego otra arriba, abajo o a los lados)"
                       >
-                        <Plus size={14} /> <ArrowUp size={14} />
-                        <span>Renglón Arriba</span>
+                        <Layers size={14} />
+                        <span className="hidden sm:inline">{rangeSelectMode ? 'Rango Activo' : 'Seleccionar con Shift'}</span>
+                        <span className="sm:hidden">{rangeSelectMode ? 'Rango' : 'Shift'}</span>
                       </button>
-                      {rack.rows > 1 && !hasItemsInRow(0) && (
-                        <button
-                          type="button"
-                          onClick={handleDeleteRowTop}
-                          className="bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600 text-xs px-2 py-1.5 rounded-lg border border-slate-200 transition-colors"
-                          title="Quitar Fila 1 (vacía)"
-                        >
-                          <Minus size={13} />
-                        </button>
-                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setReorderMode(!reorderMode)}
+                        className={`text-xs font-bold px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shadow-sm cursor-pointer ${
+                          reorderMode
+                            ? 'bg-amber-500 text-white ring-2 ring-amber-300 animate-pulse'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
+                        }`}
+                        title="Activa el modo para arrastrar divisiones con desplazamiento hacia abajo"
+                      >
+                        <ArrowDownUp size={14} />
+                        <span>{reorderMode ? 'Reordenando...' : 'Modo Reordenar'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleOpenBoxModalForRack}
+                        className="text-xs font-bold px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shadow-sm cursor-pointer bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 active:scale-95"
+                        title="Abrir ventana emergente para crear y organizar cajas o gavetas dentro de este rack"
+                      >
+                        <PackagePlus size={14} className="text-amber-700" />
+                        <span>Cajas / Gavetas</span>
+                      </button>
                     </>
                   )}
-                  <span className="text-xs font-bold text-slate-600 px-1 hidden sm:inline">
-                    {rack.rows} Filas × {rack.cols} Cols
-                  </span>
                 </div>
 
                 {/* Density / View Fit selector */}
                 <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-semibold text-slate-500 hidden md:inline">Vista:</span>
+                  <span className="text-[11px] font-semibold text-slate-500 hidden sm:inline">Vista:</span>
                   <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                     <button
                       type="button"
                       onClick={() => setRowDensity('compact')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                         rowDensity === 'compact'
-                          ? 'bg-white text-blue-700 shadow-sm'
+                          ? 'bg-blue-600 text-white shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
-                      title="Vista compacta: ajusta la altura para visualizar todas las filas en pantalla"
+                      title="Vista compacta: altura de 40px por fila, permite ver todas las filas en pantalla sin scroll"
                     >
-                      Compacto
+                      <span>Compacto</span>
+                      <span className={`text-[9px] ${rowDensity === 'compact' ? 'text-blue-100' : 'text-slate-400'}`}>(40px)</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setRowDensity('normal')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                         rowDensity === 'normal'
-                          ? 'bg-white text-blue-700 shadow-sm'
+                          ? 'bg-blue-600 text-white shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
-                      title="Vista normal: tamaño intermedio"
+                      title="Vista normal: altura estándar de 82px por fila"
                     >
-                      Normal
+                      <span>Normal</span>
+                      <span className={`text-[9px] ${rowDensity === 'normal' ? 'text-blue-100' : 'text-slate-400'}`}>(82px)</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setRowDensity('expanded')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                         rowDensity === 'expanded'
-                          ? 'bg-white text-blue-700 shadow-sm'
+                          ? 'bg-blue-600 text-white shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
-                      title="Vista amplia: celdas grandes"
+                      title="Vista amplia: tarjetas de 150px por fila con códigos, descripciones completas y piezas"
                     >
-                      Amplio
+                      <span>Amplio</span>
+                      <span className={`text-[9px] ${rowDensity === 'expanded' ? 'text-blue-100' : 'text-slate-400'}`}>(150px)</span>
                     </button>
                   </div>
                 </div>
+              </div>
 
-                {!isVentas && (
-                  <div className="flex items-center gap-1">
+              {/* Shift Range Selection Helper Banner */}
+              {selectionBounds?.isMulti && (
+                <div className="w-full bg-gradient-to-r from-indigo-950 via-indigo-900 to-slate-900 text-white p-3 rounded-xl mb-2 flex items-center justify-between gap-3 shadow-xl border-2 border-indigo-400 animate-in fade-in slide-in-from-top-2 shrink-0 flex-wrap">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md">
+                      <Layers size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-xs sm:text-sm text-indigo-100 flex items-center gap-2 flex-wrap">
+                        <span>{selectionBounds.rowsCount * selectionBounds.colsCount} celdas seleccionadas con Shift</span>
+                        <span className="text-[11px] bg-indigo-500/50 text-indigo-200 px-2 py-0.5 rounded-full border border-indigo-400/40 font-mono">
+                          {selectionBounds.rowsCount} Filas × {selectionBounds.colsCount} Columnas (F{selectionBounds.minRow + 1}-C{selectionBounds.minCol + 1} a F{selectionBounds.maxRow + 1}-C{selectionBounds.maxCol + 1})
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-indigo-200/80">
+                        Presiona <strong>Shift + Clic</strong> en cualquier casilla (arriba, abajo, izquierda o derecha) para ajustar el área.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setReorderMode(!reorderMode)}
-                      className={`text-xs font-bold px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 shadow-sm ${
-                        reorderMode
-                          ? 'bg-amber-500 text-white ring-2 ring-amber-300 animate-pulse'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
-                      }`}
-                      title="Activa el modo para arrastrar divisiones con desplazamiento hacia abajo"
+                      onClick={() => {
+                        setSelectedRange(null);
+                        setRangeSelectMode(false);
+                      }}
+                      className="px-3 py-1.5 text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
                     >
-                      <ArrowDownUp size={14} />
-                      <span>{reorderMode ? 'Reordenando...' : 'Modo Reordenar'}</span>
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCombineSelectedRange}
+                      className="px-4 py-1.5 text-xs font-black text-white bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-lg shadow-lg shadow-indigo-600/40 flex items-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <Layers size={14} />
+                      <span>Combinar Celdas</span>
                     </button>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {/* Reorder Mode Helper Banner & Tap-to-Move Guidance */}
               {(reorderMode || reorderSourceCell) && (
@@ -1473,354 +2576,558 @@ export const RackFrontalView: React.FC = () => {
                 </div>
               )}
 
-              {/* Grid */}
-              <div 
-                className="grid gap-2 p-2 md:p-4 bg-orange-600 rounded-lg shadow-lg border-4 md:border-8 border-orange-700 relative w-full overflow-x-auto"
-                style={{ 
-                  gridTemplateColumns: `repeat(${rack.cols}, minmax(88px, 1fr))`,
-                  gridTemplateRows: `repeat(${rack.rows}, minmax(${
-                    rowDensity === 'compact' ? '54px' : rowDensity === 'expanded' ? '82px' : rack.rows >= 10 ? '58px' : rack.rows >= 6 ? '66px' : '74px'
-                  }, 1fr))`,
-                  minHeight: rack.rows <= 3 ? '35vh' : undefined
-                }}
-              >
-              {Array.from({ length: rack.rows }).map((_, rIndex) => (
-                Array.from({ length: rack.cols }).map((_, cIndex) => {
-                  const cell = rack.cells?.find((c: any) => c.row === rIndex && c.col === cIndex);
-                  let cellItems = cell?.items || [];
-                  if (cellItems.length === 0 && cell?.articleId) {
-                    // Backward compat
-                    cellItems = [{ id: 'legacy', articleId: cell.articleId, quantity: cell.quantity || 0 }];
-                  }
+              {/* Rack Body: Row Gutter + Grid */}
+              <div className="w-full flex items-start justify-center gap-1.5 md:gap-2">
+                {/* Left Row Action Gutter */}
+                <div 
+                  className="grid select-none shrink-0"
+                  style={{ 
+                    gap: rowDensity === 'compact' ? '6px' : rowDensity === 'expanded' ? '12px' : '8px',
+                    paddingTop: rowDensity === 'compact' ? '8px' : '16px',
+                    paddingBottom: rowDensity === 'compact' ? '8px' : '16px',
+                    gridTemplateRows: `repeat(${rack.rows}, minmax(${
+                      rowDensity === 'compact' ? '40px' : rowDensity === 'expanded' ? '150px' : '82px'
+                    }, 1fr))` 
+                  }}
+                >
+                  {Array.from({ length: rack.rows }).map((_, rIdx) => {
+                    const rowHasItems = hasItemsInRow(rIdx);
+                    return (
+                      <div 
+                        key={rIdx}
+                        className={`flex items-center justify-center px-1.5 rounded-lg border text-[11px] font-mono font-bold transition-all ${
+                          rowHasItems 
+                            ? 'bg-slate-200/90 text-slate-800 border-slate-300' 
+                            : 'bg-slate-100/90 text-slate-500 border-slate-200'
+                        }`}
+                        title={`Fila ${rIdx + 1}${rowHasItems ? ' (Contiene mercancía)' : ' (Vacía)'}`}
+                      >
+                        <span className="text-slate-800 font-black">F{rIdx + 1}</span>
+                      </div>
+                    );
+                  })}
+                </div>
 
-                  let cellColor = "bg-slate-50 border-slate-200";
-                  let text = "Vacío";
-                  let hasMatch = false;
-                  let unknownCount = 0;
-                  
-                  if (cellItems.length > 0) {
-                     const firstItem = cellItems[0];
-                     text = cellItems.length > 1 ? `Múltiples (${cellItems.length})` : firstItem.articleId;
-                     
-                     let hasRed = false, hasYellow = false, hasGreen = false, hasUnknown = false;
-                     let maxCellExits = 0;
+                {/* Grid */}
+                <div 
+                  className={`grid p-2 md:p-4 bg-orange-600 rounded-lg shadow-lg border-4 md:border-8 border-orange-700 relative flex-1 overflow-x-auto ${
+                    rowDensity === 'compact' ? 'gap-1.5' : rowDensity === 'expanded' ? 'gap-3' : 'gap-2'
+                  }`}
+                  style={{ 
+                    gridTemplateColumns: `repeat(${rack.cols}, minmax(88px, 1fr))`,
+                    gridTemplateRows: `repeat(${rack.rows}, minmax(${
+                      rowDensity === 'compact' ? '40px' : rowDensity === 'expanded' ? '150px' : '82px'
+                    }, 1fr))`,
+                    minHeight: rack.rows <= 3 ? '35vh' : undefined
+                  }}
+                >
+                {Array.from({ length: rack.rows }).map((_, rIndex) => (
+                  Array.from({ length: rack.cols }).map((_, cIndex) => {
+                    const cell = rack.cells?.find((c: any) => c.row === rIndex && c.col === cIndex);
 
-                     cellItems.forEach((i: any) => {
-                        const a = articleMap.get(i.articleId?.trim().toUpperCase());
-                        const isUnk = isArticleUnknown(i.articleId, a);
-                        if (isUnk) {
-                           hasUnknown = true;
-                           unknownCount++;
-                        } else if (a) {
-                           if (a.status === 'SCRAP' || a.status === 'DAMAGED') hasRed = true;
-                           else if (a.status === 'SLOW' || a.status === 'OFFLINE') hasYellow = true;
-                           else hasGreen = true;
-                        } else {
-                           hasUnknown = true;
-                           unknownCount++;
-                        }
+                    // Skip merged children - covered by parent cell
+                    if (cell?.isMergedChild) {
+                      return null;
+                    }
 
-                        if (searchQuery) {
-                           if (i.articleId.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                              (a && a.description && a.description.toLowerCase().includes(searchQuery.toLowerCase()))) {
-                              hasMatch = true;
-                           }
-                        }
-                        
-                        if (viewMode === 'HEATMAP') {
-                           const record = inventoryRecords.find(r => r.id === i.articleId);
-                           if (record) {
-                              maxCellExits = Math.max(maxCellExits, record.exits || 0);
-                           }
-                        }
-                     });
+                    // Render disabled / deleted cell as a dashed hollow slot
+                    if (cell?.disabled) {
+                      const isSelected = selectedCell?.row === rIndex && selectedCell?.col === cIndex;
+                      return (
+                        <div 
+                          key={`${rack?.id}-r${rIndex}-c${cIndex}`} 
+                          data-cell-row={rIndex}
+                          data-cell-col={cIndex}
+                          style={{ 
+                            gridRow: `${rIndex + 1} / span 1`,
+                            gridColumn: `${cIndex + 1} / span 1`,
+                          }}
+                          className={`rounded-lg border-2 border-dashed flex flex-col items-center justify-center relative select-none transition-all cursor-pointer ${
+                            isSelected 
+                              ? 'border-blue-500 bg-blue-50/90 ring-4 ring-blue-300 z-10' 
+                              : 'border-slate-300/80 bg-slate-200/50 hover:bg-slate-200/90 hover:border-slate-400'
+                          } ${rowDensity === 'compact' ? 'p-1' : rowDensity === 'expanded' ? 'p-3' : 'p-2'}`}
+                          onClick={() => {
+                            setSelectedCell({
+                              row: rIndex,
+                              col: cIndex,
+                              items: []
+                            });
+                            setEditingItem(null);
+                          }}
+                          title={`Celda Fila ${rIndex + 1} - Columna ${cIndex + 1} (Eliminada - Clic para ver o restaurar)`}
+                        >
+                          <span className="text-[10px] md:text-xs font-black text-slate-400 tracking-wide line-through">
+                            F{rIndex + 1}-C{cIndex + 1}
+                          </span>
+                          <span className="text-[9px] md:text-[10px] font-bold text-slate-400/90 mt-0.5">
+                            (Eliminada)
+                          </span>
+                        </div>
+                      );
+                    }
 
-                     if (hasMatch) {
-                        cellColor = 'bg-purple-500 border-purple-700 text-white shadow-lg shadow-purple-500/50';
-                     } else if (searchQuery) {
-                        cellColor = 'bg-slate-200 border-slate-300 opacity-50'; // Dim non-matches
-                     } else if (viewMode === 'DISABLED') {
-                        cellColor = 'bg-slate-200 border-slate-300';
-                     } else if (viewMode === 'EMPTY') {
-                        cellColor = 'bg-slate-200 border-slate-300 opacity-50'; // Dimmed because it's not empty
-                     } else if (viewMode === 'UNKNOWN') {
-                        cellColor = hasUnknown ? 'bg-cyan-200 border-cyan-400' : 'bg-slate-200 border-slate-300 opacity-50';
-                     } else if (viewMode === 'HEATMAP') {
-                        cellColor = getCellHeatmapColor(maxCellExits, maxExits);
-                     } else {
-                        // DEFAULT MODE
-                        if (hasRed) {
-                           cellColor = 'bg-red-200 border-red-400';
-                        } else if (hasYellow) {
-                           cellColor = 'bg-yellow-200 border-yellow-400';
-                        } else if (hasUnknown) {
-                           cellColor = 'bg-cyan-200 border-cyan-400';
-                        } else if (hasGreen) {
-                           cellColor = 'bg-green-200 border-green-400';
-                        }
-                     }
-                  } else {
-                     // Empty cell
-                     if (searchQuery) {
-                        cellColor = 'bg-slate-200 border-slate-300 opacity-50'; // Dim empty if searching
-                     } else if (viewMode === 'EMPTY') {
-                        cellColor = 'bg-green-200 border-green-400 shadow-inner'; // Highlight empty
-                     }
-                  }
-                  
-                  const cellId = `${rack?.id}-r${rIndex}-c${cIndex}`;
-                  const isSource = draggedCell?.row === rIndex && draggedCell?.col === cIndex;
-                  const isTarget = dropTarget?.row === rIndex && dropTarget?.col === cIndex && !isSource;
-                  const isSelectedForMove = reorderSourceCell?.row === rIndex && reorderSourceCell?.col === cIndex;
-                  const cellGradientStyle = getCellCssGradient(cellItems, viewMode, articleMap, inventoryRecords, maxExits, searchQuery);
+                    const colSpan = cell?.colSpan || 1;
+                    const rowSpan = cell?.rowSpan || 1;
+                    const isMerged = colSpan > 1 || rowSpan > 1;
 
-                  const isTargetCell = targetInspectionCell ? targetInspectionCell.row === rIndex && targetInspectionCell.col === cIndex : false;
-                  const targetItemMatch = targetInspectionArticleId
-                    ? cellItems.find((i: any) => i.articleId?.trim().toUpperCase() === targetInspectionArticleId.trim().toUpperCase())
-                    : null;
-                  const containsTargetArticle = Boolean(targetItemMatch);
-                  const isHighlightedTarget = isTargetCell || containsTargetArticle;
+                    let cellItems = cell?.items || [];
+                    if (cellItems.length === 0 && cell?.articleId) {
+                      // Backward compat
+                      cellItems = [{ id: 'legacy', articleId: cell.articleId, quantity: cell.quantity || 0 }];
+                    }
 
-                  return (
-                    <div 
-                      key={cellId} 
-                      data-cell-row={rIndex}
-                      data-cell-col={cIndex}
-                      style={{ 
-                        touchAction: reorderMode || isDraggingRef.current || reorderSourceCell ? 'none' : 'auto',
-                        ...cellGradientStyle
-                      }}
-                      className={`${
-                        isHighlightedTarget
-                          ? 'bg-amber-100/95 border-amber-500 ring-4 ring-amber-400 ring-offset-2 ring-offset-slate-900 shadow-2xl scale-[1.03] z-20'
-                          : cellGradientStyle.background 
-                            ? 'border' 
-                            : cellColor
-                      } rounded-lg shadow-inner border flex flex-col justify-between p-1 relative select-none transition-all ${
-                        isSource ? 'opacity-30 border-dashed border-2 border-blue-500 scale-95' : ''
-                      } ${
-                        isTarget ? 'ring-4 ring-blue-500 border-blue-600 bg-blue-100/90 scale-105 z-20 shadow-xl' : ''
-                      } ${
-                        isSelectedForMove ? 'ring-4 ring-amber-500 border-amber-600 bg-amber-100/95 scale-105 z-20 shadow-2xl animate-pulse' : ''
-                      } ${
-                        reorderSourceCell && !isSelectedForMove ? 'hover:ring-2 hover:ring-blue-400 cursor-pointer' : ''
-                      } ${
-                        selectedCell?.row === rIndex && selectedCell?.col === cIndex ? 'ring-4 ring-blue-500 z-10' : ''
-                      } ${
-                        reorderMode && cellItems.length > 0 
-                          ? 'cursor-grab active:cursor-grabbing hover:scale-[1.02] touch-none' 
-                          : 'cursor-pointer hover:opacity-90'
-                      }`}
-                      onPointerDown={(e) => {
-                        if (isVentas || e.button !== 0) return;
-                        pointerStartRef.current = {
-                          x: e.clientX,
-                          y: e.clientY,
-                          row: rIndex,
-                          col: cIndex,
-                          time: Date.now()
-                        };
+                    let cellColor = "bg-slate-50 border-slate-200";
+                    let hasMatch = false;
+                    let unknownCount = 0;
+                    
+                    if (cellItems.length > 0) {
+                       
+                       let hasRed = false, hasYellow = false, hasGreen = false, hasUnknown = false;
+                       let maxCellExits = 0;
 
-                        if (cellItems.length > 0) {
-                          if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-                          // 350ms duration allows clear distinction between tap and hold
-                          holdTimerRef.current = setTimeout(() => {
-                            if (pointerStartRef.current) {
-                              startDrag(rIndex, cIndex, pointerStartRef.current.x, pointerStartRef.current.y);
-                            }
-                          }, 350);
-                        }
-                      }}
-                      onClick={() => {
-                        if (isDraggingRef.current) return;
-
-                        // Tap-to-move flow in reorderMode or when reorderSourceCell is set
-                        if (reorderMode || reorderSourceCell) {
-                          if (!reorderSourceCell) {
-                            if (cellItems.length > 0) {
-                              setReorderSourceCell({ row: rIndex, col: cIndex, items: cellItems });
-                              if (navigator.vibrate) navigator.vibrate([25]);
-                            }
-                            return;
+                       cellItems.forEach((i: any) => {
+                          const a = articleMap.get(i.articleId?.trim().toUpperCase());
+                          const isUnk = isArticleUnknown(i.articleId, a);
+                          if (isUnk) {
+                             hasUnknown = true;
+                             unknownCount++;
+                          } else if (a) {
+                             if (a.status === 'SCRAP' || a.status === 'DAMAGED') hasRed = true;
+                             else if (a.status === 'SLOW' || a.status === 'OFFLINE') hasYellow = true;
+                             else hasGreen = true;
                           } else {
-                            if (reorderSourceCell.row === rIndex && reorderSourceCell.col === cIndex) {
-                              // Tapped same cell -> deselect
+                             hasUnknown = true;
+                             unknownCount++;
+                          }
+
+                          if (searchQuery) {
+                             if (i.articleId.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                                (a && a.description && a.description.toLowerCase().includes(searchQuery.toLowerCase()))) {
+                                hasMatch = true;
+                             }
+                          }
+                          
+                          if (viewMode === 'HEATMAP') {
+                             const record = inventoryRecords.find(r => r.id === i.articleId);
+                             if (record) {
+                                maxCellExits = Math.max(maxCellExits, record.exits || 0);
+                             }
+                          }
+                       });
+
+                       if (hasMatch) {
+                          cellColor = 'bg-purple-500 border-purple-700 text-white shadow-lg shadow-purple-500/50';
+                       } else if (searchQuery) {
+                          cellColor = 'bg-slate-200 border-slate-300 opacity-50'; // Dim non-matches
+                       } else if (viewMode === 'DISABLED') {
+                          cellColor = 'bg-slate-200 border-slate-300';
+                       } else if (viewMode === 'EMPTY') {
+                          cellColor = 'bg-slate-200 border-slate-300 opacity-50'; // Dimmed because it's not empty
+                       } else if (viewMode === 'UNKNOWN') {
+                          cellColor = hasUnknown ? 'bg-cyan-200 border-cyan-400' : 'bg-slate-200 border-slate-300 opacity-50';
+                       } else if (viewMode === 'HEATMAP') {
+                          cellColor = getCellHeatmapColor(maxCellExits, maxExits);
+                       } else {
+                          // DEFAULT MODE
+                          if (hasRed) {
+                             cellColor = 'bg-red-200 border-red-400';
+                          } else if (hasYellow) {
+                             cellColor = 'bg-yellow-200 border-yellow-400';
+                          } else if (hasUnknown) {
+                             cellColor = 'bg-cyan-200 border-cyan-400';
+                          } else if (hasGreen) {
+                             cellColor = 'bg-green-200 border-green-400';
+                          }
+                       }
+                    } else {
+                       // Empty cell
+                       if (searchQuery) {
+                          cellColor = 'bg-slate-200 border-slate-300 opacity-50'; // Dim empty if searching
+                       } else if (viewMode === 'EMPTY') {
+                          cellColor = 'bg-green-200 border-green-400 shadow-inner'; // Highlight empty
+                       }
+                    }
+                    
+                    const cellId = `${rack?.id}-r${rIndex}-c${cIndex}`;
+                    const isSource = draggedCell?.row === rIndex && draggedCell?.col === cIndex;
+                    const isTarget = dropTarget?.row === rIndex && dropTarget?.col === cIndex && !isSource;
+                    const isSelectedForMove = reorderSourceCell?.row === rIndex && reorderSourceCell?.col === cIndex;
+                    const cellGradientStyle = getCellCssGradient(cellItems, viewMode, articleMap, inventoryRecords, maxExits, searchQuery);
+
+                    const isTargetCell = targetInspectionCell ? targetInspectionCell.row === rIndex && targetInspectionCell.col === cIndex : false;
+                    const targetItemMatch = targetInspectionArticleId
+                      ? cellItems.find((i: any) => i.articleId?.trim().toUpperCase() === targetInspectionArticleId.trim().toUpperCase())
+                      : null;
+                    const containsTargetArticle = Boolean(targetItemMatch);
+                    const isHighlightedTarget = isTargetCell || containsTargetArticle;
+
+                    const isInMulti = Boolean(selectionBounds?.isMulti && isCellInSelection(rIndex, cIndex));
+                    const isMultiAnchor = Boolean(selectionBounds?.isMulti && selectedRange?.startRow === rIndex && selectedRange?.startCol === cIndex);
+
+                    return (
+                      <div 
+                        key={cellId} 
+                        data-cell-row={rIndex}
+                        data-cell-col={cIndex}
+                        style={{ 
+                          gridRow: `${rIndex + 1} / span ${rowSpan}`,
+                          gridColumn: `${cIndex + 1} / span ${colSpan}`,
+                          touchAction: reorderMode || isDraggingRef.current || reorderSourceCell ? 'none' : 'auto',
+                          ...cellGradientStyle
+                        }}
+                        className={`${
+                          isInMulti
+                            ? 'ring-4 ring-indigo-500 bg-indigo-50/95 border-indigo-500 shadow-xl z-20 scale-[1.01]'
+                            : isHighlightedTarget
+                              ? 'bg-amber-100/95 border-amber-500 ring-4 ring-amber-400 ring-offset-2 ring-offset-slate-900 shadow-2xl scale-[1.03] z-20'
+                              : cellGradientStyle.background 
+                                ? 'border' 
+                                : cellColor
+                        } rounded-lg shadow-inner border flex flex-col justify-between relative select-none transition-all ${
+                          rowDensity === 'compact' ? 'p-1' : rowDensity === 'expanded' ? 'p-3' : 'p-1.5 md:p-2'
+                        } ${
+                          isMerged ? 'ring-2 ring-indigo-500 shadow-md' : ''
+                        } ${
+                          isSource ? 'opacity-30 border-dashed border-2 border-blue-500 scale-95' : ''
+                        } ${
+                          isTarget ? 'ring-4 ring-blue-500 border-blue-600 bg-blue-100/90 scale-105 z-20 shadow-xl' : ''
+                        } ${
+                          isSelectedForMove ? 'ring-4 ring-amber-500 border-amber-600 bg-amber-100/95 scale-105 z-20 shadow-2xl animate-pulse' : ''
+                        } ${
+                          reorderSourceCell && !isSelectedForMove ? 'hover:ring-2 hover:ring-blue-400 cursor-pointer' : ''
+                        } ${
+                          !isInMulti && selectedCell?.row === rIndex && selectedCell?.col === cIndex ? 'ring-4 ring-blue-500 z-10' : ''
+                        } ${
+                          reorderMode && cellItems.length > 0 
+                            ? 'cursor-grab active:cursor-grabbing hover:scale-[1.02] touch-none' 
+                            : 'cursor-pointer hover:opacity-90'
+                        }`}
+                        onPointerDown={(e) => {
+                          if (isVentas || e.button !== 0) return;
+                          pointerStartRef.current = {
+                            x: e.clientX,
+                            y: e.clientY,
+                            row: rIndex,
+                            col: cIndex,
+                            time: Date.now()
+                          };
+
+                          if (cellItems.length > 0) {
+                            if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+                            holdTimerRef.current = setTimeout(() => {
+                              if (pointerStartRef.current) {
+                                startDrag(rIndex, cIndex, pointerStartRef.current.x, pointerStartRef.current.y);
+                              }
+                            }, 350);
+                          }
+                        }}
+                        onClick={(e: React.MouseEvent) => {
+                          if (isDraggingRef.current) return;
+
+                          // Shift + Click or Range Selection Mode (Allows selecting above, below, left, right or rectangular)
+                          const isShift = (e.shiftKey || rangeSelectMode) && !isVentas;
+                          if (isShift && selectedCell) {
+                            setSelectedRange({
+                              startRow: selectedCell.row,
+                              startCol: selectedCell.col,
+                              endRow: rIndex,
+                              endCol: cIndex
+                            });
+                            if (navigator.vibrate) navigator.vibrate([20]);
+                            return;
+                          }
+
+                          // Tap-to-move flow in reorderMode or when reorderSourceCell is set
+                          if (reorderMode || reorderSourceCell) {
+                            if (!reorderSourceCell) {
+                              if (cellItems.length > 0) {
+                                setReorderSourceCell({ row: rIndex, col: cIndex, items: cellItems });
+                                if (navigator.vibrate) navigator.vibrate([25]);
+                              }
+                              return;
+                            } else {
+                              if (reorderSourceCell.row === rIndex && reorderSourceCell.col === cIndex) {
+                                setReorderSourceCell(null);
+                                return;
+                              }
+                              executeMoveAndShift(reorderSourceCell.row, reorderSourceCell.col, rIndex, cIndex);
                               setReorderSourceCell(null);
                               return;
                             }
-                            // Destination tapped -> execute move
-                            executeMoveAndShift(reorderSourceCell.row, reorderSourceCell.col, rIndex, cIndex);
-                            setReorderSourceCell(null);
-                            return;
                           }
-                        }
 
-                        let existingItems = cell?.items || [];
-                        if (existingItems.length === 0 && cell?.articleId) {
-                           existingItems = [{ id: Date.now().toString(), articleId: cell.articleId, quantity: cell.quantity || 0 }];
-                        }
-                        setSelectedCell({
-                          row: rIndex,
-                          col: cIndex,
-                          items: [...existingItems]
-                        });
-                        setEditingItem(null);
-                      }}
-                    >
-                      {/* Drag handle icon in reorder mode */}
-                      {reorderMode && cellItems.length > 0 && (
-                        <span className="absolute top-1 left-1 text-slate-400 pointer-events-none">
-                          <GripVertical size={13} />
-                        </span>
-                      )}
+                          // Clear previous range selection on normal click without Shift
+                          if (selectedRange) {
+                            setSelectedRange(null);
+                          }
 
-                      {/* Selected for move overlay */}
-                      {isSelectedForMove && (
-                        <div className="absolute inset-0 bg-amber-500/90 text-slate-950 font-bold flex flex-col items-center justify-center p-1 rounded z-20 pointer-events-none">
-                          <ArrowDownUp size={18} className="animate-bounce mb-0.5 text-slate-950" />
-                          <span className="text-[10px] leading-tight text-center font-extrabold">Seleccionada</span>
-                          <span className="text-[9px] opacity-90">Toca destino</span>
-                        </div>
-                      )}
-
-                      {/* Drop target visual overlay */}
-                      {isTarget && (
-                        <div className="absolute inset-0 bg-blue-600/95 text-white flex flex-col items-center justify-center p-1 rounded z-20 animate-pulse text-center pointer-events-none">
-                          <ArrowDown size={18} className="animate-bounce mb-0.5" />
-                          <span className="text-[10px] font-bold leading-tight">
-                            {cellItems.length > 0 ? 'Desplazar abajo' : 'Colocar aquí'}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Target Inspection Glowing Pin Badge */}
-                      {isHighlightedTarget && (
-                        <span className="absolute -top-3.5 -right-2 z-30 flex items-center gap-1 bg-amber-400 text-slate-950 font-black text-[9px] px-2 py-0.5 rounded-full shadow-lg border border-amber-300 animate-bounce pointer-events-none">
-                          <MapPin size={10} className="fill-slate-950 shrink-0" />
-                          <span>AQUÍ ESTÁ</span>
-                        </span>
-                      )}
-
-                      {/* FILA SUPERIOR: Número de Celda destacado y Notas */}
-                      <div className="flex items-center justify-between w-full pointer-events-none leading-none z-10">
-                        <span className="text-[10px] md:text-[11px] font-mono font-black text-slate-800 bg-white/90 px-1 py-0.5 rounded shadow-2xs border border-slate-300/60">
-                          F{rIndex + 1}-C{cIndex + 1}
-                        </span>
-                        {cellItems.some((i: any) => i.notes) && (
-                          <span 
-                            className="text-amber-800 bg-amber-200/95 rounded-full p-0.5 shadow-xs border border-amber-400 pointer-events-none" 
-                            title="Tiene notas / observaciones registradas"
-                          >
-                            <StickyNote size={10} />
+                          let existingItems = cell?.items || [];
+                          if (existingItems.length === 0 && cell?.articleId) {
+                             existingItems = [{ id: Date.now().toString(), articleId: cell.articleId, quantity: cell.quantity || 0 }];
+                          }
+                          setSelectedCell({
+                            row: rIndex,
+                            col: cIndex,
+                            items: [...existingItems]
+                          });
+                          setEditingItem(null);
+                        }}
+                      >
+                        {/* Drag handle icon in reorder mode */}
+                        {reorderMode && cellItems.length > 0 && (
+                          <span className="absolute top-1 left-1 text-slate-400 pointer-events-none">
+                            <GripVertical size={13} />
                           </span>
                         )}
-                      </div>
 
-                      {/* ZONA CENTRAL: Código de Artículo / Múltiples / Vacío */}
-                      <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none">
-                        <div className={`text-xs md:text-sm font-extrabold truncate w-full ${
-                          cellItems.length === 0 ? 'text-slate-400 font-semibold' : 'text-slate-900'
-                        }`}>
-                          {text}
-                        </div>
-                        {cellItems.length > 1 && containsTargetArticle && (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-amber-950 bg-amber-300/95 px-1 py-0.2 rounded border border-amber-500/50 pointer-events-none mt-0.5 shadow-2xs">
-                            <MapPin size={8} className="fill-amber-950 shrink-0" />
-                            <span className="truncate max-w-[85px]">{targetInspectionArticleId}: {targetItemMatch?.quantity || 0} pz</span>
-                          </span>
+                        {/* Selected for move overlay */}
+                        {isSelectedForMove && (
+                          <div className="absolute inset-0 bg-amber-500/90 text-slate-950 font-bold flex flex-col items-center justify-center p-1 rounded z-20 pointer-events-none">
+                            <ArrowDownUp size={18} className="animate-bounce mb-0.5 text-slate-950" />
+                            <span className="text-[10px] leading-tight text-center font-extrabold">Seleccionada</span>
+                            <span className="text-[9px] opacity-90">Toca destino</span>
+                          </div>
                         )}
-                        {cellItems.length > 1 && viewMode === 'UNKNOWN' && unknownCount > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-cyan-900 bg-cyan-300/90 px-1 py-0.2 rounded border border-cyan-500/40 pointer-events-none mt-0.5">
-                            ⚠️ {unknownCount} sin desc.
-                          </span>
-                        )}
-                      </div>
 
-                      {/* FILA INFERIOR: Conteo Total e Indicadores de Color */}
-                      {cellItems.length > 0 ? (
-                        <div className="flex items-center justify-between w-full text-[10px] md:text-[11px] text-slate-700 font-bold px-0.5 pointer-events-none leading-none mt-0.5">
-                          <span className="bg-white/60 px-1 py-0.2 rounded">
-                            Tot: {cellItems.reduce((acc: number, item: any) => acc + item.quantity, 0)}
-                          </span>
-                          {cellItems.length > 1 && (
-                            <span className="flex items-center gap-0.5 ml-1 bg-white/60 px-1 py-0.5 rounded">
-                              {cellItems.slice(0, 5).map((ci: any, idx: number) => {
-                                const ca = articleMap.get(ci.articleId?.trim().toUpperCase());
-                                const cu = isArticleUnknown(ci.articleId, ca);
-                                let dotColor = 'bg-emerald-500';
-                                if (cu) dotColor = 'bg-cyan-500 ring-1 ring-cyan-700';
-                                else if (ca?.status === 'SCRAP' || ca?.status === 'DAMAGED') dotColor = 'bg-red-500';
-                                else if (ca?.status === 'SLOW' || ca?.status === 'OFFLINE') dotColor = 'bg-amber-500';
-                                return (
-                                  <span key={idx} className={`w-1.5 h-1.5 rounded-full ${dotColor} shrink-0`} />
-                                );
-                              })}
-                              {cellItems.length > 5 && (
-                                <span className="text-[8px] text-slate-600 font-black leading-none">+{cellItems.length - 5}</span>
-                              )}
+                        {/* Drop target visual overlay */}
+                        {isTarget && (
+                          <div className="absolute inset-0 bg-blue-600/95 text-white flex flex-col items-center justify-center p-1 rounded z-20 animate-pulse text-center pointer-events-none">
+                            <ArrowDown size={18} className="animate-bounce mb-0.5" />
+                            <span className="text-[10px] font-bold leading-tight">
+                              {cellItems.length > 0 ? 'Desplazar abajo' : 'Colocar aquí'}
                             </span>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="h-1.5 pointer-events-none"></div>
-                      )}
-                    </div>
-                  );
-                })
-              ))}
-            </div>
+                          </div>
+                        )}
 
-            {/* Bottom Toolbar / Corner Controls */}
-            {!isVentas && (
-              <div className="w-full flex items-center justify-between gap-2 p-2 mt-2 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200 shrink-0">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleAddRowBottom}
-                    className="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold px-3 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 transition-all"
-                    title="Agregar un nuevo renglón al fondo del rack"
-                  >
-                    <Plus size={14} /> <ArrowDown size={14} />
-                    <span>Renglón Abajo (F{rack.rows + 1})</span>
-                  </button>
-                  {rack.rows > 1 && !hasItemsInRow(rack.rows - 1) && (
-                    <button
-                      type="button"
-                      onClick={handleDeleteRowBottom}
-                      className="bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600 text-xs px-2 py-1.5 rounded-lg border border-slate-200 transition-colors"
-                      title={`Quitar Fila ${rack.rows} (vacía)`}
-                    >
-                      <Minus size={13} />
-                    </button>
-                  )}
+                        {/* Multi-Selection Range Overlay Badge */}
+                        {isInMulti && (
+                          <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+                            <span className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black shadow-md border ${
+                              isMultiAnchor 
+                                ? 'bg-indigo-600 text-white border-indigo-400 animate-pulse' 
+                                : 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                            }`}>
+                              {isMultiAnchor ? '🎯 Inicio' : '🔗 Rango'}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Target Inspection Glowing Pin Badge */}
+                        {isHighlightedTarget && (
+                          <span className="absolute -top-3.5 -right-2 z-30 flex items-center gap-1 bg-amber-400 text-slate-950 font-black text-[9px] px-2 py-0.5 rounded-full shadow-lg border border-amber-300 animate-bounce pointer-events-none">
+                            <MapPin size={10} className="fill-slate-950 shrink-0" />
+                            <span>AQUÍ ESTÁ</span>
+                          </span>
+                        )}
+
+                        {/* CELL SPLIT INTO 2: VERTICAL (Left / Right) */}
+                        {cell?.splitType === 'vertical' ? (
+                          <div className="flex h-full w-full divide-x-2 divide-dashed divide-indigo-400 -m-1 md:-m-1.5 overflow-hidden rounded-lg">
+                            {/* Sub-celda A (Izquierda) */}
+                            <div 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: 'A' });
+                                setEditingItem(null);
+                              }}
+                              className={`flex-1 flex flex-col justify-between p-1 rounded-l transition-all cursor-pointer ${
+                                selectedCell?.row === rIndex && selectedCell?.col === cIndex && selectedCell?.activeSubSlot === 'A'
+                                  ? 'bg-indigo-100/95 ring-2 ring-indigo-500 z-10'
+                                  : 'hover:bg-indigo-50/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between text-[9px] font-mono font-black text-slate-800 leading-none">
+                                <span className="bg-white/90 px-1 py-0.2 rounded border border-slate-300">F{rIndex + 1}-C{cIndex + 1}.A</span>
+                                <span className="text-[8px] bg-indigo-200 text-indigo-900 px-1 rounded font-extrabold">Izq</span>
+                              </div>
+                              {renderSlotContent(cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A'), rowDensity, targetInspectionArticleId)}
+                              <div className="flex items-center justify-between text-[9px] text-slate-700 font-bold leading-none">
+                                <span className="bg-white/70 px-1 rounded">
+                                  Tot: {cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A').reduce((s: number, i: any) => s + i.quantity, 0)}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Sub-celda B (Derecha) */}
+                            <div 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: 'B' });
+                                setEditingItem(null);
+                              }}
+                              className={`flex-1 flex flex-col justify-between p-1 rounded-r transition-all cursor-pointer ${
+                                selectedCell?.row === rIndex && selectedCell?.col === cIndex && selectedCell?.activeSubSlot === 'B'
+                                  ? 'bg-indigo-100/95 ring-2 ring-indigo-500 z-10'
+                                  : 'hover:bg-indigo-50/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between text-[9px] font-mono font-black text-slate-800 leading-none">
+                                <span className="bg-white/90 px-1 py-0.2 rounded border border-slate-300">F{rIndex + 1}-C{cIndex + 1}.B</span>
+                                <span className="text-[8px] bg-indigo-200 text-indigo-900 px-1 rounded font-extrabold">Der</span>
+                              </div>
+                              {renderSlotContent(cellItems.filter((i: any) => i.subSlot === 'B'), rowDensity, targetInspectionArticleId)}
+                              <div className="flex items-center justify-between text-[9px] text-slate-700 font-bold leading-none">
+                                <span className="bg-white/70 px-1 rounded">
+                                  Tot: {cellItems.filter((i: any) => i.subSlot === 'B').reduce((s: number, i: any) => s + i.quantity, 0)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ) : cell?.splitType === 'horizontal' ? (
+                          <div className="flex flex-col h-full w-full divide-y-2 divide-dashed divide-indigo-400 -m-1 md:-m-1.5 overflow-hidden rounded-lg">
+                            {/* Sub-celda A (Arriba) */}
+                            <div 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: 'A' });
+                                setEditingItem(null);
+                              }}
+                              className={`flex-1 flex flex-col justify-between p-1 rounded-t transition-all cursor-pointer ${
+                                selectedCell?.row === rIndex && selectedCell?.col === cIndex && selectedCell?.activeSubSlot === 'A'
+                                  ? 'bg-indigo-100/95 ring-2 ring-indigo-500 z-10'
+                                  : 'hover:bg-indigo-50/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between text-[9px] font-mono font-black text-slate-800 leading-none">
+                                <span className="bg-white/90 px-1 py-0.2 rounded border border-slate-300">F{rIndex + 1}-C{cIndex + 1}.A</span>
+                                <span className="text-[8px] bg-indigo-200 text-indigo-900 px-1 rounded font-extrabold">Arriba</span>
+                              </div>
+                              {renderSlotContent(cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A'), rowDensity, targetInspectionArticleId)}
+                              <div className="flex items-center justify-between text-[9px] text-slate-700 font-bold leading-none">
+                                <span className="bg-white/70 px-1 rounded">
+                                  Tot: {cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A').reduce((s: number, i: any) => s + i.quantity, 0)}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Sub-celda B (Abajo) */}
+                            <div 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: 'B' });
+                                setEditingItem(null);
+                              }}
+                              className={`flex-1 flex flex-col justify-between p-1 rounded-b transition-all cursor-pointer ${
+                                selectedCell?.row === rIndex && selectedCell?.col === cIndex && selectedCell?.activeSubSlot === 'B'
+                                  ? 'bg-indigo-100/95 ring-2 ring-indigo-500 z-10'
+                                  : 'hover:bg-indigo-50/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between text-[9px] font-mono font-black text-slate-800 leading-none">
+                                <span className="bg-white/90 px-1 py-0.2 rounded border border-slate-300">F{rIndex + 1}-C{cIndex + 1}.B</span>
+                                <span className="text-[8px] bg-indigo-200 text-indigo-900 px-1 rounded font-extrabold">Abajo</span>
+                              </div>
+                              {renderSlotContent(cellItems.filter((i: any) => i.subSlot === 'B'), rowDensity, targetInspectionArticleId)}
+                              <div className="flex items-center justify-between text-[9px] text-slate-700 font-bold leading-none">
+                                <span className="bg-white/70 px-1 rounded">
+                                  Tot: {cellItems.filter((i: any) => i.subSlot === 'B').reduce((s: number, i: any) => s + i.quantity, 0)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            {/* Standard Header */}
+                            <div className="flex items-center justify-between w-full pointer-events-none leading-none z-10">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[9px] md:text-[11px] font-mono font-black text-slate-800 bg-white/90 px-1 py-0.5 rounded shadow-2xs border border-slate-300/60">
+                                  F{rIndex + 1}-C{cIndex + 1}
+                                </span>
+                                {isMerged && (
+                                  <span className="text-[8px] md:text-[9px] font-black bg-indigo-600 text-white px-1.5 py-0.5 rounded shadow-2xs border border-indigo-400">
+                                    📐 {rowSpan > 1 ? `${rowSpan}F` : ''}{rowSpan > 1 && colSpan > 1 ? '×' : ''}{colSpan > 1 ? `${colSpan}C` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              {cellItems.some((i: any) => i.notes) && (
+                                <span className="text-amber-800 bg-amber-200/95 rounded-full p-0.5 shadow-xs border border-amber-400" title="Tiene observaciones">
+                                  <StickyNote size={10} />
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Slot Content (Supports grouped Boxes or loose items) */}
+                            {renderSlotContent(cellItems, rowDensity, targetInspectionArticleId)}
+
+                            {/* Footer */}
+                            {cellItems.length > 0 ? (
+                              <div className="flex items-center justify-between w-full text-[9px] md:text-[11px] text-slate-700 font-bold px-0.5 pointer-events-none leading-none mt-0.5">
+                                <span className="bg-white/70 px-1 py-0.2 rounded truncate">
+                                  Tot: {cellItems.reduce((acc: number, item: any) => acc + item.quantity, 0)}
+                                </span>
+                                {cellItems.length > 1 && (
+                                  <span className="text-[8px] bg-slate-200/90 px-1 rounded font-black text-slate-700">
+                                    +{cellItems.length}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="h-1 pointer-events-none"></div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })
+                ))}
                 </div>
-
-                <span className="text-[11px] text-slate-500 font-medium hidden sm:inline">
-                  {reorderMode ? 'Arrastra divisiones para mover' : 'Mantén presionado para arrastrar'}
-                </span>
               </div>
-            )}
+
+            {/* Bottom helper info */}
+            <div className="w-full flex items-center justify-center p-1.5 mt-1 text-slate-400 text-[11px] font-medium shrink-0">
+              <span>{reorderMode ? 'Arrastra divisiones para mover' : 'Toca cualquier celda para ver artículos, organizarla o eliminarla'}</span>
+            </div>
           </div>
         </div>
 
-            {/* Floating MiniMap Widget on Bottom-Right of the Rack Grid */}
+            {/* Floating MiniMap Widget on Bottom of the Rack Grid (Movable horizontally side-to-side) */}
             {foundRoom && showMiniMap && (
-              <div className="absolute bottom-3 right-3 z-30 select-none">
-                <div className={`transition-all duration-200 shadow-2xl rounded-2xl border border-slate-700 bg-slate-950/95 backdrop-blur-md overflow-hidden ${
+              <div 
+                ref={miniMapBoxRef}
+                style={getMiniMapFloatingStyle()}
+                className="select-none"
+              >
+                <div className={`shadow-2xl rounded-2xl border border-slate-700 bg-slate-950/95 backdrop-blur-md overflow-hidden ${
                   isMiniMapExpanded ? 'w-88 sm:w-[460px]' : 'w-72 sm:w-80'
                 }`}>
-                  {/* MiniMap Header */}
-                  <div className="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2">
+                  {/* MiniMap Header (Arrastrable de lado a lado horizontalmente) */}
+                  <div 
+                    onPointerDown={handleMiniMapPointerDown}
+                    onPointerMove={handleMiniMapPointerMove}
+                    onPointerUp={handleMiniMapPointerUp}
+                    onPointerCancel={handleMiniMapPointerUp}
+                    className="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing touch-none select-none"
+                    title="Arrastra horizontalmente de lado a lado"
+                  >
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full bg-orange-500 animate-ping shrink-0" />
                       <span className="text-xs font-bold text-white truncate">
                         Plano: {foundRoom.name}
                       </span>
+                      <span className="text-slate-500 hover:text-slate-300 transition-colors p-0.5 rounded ml-0.5" title="Arrastra horizontalmente de lado a lado">
+                        <MoveHorizontal size={13} />
+                      </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {/* Botón para mover de lado a lado con 1 toque */}
                       <button
                         type="button"
-                        onClick={() => setIsMiniMapExpanded(prev => !prev)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMiniMapSide();
+                        }}
+                        className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors"
+                        title={miniMapSide === 'left' ? "Mover al lado derecho" : "Mover al lado izquierdo"}
+                      >
+                        <ArrowLeftRight size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsMiniMapExpanded(prev => !prev);
+                        }}
                         className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors"
                         title={isMiniMapExpanded ? "Reducir tamaño" : "Ampliar mapa"}
                       >
@@ -1828,7 +3135,10 @@ export const RackFrontalView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowMiniMap(false)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowMiniMap(false);
+                        }}
                         className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800 transition-colors"
                         title="Minimizar mapa"
                       >
@@ -1857,7 +3167,9 @@ export const RackFrontalView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowMiniMap(true)}
-                className="absolute bottom-3 right-3 z-30 flex items-center gap-2 px-3.5 py-2 bg-slate-900/95 hover:bg-slate-800 text-white rounded-xl shadow-2xl border border-slate-700 text-xs font-bold cursor-pointer group active:scale-95 transition-all"
+                className={`absolute bottom-3 z-30 flex items-center gap-2 px-3.5 py-2 bg-slate-900/95 hover:bg-slate-800 text-white rounded-xl shadow-2xl border border-slate-700 text-xs font-bold cursor-pointer group active:scale-95 transition-all ${
+                  miniMapSide === 'left' ? 'left-3' : 'right-3'
+                }`}
                 title="Abrir mapa de ubicación del rack"
               >
                 <span className="w-2.5 h-2.5 rounded-full bg-orange-500 animate-ping" />
@@ -1884,7 +3196,23 @@ export const RackFrontalView: React.FC = () => {
                       <h3 className="font-bold text-slate-800 text-sm leading-tight">
                         Fila {selectedCell.row + 1} • Columna {selectedCell.col + 1}
                       </h3>
-                      {!isVentas && selectedCell.items.length > 0 && (
+                      {!isVentas && !currentSelectedCellRecord?.disabled && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCell(selectedCell.row, selectedCell.col)}
+                          className="flex items-center gap-1 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-600 hover:text-white active:scale-95 px-2 py-0.5 rounded-lg border border-red-200 hover:border-red-600 transition-all shadow-sm cursor-pointer"
+                          title={`Eliminar esta celda (F${selectedCell.row + 1}-C${selectedCell.col + 1})`}
+                        >
+                          <Trash2 size={13} />
+                          <span>Eliminar Celda</span>
+                        </button>
+                      )}
+                      {currentSelectedCellRecord?.disabled && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">
+                          🚫 Eliminada
+                        </span>
+                      )}
+                      {!isVentas && selectedCell.items.length > 0 && !currentSelectedCellRecord?.disabled && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1899,15 +3227,17 @@ export const RackFrontalView: React.FC = () => {
                           <span>Mover Celda</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={handlePrintSingleCellLabel}
-                        className="flex items-center gap-1 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 active:scale-95 px-2 py-0.5 rounded-lg border border-slate-300 transition-all shadow-sm"
-                        title="Imprimir sticker con código de barras para esta ubicación"
-                      >
-                        <Printer size={13} className="text-slate-600" />
-                        <span>Etiqueta</span>
-                      </button>
+                      {!currentSelectedCellRecord?.disabled && (
+                        <button
+                          type="button"
+                          onClick={handlePrintSingleCellLabel}
+                          className="flex items-center gap-1 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 active:scale-95 px-2 py-0.5 rounded-lg border border-slate-300 transition-all shadow-sm"
+                          title="Imprimir sticker con código de barras para esta ubicación"
+                        >
+                          <Printer size={13} className="text-slate-600" />
+                          <span>Etiqueta</span>
+                        </button>
+                      )}
                       {viewMode === 'UNKNOWN' && (
                         (() => {
                           const unkInCell = selectedCell.items.filter(i => {
@@ -1951,6 +3281,32 @@ export const RackFrontalView: React.FC = () => {
               </div>
 
               <div className="flex-1 overflow-y-auto p-3 space-y-4">
+                {currentSelectedCellRecord?.disabled ? (
+                  <div className="p-6 text-center space-y-4 bg-orange-50/60 rounded-2xl border-2 border-dashed border-orange-300 my-4 shadow-sm animate-in fade-in">
+                    <div className="w-14 h-14 mx-auto rounded-full bg-orange-100 flex items-center justify-center text-orange-600 text-2xl shadow-inner">
+                      🚫
+                    </div>
+                    <div>
+                      <h4 className="text-base font-extrabold text-slate-800">
+                        Celda Fila {selectedCell.row + 1} - Columna {selectedCell.col + 1} Eliminada
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                        Esta celda ha sido retirada del rack. No contiene artículos ni participa en el conteo de inventario.
+                      </p>
+                    </div>
+                    {!isVentas && (
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreCell(selectedCell.row, selectedCell.col)}
+                        className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black py-2.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-sm cursor-pointer"
+                      >
+                        <RotateCcw size={16} />
+                        <span>Restaurar / Habilitar Celda</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
                 {/* Action Bar (Camera & Catalog) */}
                 {!isVentas && (
                   <div className="flex gap-2 shrink-0">
@@ -1972,6 +3328,321 @@ export const RackFrontalView: React.FC = () => {
                         <span>Catálogo</span>
                       </button>
                     )}
+                  </div>
+                )}
+
+                {/* Estructura y Combinación de Celda (Combinar lateral, vertical y separar) */}
+                {!isVentas && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 shadow-sm space-y-2.5">
+                    {/* Multi-Selection Range Merge Card */}
+                    {selectionBounds?.isMulti ? (
+                      <div className="bg-indigo-50/90 border border-indigo-200 rounded-xl p-3 space-y-2.5 shadow-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-black text-indigo-900 flex items-center gap-1.5">
+                            <Layers size={15} className="text-indigo-600" />
+                            Rango Seleccionado con Shift
+                          </span>
+                          <span className="text-[10px] font-black bg-indigo-600 text-white px-2 py-0.5 rounded shadow-2xs">
+                            {selectionBounds.rowsCount}F × {selectionBounds.colsCount}C ({selectionBounds.rowsCount * selectionBounds.colsCount} celdas)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-indigo-800 leading-tight">
+                          Desde <span className="font-mono font-bold bg-white/80 px-1 py-0.5 rounded border border-indigo-200">F{selectionBounds.minRow + 1}-C{selectionBounds.minCol + 1}</span> hasta <span className="font-mono font-bold bg-white/80 px-1 py-0.5 rounded border border-indigo-200">F{selectionBounds.maxRow + 1}-C{selectionBounds.maxCol + 1}</span>.
+                          Al combinar, todos los artículos se agruparán en la celda principal sin perder ningún inventario.
+                        </p>
+                        <div className="flex gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleCombineSelectedRange}
+                            className="flex-1 text-xs font-extrabold py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white shadow-md shadow-indigo-500/20 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                          >
+                            <Layers size={14} />
+                            <span>Combinar {selectionBounds.rowsCount * selectionBounds.colsCount} Celdas</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setSelectedRange(null); setRangeSelectMode(false); }}
+                            className="text-xs font-bold py-2 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 transition-all cursor-pointer"
+                            title="Cancelar selección de rango"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                            <Layers size={14} className="text-indigo-600" />
+                            Estructura de la Celda
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' && (
+                              <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-300 px-2 py-0.5 rounded shadow-2xs">
+                                {currentSelectedCellRecord.splitType === 'vertical' ? '◫ Dividida Izq/Der' : '⬒ Dividida Arriba/Abajo'}
+                              </span>
+                            )}
+                            {(currentSelectedCellRecord?.colSpan && currentSelectedCellRecord.colSpan > 1) || 
+                             (currentSelectedCellRecord?.rowSpan && currentSelectedCellRecord.rowSpan > 1) ? (
+                              <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-300 px-2 py-0.5 rounded shadow-2xs">
+                                📐 Combinada: {currentSelectedCellRecord.rowSpan || 1}F × {currentSelectedCellRecord.colSpan || 1}C
+                              </span>
+                            ) : !currentSelectedCellRecord?.splitType || currentSelectedCellRecord.splitType === 'none' ? (
+                              <span className="text-[10px] text-slate-400 font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                                Estándar (1×1)
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        {/* Combinar Celdas */}
+                        {!((currentSelectedCellRecord?.colSpan && currentSelectedCellRecord.colSpan > 1) || 
+                           (currentSelectedCellRecord?.rowSpan && currentSelectedCellRecord.rowSpan > 1)) && (
+                          <div className="space-y-1.5">
+                            <span className="text-[11px] font-bold text-slate-600 block">Combinar con celdas adyacentes:</span>
+                            <div className="grid grid-cols-2 gap-2">
+                              {/* Combinar Lateral */}
+                              <button
+                                type="button"
+                                disabled={selectedCell.col + (currentSelectedCellRecord?.colSpan || 1) >= rack.cols}
+                                onClick={() => handleMergeRight(selectedCell.row, selectedCell.col)}
+                                className={`text-xs font-bold py-2 px-2 rounded-lg border flex items-center justify-center gap-1 transition-all shadow-sm ${
+                                  selectedCell.col + (currentSelectedCellRecord?.colSpan || 1) < rack.cols
+                                    ? 'bg-white hover:bg-indigo-50 border-indigo-300 text-indigo-700 hover:border-indigo-400 cursor-pointer active:scale-95'
+                                    : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-60'
+                                }`}
+                                title={selectedCell.col + (currentSelectedCellRecord?.colSpan || 1) < rack.cols 
+                                  ? "Combinar con la celda lateral derecha" 
+                                  : "No hay más columnas a la derecha en el rack"}
+                              >
+                                <ChevronRight size={14} className="text-indigo-500 shrink-0" />
+                                <span className="text-[11px] leading-tight text-center">Combinar Lateral ➡️</span>
+                              </button>
+
+                              {/* Combinar Vertical */}
+                              <button
+                                type="button"
+                                disabled={selectedCell.row + (currentSelectedCellRecord?.rowSpan || 1) >= rack.rows}
+                                onClick={() => handleMergeDown(selectedCell.row, selectedCell.col)}
+                                className={`text-xs font-bold py-2 px-2 rounded-lg border flex items-center justify-center gap-1 transition-all shadow-sm ${
+                                  selectedCell.row + (currentSelectedCellRecord?.rowSpan || 1) < rack.rows
+                                    ? 'bg-white hover:bg-indigo-50 border-indigo-300 text-indigo-700 hover:border-indigo-400 cursor-pointer active:scale-95'
+                                    : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-60'
+                                }`}
+                                title={selectedCell.row + (currentSelectedCellRecord?.rowSpan || 1) < rack.rows 
+                                  ? "Combinar con la celda vertical inferior" 
+                                  : "No hay más filas abajo en el rack"}
+                              >
+                                <ChevronDown size={14} className="text-indigo-500 shrink-0" />
+                                <span className="text-[11px] leading-tight text-center">Combinar Vertical ⬇️</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Dividir en 2 / Sub-compartimentos */}
+                        <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                          <span className="text-[11px] font-bold text-slate-600 block">Subdividir Celda en dos:</span>
+                          {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' ? (
+                            <button
+                              type="button"
+                              onClick={() => handleUnsplitCell(selectedCell.row, selectedCell.col)}
+                              className="w-full text-xs font-bold py-2 px-3 rounded-lg border bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900 flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer active:scale-95"
+                              title="Quitar subdivisión y volver a tener una sola celda unificada"
+                            >
+                              <RotateCcw size={14} className="text-amber-700" />
+                              <span>Quitar División / Unir en 1 Sola 🔄</span>
+                            </button>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleSplitCell(selectedCell.row, selectedCell.col, 'vertical')}
+                                className="text-xs font-bold py-2 px-2 rounded-lg border bg-white hover:bg-indigo-50 border-indigo-300 text-indigo-800 flex items-center justify-center gap-1 transition-all shadow-sm cursor-pointer active:scale-95"
+                                title="Dividir celda en dos casillas verticales (Izquierda A | Derecha B)"
+                              >
+                                <Split size={14} className="text-indigo-600 shrink-0" />
+                                <span className="text-[11px] leading-tight text-center">Dividir Vertical ◫</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSplitCell(selectedCell.row, selectedCell.col, 'horizontal')}
+                                className="text-xs font-bold py-2 px-2 rounded-lg border bg-white hover:bg-indigo-50 border-indigo-300 text-indigo-800 flex items-center justify-center gap-1 transition-all shadow-sm cursor-pointer active:scale-95"
+                                title="Dividir celda en dos casillas horizontales (Arriba A / Abajo B)"
+                              >
+                                <Split size={14} className="text-indigo-600 shrink-0 rotate-90" />
+                                <span className="text-[11px] leading-tight text-center">Dividir Horiz ⬒</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Separar / Descombinar Celda (Visible solo si está combinada) */}
+                        {((currentSelectedCellRecord?.colSpan && currentSelectedCellRecord.colSpan > 1) || 
+                          (currentSelectedCellRecord?.rowSpan && currentSelectedCellRecord.rowSpan > 1)) && (
+                          <button
+                            type="button"
+                            onClick={() => handleUnmergeCell(selectedCell.row, selectedCell.col)}
+                            className="w-full text-xs font-bold py-2 px-3 rounded-lg border bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900 flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer active:scale-95"
+                            title="Separar celdas combinadas y restaurar sus casillas individuales originales (1x1)"
+                          >
+                            <RotateCcw size={14} className="text-amber-700" />
+                            <span>Separar / Descombinar Celda ✂️</span>
+                          </button>
+                        )}
+
+                        {/* Shift + Click hint */}
+                        <div className="bg-indigo-50/70 border border-indigo-100 rounded-lg p-2 text-[11px] text-indigo-800 flex items-start gap-1.5">
+                          <span className="text-xs">💡</span>
+                          <span className="leading-tight">
+                            <strong>Shift + Clic:</strong> Mantén Shift presionado y haz clic en otra celda para combinar un bloque entero en ambas direcciones.
+                          </span>
+                        </div>
+
+                        {/* Eliminar Celda individual */}
+                        <div className="pt-2 border-t border-slate-200/80">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCell(selectedCell.row, selectedCell.col)}
+                            className="w-full text-xs font-bold text-red-600 hover:text-white hover:bg-red-600 px-3 py-2 rounded-lg border border-red-200 hover:border-red-600 transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs active:scale-98"
+                            title={`Eliminar celda Fila ${selectedCell.row + 1} - Columna ${selectedCell.col + 1}`}
+                          >
+                            <Trash2 size={14} />
+                            <span>Eliminar Celda F{selectedCell.row + 1}-C{selectedCell.col + 1}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-compartimento Active Selector (When cell is split) */}
+                {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' && (
+                  <div className="bg-gradient-to-r from-indigo-50 to-blue-50 border-2 border-indigo-200 rounded-xl p-2.5 shadow-sm space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-indigo-900 flex items-center gap-1.5">
+                        <Split size={14} className="text-indigo-600" />
+                        Sub-compartimento Activo:
+                      </span>
+                      <span className="text-[10px] bg-indigo-200 text-indigo-950 px-2 py-0.5 rounded-full font-bold">
+                        {currentSelectedCellRecord.splitType === 'vertical' ? 'División Vertical ◫' : 'División Horizontal ⬒'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCell({ ...selectedCell, activeSubSlot: 'A' })}
+                        className={`py-2 px-3 rounded-lg font-bold text-xs flex flex-col items-center justify-center transition-all cursor-pointer ${
+                          (selectedCell.activeSubSlot || 'A') === 'A'
+                            ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-400'
+                            : 'bg-white hover:bg-indigo-100/70 text-indigo-800 border border-indigo-200'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1 font-extrabold text-[12px]">
+                          <span>Sub-celda A</span>
+                          <span className="text-[10px] opacity-80">({currentSelectedCellRecord.splitType === 'vertical' ? 'Izq' : 'Arriba'})</span>
+                        </span>
+                        <span className="text-[10px] font-medium opacity-90 mt-0.5">
+                          {selectedCell.items.filter((i: any) => (i.subSlot || 'A') === 'A').length} artículos (Tot: {selectedCell.items.filter((i: any) => (i.subSlot || 'A') === 'A').reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0)} pzs)
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCell({ ...selectedCell, activeSubSlot: 'B' })}
+                        className={`py-2 px-3 rounded-lg font-bold text-xs flex flex-col items-center justify-center transition-all cursor-pointer ${
+                          selectedCell.activeSubSlot === 'B'
+                            ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-400'
+                            : 'bg-white hover:bg-indigo-100/70 text-indigo-800 border border-indigo-200'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1 font-extrabold text-[12px]">
+                          <span>Sub-celda B</span>
+                          <span className="text-[10px] opacity-80">({currentSelectedCellRecord.splitType === 'vertical' ? 'Der' : 'Abajo'})</span>
+                        </span>
+                        <span className="text-[10px] font-medium opacity-90 mt-0.5">
+                          {selectedCell.items.filter((i: any) => i.subSlot === 'B').length} artículos (Tot: {selectedCell.items.filter((i: any) => i.subSlot === 'B').reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0)} pzs)
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Box / Gaveta Management Card */}
+                {!isVentas && (
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 shadow-sm space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-950 uppercase tracking-wide flex items-center gap-1.5">
+                        <PackagePlus size={15} className="text-amber-700" />
+                        Agrupar en Cajas / Gavetas
+                      </span>
+                      <span className="text-[10px] font-bold bg-amber-200/80 text-amber-900 px-2 py-0.5 rounded-full">
+                        {existingBoxNames.length} {existingBoxNames.length === 1 ? 'caja' : 'cajas'}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-amber-900/90 leading-tight">
+                      Para piezas pequeñas (ej. varios códigos en 1 caja). En el frontal se verá la caja destacada con sus códigos en fila vertical.
+                    </p>
+
+                    {/* Existing Boxes List */}
+                    {existingBoxNames.length > 0 && (
+                      <div className="space-y-1.5">
+                        {existingBoxNames.map(bName => {
+                          const bItems = selectedCell.items.filter((i: any) => (i.boxName || i.boxId) === bName);
+                          const totalQty = bItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
+                          return (
+                            <div key={bName} className="bg-white/95 border border-amber-300 rounded-lg p-2 flex items-center justify-between gap-2 shadow-2xs">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-black text-amber-950">📦 {bName}</span>
+                                  <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.2 rounded font-bold border border-amber-200">
+                                    {bItems.length} cód • {totalQty} pzs
+                                  </span>
+                                </div>
+                                <div className="flex flex-col gap-0.5 mt-1">
+                                  {bItems.map(it => (
+                                    <div key={it.id} className="text-[9px] font-mono font-bold bg-slate-50 text-slate-800 px-1.5 py-0.5 rounded border border-slate-200 flex justify-between">
+                                      <span>{it.articleId}</span>
+                                      <span className="text-slate-500 font-normal">{it.quantity} pz</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="flex flex-col gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenBoxModalForCell(bName)}
+                                  className="text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-amber-100 hover:bg-amber-200 px-2 py-1 rounded border border-amber-300 transition-colors cursor-pointer text-center"
+                                  title="Editar artículos o nombre de esta caja en ventana emergente"
+                                >
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteBox(bName)}
+                                  className="text-[10px] font-bold text-red-600 hover:text-red-800 hover:bg-red-50 px-2 py-1 rounded border border-red-200 transition-colors shrink-0 cursor-pointer text-center"
+                                  title="Desagrupar artículos de esta caja (quedan en la celda como sueltos)"
+                                >
+                                  Desagrupar
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Open Box Manager Modal Button */}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenBoxModalForCell()}
+                      className="w-full bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 hover:from-amber-600 hover:to-amber-800 active:scale-98 text-white font-extrabold text-xs py-2.5 px-3 rounded-xl shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      title="Abrir ventana emergente para crear una caja o marcar qué artículos van dentro con casillas"
+                    >
+                      <PackagePlus size={15} />
+                      <span>{existingBoxNames.length > 0 ? '+ Crear o Gestionar Cajas' : 'Crear Caja en esta Celda'}</span>
+                    </button>
                   </div>
                 )}
 
@@ -2158,6 +3829,75 @@ export const RackFrontalView: React.FC = () => {
                             }
                           }}
                         />
+                      </div>
+
+                      {/* Box & SubSlot Assignment Controls */}
+                      <div className="pt-2 border-t border-slate-200/90 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                            <PackagePlus size={13} className="text-amber-600" />
+                            <span>Caja / Gaveta:</span>
+                          </label>
+                          <select
+                            value={editingItem?.boxName !== undefined ? editingItem.boxName : selectedBoxAssignment}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSelectedBoxAssignment(val);
+                              setEditingItem({
+                                ...editingItem,
+                                id: editingItem?.id || Date.now().toString(),
+                                articleId: editingItem?.articleId || '',
+                                quantity: editingItem?.quantity ?? 1,
+                                boxName: val || undefined
+                              });
+                            }}
+                            className="text-xs bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-amber-500 max-w-[190px] truncate"
+                          >
+                            <option value="">(Sin caja / Pieza suelta)</option>
+                            {existingBoxNames.map(b => (
+                              <option key={b} value={b}>📦 {b}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                            <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                              <Split size={12} className="text-indigo-600" />
+                              <span>Sub-celda:</span>
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedCell({ ...selectedCell, activeSubSlot: 'A' });
+                                  if (editingItem) setEditingItem({ ...editingItem, subSlot: 'A' });
+                                }}
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                                  (editingItem?.subSlot || selectedCell.activeSubSlot) !== 'B'
+                                    ? 'bg-indigo-600 text-white shadow-2xs'
+                                    : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50'
+                                }`}
+                              >
+                                A ({currentSelectedCellRecord.splitType === 'vertical' ? 'Izq' : 'Arriba'})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedCell({ ...selectedCell, activeSubSlot: 'B' });
+                                  if (editingItem) setEditingItem({ ...editingItem, subSlot: 'B' });
+                                }}
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${
+                                  (editingItem?.subSlot || selectedCell.activeSubSlot) === 'B'
+                                    ? 'bg-indigo-600 text-white shadow-2xs'
+                                    : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50'
+                                }`}
+                              >
+                                B ({currentSelectedCellRecord.splitType === 'vertical' ? 'Der' : 'Abajo'})
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Quantity Stepper & Save Button */}
@@ -2514,6 +4254,73 @@ export const RackFrontalView: React.FC = () => {
                                     </button>
                                   )
                                 )}
+
+                                {/* Box / Gaveta & SubSlot status inside item card */}
+                                <div className="mt-1.5 space-y-1">
+                                  {item.boxName ? (
+                                    <div className="flex items-center justify-between bg-amber-100/80 border border-amber-300 px-2 py-0.5 rounded-md text-[11px]">
+                                      <span className="font-extrabold text-amber-950 flex items-center gap-1">
+                                        <Package size={11} className="text-amber-700" />
+                                        Caja: {item.boxName}
+                                      </span>
+                                      {!isVentas && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveItemFromBox(item.id)}
+                                          className="text-[10px] text-amber-800 hover:text-red-700 font-bold underline cursor-pointer"
+                                          title="Sacar de la caja y dejar como artículo suelto"
+                                        >
+                                          Sacar de caja
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    !isVentas && existingBoxNames.length > 0 && (
+                                      <div className="flex items-center gap-1 text-[10px]">
+                                        <span className="text-slate-500 font-medium">Asignar:</span>
+                                        <select
+                                          value=""
+                                          onChange={(e) => {
+                                            if (e.target.value) {
+                                              const bName = e.target.value;
+                                              const bId = bName.toLowerCase().replace(/\s+/g, '-');
+                                              const newItems = selectedCell.items.map((it: any) => 
+                                                it.id === item.id ? { ...it, boxName: bName, boxId: bId } : it
+                                              );
+                                              updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
+                                              setSelectedCell({ ...selectedCell, items: newItems });
+                                              useStore.getState().saveToCloud();
+                                            }
+                                          }}
+                                          className="text-[10px] bg-white border border-slate-300 rounded px-1.5 py-0.5 text-slate-700 font-medium cursor-pointer"
+                                        >
+                                          <option value="">+ Meter a caja...</option>
+                                          {existingBoxNames.map((bn: string) => (
+                                            <option key={bn} value={bn}>📦 {bn}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )
+                                  )}
+
+                                  {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' && (
+                                    <div className="flex items-center justify-between text-[10px] pt-0.5">
+                                      <span className="font-bold bg-indigo-100 text-indigo-900 px-1.5 py-0.2 rounded border border-indigo-200">
+                                        Sub-celda {item.subSlot || 'A'}
+                                      </span>
+                                      {!isVentas && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleToggleItemSubSlot(item.id)}
+                                          className="font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                                          title="Cambiar a la otra mitad de la celda"
+                                        >
+                                          Mover a Sub-celda {item.subSlot === 'B' ? 'A' : 'B'} ⇄
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                               {!isVentas && (
                                 <div className="flex items-center gap-1 shrink-0">
@@ -2540,7 +4347,9 @@ export const RackFrontalView: React.FC = () => {
                                       id: item.id,
                                       articleId: item.articleId,
                                       quantity: item.quantity,
-                                      notes: item.notes || ''
+                                      notes: item.notes || '',
+                                      boxName: item.boxName,
+                                      subSlot: item.subSlot
                                     })}
                                     className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
                                     title="Editar artículo en ventana emergente"
@@ -2657,6 +4466,8 @@ export const RackFrontalView: React.FC = () => {
                       <Trash2 size={13} /> Vaciar toda la división
                     </button>
                   </div>
+                )}
+                  </>
                 )}
               </div>
             </div>
@@ -3106,6 +4917,66 @@ export const RackFrontalView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Box / Gaveta Assignment in Modal */}
+              <div className="pt-2 border-t border-slate-200">
+                <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+                  <PackagePlus size={14} className="text-amber-600" />
+                  <span>Caja / Gaveta:</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={editingModalItem.boxName || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditingModalItem({
+                        ...editingModalItem,
+                        boxName: val || undefined
+                      });
+                    }}
+                    className="flex-1 p-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  >
+                    <option value="">(Sin caja / Pieza suelta)</option>
+                    {existingBoxNames.map(b => (
+                      <option key={b} value={b}>📦 {b}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Sub-Slot Assignment in Modal (if cell is split) */}
+              {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' && (
+                <div className="pt-2 border-t border-slate-200">
+                  <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+                    <Split size={14} className="text-indigo-600" />
+                    <span>Sub-compartimento:</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingModalItem({ ...editingModalItem, subSlot: 'A' })}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        (editingModalItem.subSlot || 'A') === 'A'
+                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                          : 'bg-slate-50 text-indigo-900 border-slate-200 hover:bg-indigo-50'
+                      }`}
+                    >
+                      Sub-celda A ({currentSelectedCellRecord.splitType === 'vertical' ? 'Izq' : 'Arriba'})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingModalItem({ ...editingModalItem, subSlot: 'B' })}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        editingModalItem.subSlot === 'B'
+                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                          : 'bg-slate-50 text-indigo-900 border-slate-200 hover:bg-indigo-50'
+                      }`}
+                    >
+                      Sub-celda B ({currentSelectedCellRecord.splitType === 'vertical' ? 'Der' : 'Abajo'})
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Notes */}
               <div className="pt-2 border-t border-slate-200">
                 <div className="flex items-center justify-between mb-1.5">
@@ -3372,6 +5243,21 @@ export const RackFrontalView: React.FC = () => {
           initialSourceCellId={transferSourceData.cellId}
           initialArticleId={transferSourceData.articleId}
           initialQuantity={transferSourceData.quantity}
+        />
+      )}
+
+      {/* Box / Gaveta Management Modal */}
+      {isBoxModalOpen && (
+        <RackBoxManagerModal
+          isOpen={isBoxModalOpen}
+          onClose={() => setIsBoxModalOpen(false)}
+          rack={rack}
+          initialCellRow={boxModalCellCoord.row}
+          initialCellCol={boxModalCellCoord.col}
+          initialBoxName={boxModalInitialBoxName}
+          articleMap={articleMap}
+          onSaveBox={handleSaveBoxFromModal}
+          onDeleteBox={handleDeleteBoxFromModal}
         />
       )}
     </div>
