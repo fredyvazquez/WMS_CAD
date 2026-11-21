@@ -1,4 +1,4 @@
-import { getStoredAuthToken, isSupabaseCloud, supabase } from './supabase';
+import { getStoredAuthToken, isSupabaseCloud, supabase, getBackendUrl } from './supabase';
 import { useStore } from '../store/useStore';
 
 export const CLIENT_ID = 'client_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now();
@@ -73,20 +73,14 @@ const notifyStatus = (state: RealtimeConnectionState) => {
 // Generador de URL WebSocket robusta para Web y APK Capacitor
 const getWebSocketUrl = (): string => {
   const token = getStoredAuthToken() || 'wms_edison_direct_postgres_anon_key_2026';
-  
-  if (typeof window !== 'undefined' && window.location) {
-    const origin = window.location.origin || '';
-    const host = window.location.host;
-
-    // Entorno Web estándar (https://wms.autobox.dev o localhost:8085)
-    if (host && !origin.startsWith('capacitor://') && !origin.startsWith('ionic://') && !origin.startsWith('file://')) {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${host}/realtime/v1/websocket?apikey=${encodeURIComponent(token)}&vsn=2.0.0`;
-    }
+  const backend = getBackendUrl();
+  try {
+    const parsed = new URL(backend);
+    const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProto}//${parsed.host}/realtime/v1/websocket?apikey=${encodeURIComponent(token)}&vsn=2.0.0`;
+  } catch {
+    return `wss://wms.autobox.dev/realtime/v1/websocket?apikey=${encodeURIComponent(token)}&vsn=2.0.0`;
   }
-
-  // Fallback para emuladores Android o APK Capacitor con host local
-  return `wss://wms.autobox.dev/realtime/v1/websocket?apikey=${encodeURIComponent(token)}&vsn=2.0.0`;
 };
 
 /**

@@ -34,7 +34,7 @@ import {
   AdminPasswordRequestsModal, 
   ChangeMyPasswordModal 
 } from './components/PasswordManagementModal';
-import { getPendingPasswordRequestsCount } from './lib/supabase';
+import { getPendingPasswordRequestsCount, getBackendUrl, isNativeApp } from './lib/supabase';
 import { subscribeDiscrepancyCount, getSyncDiscrepancyCount, initOfflineQueueManager } from './utils/offlineQueue';
 import type { Article } from './types';
 
@@ -725,6 +725,33 @@ function App() {
             <span className="text-[11px] text-slate-400 font-mono">
               Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.0</strong>
             </span>
+            <div className="mt-1 text-[10px] text-slate-400 font-mono flex items-center justify-center gap-1">
+              <span>Servidor:</span>
+              <span className="text-slate-600 font-semibold">{(() => {
+                try { return new URL(getBackendUrl()).host; } catch { return getBackendUrl(); }
+              })()}</span>
+              {isNativeApp() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = localStorage.getItem('wms_custom_api_url') || getBackendUrl();
+                    const newUrl = prompt('Dirección del servidor WMS Edison (deja vacío para wms.autobox.dev):', current);
+                    if (newUrl !== null) {
+                      if (newUrl.trim()) {
+                        localStorage.setItem('wms_custom_api_url', newUrl.trim().replace(/\/+$/, ''));
+                      } else {
+                        localStorage.removeItem('wms_custom_api_url');
+                      }
+                      window.location.reload();
+                    }
+                  }}
+                  className="text-blue-500 hover:text-blue-700 underline ml-1 cursor-pointer font-sans text-[10px]"
+                  title="Configurar dirección de servidor"
+                >
+                  (cambiar)
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

@@ -1,26 +1,60 @@
 import { createClient } from '@supabase/supabase-js';
+import { Capacitor } from '@capacitor/core';
 import type { UserRole } from '../types';
 
-const DEFAULT_API_URL = 'https://wms.autobox.dev';
+export const DEFAULT_API_URL = 'https://wms.autobox.dev';
 const DEFAULT_ANON_KEY = 'wms_edison_direct_postgres_anon_key_2026';
 
 const LOCAL_USER_STORAGE_KEY = 'wms_current_user_profile';
 const LOCAL_AUTH_TOKEN_KEY = 'wms_auth_token';
 
-// Permite usar la URL configurada en .env o por defecto el servidor propio local wms.autobox.dev
-const getBackendUrl = () => {
+/**
+ * Detecta si la aplicación se ejecuta dentro del contenedor nativo móvil (APK Android / iOS en Capacitor)
+ * o dentro del WebView local de la app empaquetada.
+ */
+export const isNativeApp = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {}
+  const origin = window.location.origin || '';
+  if (origin.startsWith('capacitor://') || origin.startsWith('ionic://') || origin.startsWith('file://')) {
+    return true;
+  }
+  // En Android Capacitor con androidScheme: 'https' (o 'http'), el origen es 'https://localhost' o 'http://localhost'
+  if (origin === 'https://localhost' || origin === 'http://localhost') {
+    return true;
+  }
+  return false;
+};
+
+// Permite usar la URL configurada en .env, guardada localmente o por defecto el servidor propio wms.autobox.dev
+export const getBackendUrl = (): string => {
+  if (import.meta.env.VITE_SUPABASE_URL) return import.meta.env.VITE_SUPABASE_URL;
+
+  // Si estamos en la APK nativa (Android / iOS), SIEMPRE conectar al servidor remoto por defecto
+  if (isNativeApp()) {
+    try {
+      const customUrl = localStorage.getItem('wms_custom_api_url');
+      if (customUrl && customUrl.trim()) return customUrl.trim().replace(/\/+$/, '');
+    } catch {}
+    return DEFAULT_API_URL;
+  }
+
+  // En navegador web (localhost, 127.0.0.1, IP LAN o dominio propio), conectar al origen actual donde corre Nginx
   if (typeof window !== 'undefined' && window.location.origin) {
     const origin = window.location.origin;
-    // En navegador web (localhost, 127.0.0.1, IP LAN o dominio propio), conectar al origen actual donde corre Nginx
-    if (!origin.startsWith('capacitor://') && !origin.startsWith('ionic://') && !origin.startsWith('file://')) {
-      return origin;
+    // En Vite dev server (sin proxy Nginx en dicho puerto), usar el backend remoto por defecto
+    if (window.location.port === '5173' || window.location.port === '3000') {
+      return DEFAULT_API_URL;
     }
+    return origin;
   }
-  if (import.meta.env.VITE_SUPABASE_URL) return import.meta.env.VITE_SUPABASE_URL;
+
   return DEFAULT_API_URL;
 };
 
-const supabaseUrl = getBackendUrl();
+export const supabaseUrl = getBackendUrl();
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || DEFAULT_ANON_KEY;
 
 // Conexión directa a PostgreSQL 16 local vía PostgREST y Realtime Relay
@@ -183,7 +217,14 @@ export const loginUser = async (identifier: string, password: string): Promise<{
       });
 
       if (error) {
-        return { profile: null, error: error.message };
+        const msg = String(error.message || '');
+        if (msg.includes('<!doctype') || msg.includes('<html') || msg.includes('Failed to fetch')) {
+          return {
+            profile: null,
+            error: 'No se pudo conectar con el servidor WMS. Verifica la conexión a internet o el estado del servidor.'
+          };
+        }
+        return { profile: null, error: msg || 'Credenciales incorrectas o error de autenticación.' };
       }
 
       if (data && data.success && data.token && data.profile) {
@@ -199,7 +240,14 @@ export const loginUser = async (identifier: string, password: string): Promise<{
 
       return { profile: null, error: data?.error || 'Credenciales incorrectas o usuario no registrado.' };
     } catch (rpcErr: any) {
-      return { profile: null, error: rpcErr?.message || 'Error de conexión con el servidor de autenticación.' };
+      const msg = String(rpcErr?.message || '');
+      if (msg.includes('<!doctype') || msg.includes('<html') || msg.includes('Failed to fetch')) {
+        return {
+          profile: null,
+          error: 'No se pudo conectar con el servidor WMS. Verifica la conexión a internet o el estado del servidor.'
+        };
+      }
+      return { profile: null, error: msg || 'Error de conexión con el servidor de autenticación.' };
     }
   }
 
