@@ -199,6 +199,7 @@ export interface LayoutState {
   }>;
   targetLocationIndex?: number;
   approvedMultiLocations?: Record<string, { approvedAt: string; approvedBy?: string }>;
+  isCloudLoading?: boolean;
 }
 
 export interface MonthlySalesRecord {
@@ -433,13 +434,14 @@ export interface PendingRackDiff {
   branchName: string;
   roomName: string;
   areaName?: string;
-  changeType: 'MOVED' | 'PROPERTIES' | 'ADDED' | 'CELLS_MODIFIED';
+  changeType: 'MOVED' | 'PROPERTIES' | 'ADDED' | 'CELLS_MODIFIED' | 'METADATA_SYNC';
   details: string;
 }
 
 export interface PendingSyncAnalysis {
   hasPendingLocalChanges: boolean;
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
+  isCloudLoading?: boolean;
   lastSyncError: string | null;
   lastLoadedUpdatedAt: string | null;
   modifiedRacks: PendingRackDiff[];

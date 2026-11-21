@@ -6,6 +6,8 @@ import {
 import { 
   getPendingPasswordRequests, 
   adminSetTemporaryPassword, 
+  adminApprovePasswordRequest,
+  adminRejectPasswordRequest,
   changeMyPassword, 
   requestPasswordReset,
   type PasswordRequestItem 
@@ -20,7 +22,11 @@ export interface RequestPasswordModalProps {
   initialIdentifier?: string;
 }
 
-export function RequestPasswordModal({ isOpen, onClose, initialIdentifier = '' }: RequestPasswordModalProps) {
+export function RequestPasswordModal({
+  isOpen,
+  onClose,
+  initialIdentifier = '',
+}: RequestPasswordModalProps) {
   const [identifier, setIdentifier] = useState(initialIdentifier);
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -52,7 +58,7 @@ export function RequestPasswordModal({ isOpen, onClose, initialIdentifier = '' }
       if (res.success) {
         setSubmitted(true);
       } else {
-        setErrorMessage(res.error || 'No se pudo enviar la solicitud.');
+        setErrorMessage(res.error || 'No se pudo procesar la solicitud.');
       }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Error de conexión.');
@@ -71,8 +77,8 @@ export function RequestPasswordModal({ isOpen, onClose, initialIdentifier = '' }
               <KeyRound size={20} />
             </div>
             <div>
-              <h3 className="font-bold text-slate-800 text-base">Solicitar Contraseña Temporal</h3>
-              <p className="text-xs text-slate-500">El Administrador te asignará una clave para ingresar</p>
+              <h3 className="font-bold text-slate-800 text-base">Solicitar Acceso</h3>
+              <p className="text-xs text-slate-500">Notifica al Administrador para restablecer tu clave</p>
             </div>
           </div>
           <button 
@@ -86,19 +92,32 @@ export function RequestPasswordModal({ isOpen, onClose, initialIdentifier = '' }
         {/* Content */}
         <div className="p-6">
           {submitted ? (
-            <div className="text-center py-4 space-y-3">
-              <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
-                <CheckCircle size={28} />
+            <div className="py-2 space-y-4 text-center">
+              <div className="w-14 h-14 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-sm">
+                <CheckCircle size={32} />
               </div>
-              <h4 className="font-bold text-slate-800 text-base">¡Solicitud Registrada!</h4>
-              <p className="text-xs text-slate-600 max-w-xs mx-auto">
-                Tu solicitud fue recibida por el sistema. El Administrador verá la alerta en su panel para asignarte una contraseña temporal y dártela personalmente o por radio/mensaje.
-              </p>
-              <div className="pt-3">
+
+              <div className="space-y-1.5">
+                <h4 className="font-bold text-slate-800 text-lg">¡Solicitud Enviada al Administrador!</h4>
+                <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                  Tu solicitud para el usuario <strong className="text-slate-800 font-semibold">{identifier}</strong> fue registrada y enviada directamente al Administrador por WhatsApp y a su panel de control.
+                </p>
+              </div>
+
+              <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl text-left space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <Lock size={16} className="text-amber-700 shrink-0 mt-0.5" />
+                  <p className="text-xs text-amber-900 leading-relaxed font-medium">
+                    <strong>Por seguridad:</strong> La contraseña no se muestra en esta pantalla. El Administrador te entregará tu nueva clave de acceso directamente tras validar tu identidad.
+                  </p>
+                </div>
+              </div>
+
+              <div className="pt-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="w-full bg-slate-900 text-white py-2.5 rounded-xl font-bold text-sm hover:bg-slate-800 transition-colors"
+                  className="w-full bg-slate-900 text-white py-2.5 rounded-xl font-bold text-sm hover:bg-slate-800 transition-colors shadow-sm"
                 >
                   Entendido, Volver al Login
                 </button>
@@ -250,6 +269,33 @@ export function AdminPasswordRequestsView({ onRequestsUpdated }: AdminPasswordRe
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleApprove = async (reqId: string) => {
+    try {
+      const res = await adminApprovePasswordRequest(reqId);
+      if (res.success) {
+        await loadRequests();
+      } else {
+        alert('Error aprobando solicitud: ' + (res.error || 'Desconocido'));
+      }
+    } catch (err: any) {
+      alert('Error: ' + err?.message);
+    }
+  };
+
+  const handleReject = async (reqId: string) => {
+    if (!confirm('¿Seguro que deseas rechazar esta solicitud?')) return;
+    try {
+      const res = await adminRejectPasswordRequest(reqId);
+      if (res.success) {
+        await loadRequests();
+      } else {
+        alert('Error rechazando solicitud: ' + (res.error || 'Desconocido'));
+      }
+    } catch (err: any) {
+      alert('Error: ' + err?.message);
+    }
+  };
+
   const filteredRequests = requests.filter(r => {
     if (statusFilter === 'ALL') return true;
     return r.status === statusFilter;
@@ -395,13 +441,13 @@ export function AdminPasswordRequestsView({ onRequestsUpdated }: AdminPasswordRe
             return (
               <div
                 key={req.id}
-                className={`p-3.5 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                className={`p-3.5 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                   isPending
-                    ? 'bg-amber-50/40 border-amber-200'
+                    ? 'bg-amber-50/50 border-amber-300 shadow-xs'
                     : 'bg-white border-slate-200'
                 }`}
               >
-                <div className="space-y-1 min-w-0">
+                <div className="space-y-1.5 min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm text-slate-800 truncate">
                       {req.identifier}
@@ -421,19 +467,43 @@ export function AdminPasswordRequestsView({ onRequestsUpdated }: AdminPasswordRe
                       "{req.notes}"
                     </p>
                   )}
-                  <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
+                  <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-400 font-mono">
                     <span className="flex items-center gap-1">
                       <Clock size={12} /> {new Date(req.created_at).toLocaleString()}
                     </span>
                     {req.temp_password && (
-                      <span className="text-emerald-700 font-bold">
-                        Clave: {req.temp_password}
-                      </span>
+                      <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-lg text-emerald-800 font-sans">
+                        <Lock size={12} className="text-emerald-700 shrink-0" />
+                        <span className="font-bold text-[10px] uppercase text-emerald-700">Clave Temporal:</span>
+                        <code className="font-mono font-bold text-xs text-emerald-950 bg-white px-1.5 py-0.5 rounded border border-emerald-200 select-all">
+                          {req.temp_password}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(req.temp_password!)}
+                          className="p-1 hover:bg-emerald-200/70 rounded text-emerald-800 transition-colors flex items-center gap-1 font-bold text-[10px]"
+                          title="Copiar contraseña"
+                        >
+                          {copied ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copied ? 'Copiada' : 'Copiar'}</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
 
                 <div className="shrink-0 flex items-center gap-2">
+                  {isPending && (
+                    <button
+                      type="button"
+                      onClick={() => handleApprove(req.id)}
+                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center gap-1 shadow-xs"
+                      title="Marcar como entregada / aprobada"
+                    >
+                      <CheckCircle size={14} />
+                      <span>Aprobar</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleStartAssign(req)}
@@ -444,8 +514,18 @@ export function AdminPasswordRequestsView({ onRequestsUpdated }: AdminPasswordRe
                     }`}
                   >
                     <KeyRound size={14} />
-                    <span>{isPending ? 'Asignar Temporal' : 'Reasignar'}</span>
+                    <span>{isPending ? 'Cambiar Clave' : 'Reasignar'}</span>
                   </button>
+                  {isPending && (
+                    <button
+                      type="button"
+                      onClick={() => handleReject(req.id)}
+                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg transition-colors"
+                      title="Rechazar solicitud"
+                    >
+                      <X size={16} />
+                    </button>
+                  )}
                 </div>
               </div>
             );

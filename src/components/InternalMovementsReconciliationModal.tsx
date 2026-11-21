@@ -6,7 +6,6 @@ import {
   Sparkles, 
   CheckCircle2, 
   AlertCircle, 
-  Wrench, 
   Factory, 
   ArrowUpRight, 
   ArrowDownLeft, 
@@ -15,9 +14,12 @@ import {
   Download, 
   ArrowRight,
   Boxes,
-  Loader2
+  Loader2,
+  TrendingUp,
+  TrendingDown
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { supabase } from '../lib/supabase';
 import { useStore } from '../store/useStore';
 import { 
   parseInternalMovementsFile, 
@@ -42,7 +44,21 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isParsing, setIsParsing] = useState(false);
+  const [parseStatusText, setParseStatusText] = useState('');
+  const [parsePercent, setParsePercent] = useState(0);
+
   const [isApplying, setIsApplying] = useState(false);
+  const [importProgress, setImportProgress] = useState({
+    current: 0,
+    total: 0,
+    percent: 0,
+    stepDesc: ''
+  });
+  const [completedSummary, setCompletedSummary] = useState<{
+    importedCount: number;
+    skippedCount: number;
+  } | null>(null);
+
   const [parseResult, setParseResult] = useState<InternalMovementsParseResult | null>(null);
   const [activeTab, setActiveTab] = useState<'ALL' | 'UNMATCHED' | 'MATCHED'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -60,22 +76,52 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
       setDocumentFilter('ALL');
       setActiveTab('ALL');
       setNotification(null);
+      setParseStatusText('');
+      setParsePercent(0);
+      setIsApplying(false);
+      setCompletedSummary(null);
+      setImportProgress({ current: 0, total: 0, percent: 0, stepDesc: '' });
     }
   }, [isOpen]);
 
-  // Procesar archivo de movimientos internos
+  // Procesar archivo de movimientos internos con barra de progreso
   const handleProcessFile = async (file: File) => {
     setSelectedFile(file);
     setIsParsing(true);
+    setParsePercent(15);
+    setParseStatusText('Paso 1/3: Leyendo archivo y analizando columnas...');
     setNotification(null);
+    setCompletedSummary(null);
 
     try {
-      // 1. Obtener historial de transacciones de Kardex para cruzar
+      await new Promise(r => setTimeout(r, 60));
+
+      // 1. Obtener historial masivo de transacciones de Kardex para cruzar con precisión
+      setParsePercent(45);
+      setParseStatusText('Paso 2/3: Consultando historial de Kardex en base de datos...');
       let kardexTxs: any[] = [];
-      try {
-        kardexTxs = await fetchCloudTransactions();
-      } catch (err) {
-        console.warn('No se pudo obtener transacciones directas, probando timeline:', err);
+      
+      if (supabase) {
+        try {
+          const { data, error } = await supabase
+            .from('inventory_transactions')
+            .select('timestamp, reference, article_id, delta, notes')
+            .order('timestamp', { ascending: false })
+            .limit(50000);
+          if (!error && Array.isArray(data)) {
+            kardexTxs = data;
+          }
+        } catch (dbErr) {
+          console.warn('⚡ [handleProcessFile] Error consultando transacciones masivas:', dbErr);
+        }
+      }
+
+      if (kardexTxs.length === 0) {
+        try {
+          kardexTxs = await fetchCloudTransactions();
+        } catch (err) {
+          console.warn('No se pudo obtener transacciones directas, probando timeline:', err);
+        }
       }
 
       // Si no hay transacciones o son pocas, complementar con kardex_timeline en caché
@@ -103,14 +149,21 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
         }
       }
 
+      setParsePercent(75);
+      setParseStatusText('Paso 3/3: Deduplicando y cuadrando movimientos contra Kardex...');
+      await new Promise(r => setTimeout(r, 60));
+
       const result = await parseInternalMovementsFile(file, {
         kardexTransactions: kardexTxs
       });
 
+      setParsePercent(100);
+      setParseStatusText(`✔ Análisis completado: ${result.summary.totalRows.toLocaleString()} movimientos procesados.`);
       setParseResult(result);
+
       if (result.summary.matchedCount > 0) {
         setNotification({
-          message: `Deduplicación activa: Se detectaron ${result.summary.matchedCount} movimientos ya registrados en Kardex que no se duplicarán.`,
+          message: `Deduplicación activa: Se detectaron ${result.summary.matchedCount.toLocaleString()} movimientos ya registrados en Kardex que se omitirán para evitar duplicados.`,
           type: 'success'
         });
       }
@@ -194,6 +247,18 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
     });
   }, [parseResult, activeTab, documentFilter, searchTerm]);
 
+  // Cálculo de piezas para entradas y salidas
+  const { exitsPieces, entriesPieces } = useMemo(() => {
+    if (!parseResult) return { exitsPieces: 0, entriesPieces: 0 };
+    let exits = 0;
+    let entries = 0;
+    for (const r of parseResult.records) {
+      if (r.movementDirection === 'SALIDA_ALMACEN') exits += r.cantidad;
+      else entries += r.cantidad;
+    }
+    return { exitsPieces: exits, entriesPieces: entries };
+  }, [parseResult]);
+
   // Aplicar movimientos no registrados para cuadrar existencias en Kardex
   const handleApplyUnmatched = async () => {
     if (!parseResult) return;
@@ -204,14 +269,23 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
     }
 
     if (!confirm(
-      `¿Deseas incorporar ${unmatched.length} movimientos internos al Kardex?\n\n` +
+      `¿Deseas incorporar ${unmatched.length.toLocaleString()} movimientos internos al Kardex?\n\n` +
       `• Solo se registrarán los movimientos faltantes.\n` +
-      `• Los ${parseResult.summary.matchedCount} movimientos ya registrados en Kardex serán omitidos para evitar duplicaciones.`
+      `• Los ${parseResult.summary.matchedCount.toLocaleString()} movimientos ya registrados en Kardex serán omitidos para evitar duplicaciones.`
     )) {
       return;
     }
 
     setIsApplying(true);
+    setCompletedSummary(null);
+    const totalToSave = unmatched.length;
+    setImportProgress({
+      current: 0,
+      total: totalToSave,
+      percent: 0,
+      stepDesc: `Paso 1/2: Guardadas 0 de ${totalToSave.toLocaleString()} transacciones...`
+    });
+
     try {
       const branchId = userBranchScope || 'b-1'; // Predeterminada Celaya o activa
 
@@ -222,7 +296,7 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
         const txType = isExit ? 'OUTPUT' : 'INPUT';
 
         return {
-          id: `INT-${r.referencia}-${r.serie}-${r.articleId}-${Date.now()}`,
+          id: `INT-${r.referencia}-${r.serie}-${r.articleId}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
           timestamp: `${r.fecha}T12:00:00.000Z`,
           branch_id: branchId,
           cell_id: null,
@@ -235,20 +309,44 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
         };
       });
 
-      // Sincronizar en lote a PostgreSQL / Supabase
-      await syncBatchTransactions(txsToInsert);
+      // Sincronizar en lotes mostrando barra de progreso en vivo
+      const BATCH_SIZE = 250;
+      let saved = 0;
+      for (let i = 0; i < txsToInsert.length; i += BATCH_SIZE) {
+        const chunk = txsToInsert.slice(i, i + BATCH_SIZE);
+        await syncBatchTransactions(chunk);
+        saved += chunk.length;
+        const currentSaved = Math.min(saved, totalToSave);
+        const pct = Math.round((currentSaved / totalToSave) * 95);
+        setImportProgress({
+          current: currentSaved,
+          total: totalToSave,
+          percent: pct,
+          stepDesc: `Paso 1/2: Guardadas ${currentSaved.toLocaleString()} de ${totalToSave.toLocaleString()} transacciones...`
+        });
+        await new Promise(r => setTimeout(r, 15));
+      }
 
-      alert(
-        `✔ Conciliación exitosa:\n` +
-        `• ${unmatched.length} movimientos internos incorporados al Kardex.\n` +
-        `• ${parseResult.summary.matchedCount} movimientos respetados sin duplicar.\n` +
-        `• Existencias teóricas cuadradas con las salidas de taller y fabricación.`
-      );
+      setImportProgress({
+        current: totalToSave,
+        total: totalToSave,
+        percent: 100,
+        stepDesc: `Paso 2/2: Conciliación completada con éxito (${totalToSave.toLocaleString()} guardadas).`
+      });
+
+      setCompletedSummary({
+        importedCount: totalToSave,
+        skippedCount: parseResult.summary.matchedCount
+      });
+
+      setNotification({
+        message: `✔ Conciliación completada: Se incorporaron ${totalToSave.toLocaleString()} movimientos internos al Kardex respetando ${parseResult.summary.matchedCount.toLocaleString()} registros previos.`,
+        type: 'success'
+      });
 
       if (onReconciliationComplete) {
-        onReconciliationComplete(unmatched.length);
+        onReconciliationComplete(totalToSave);
       }
-      onClose();
     } catch (err: any) {
       console.error('Error aplicando conciliación:', err);
       alert(`Error al guardar movimientos: ${err.message || err}`);
@@ -385,7 +483,25 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
                 </button>
               </div>
 
-              {selectedFile && (
+              {isParsing && (
+                <div className="w-full max-w-md mx-auto space-y-2 mt-3 p-3.5 bg-white/95 rounded-xl border border-amber-300 shadow-sm animate-in fade-in duration-200">
+                  <div className="flex items-center justify-between text-xs font-bold text-amber-950">
+                    <span className="flex items-center gap-2">
+                      <Loader2 size={15} className="animate-spin text-amber-600" />
+                      {parseStatusText || 'Analizando movimientos internos...'}
+                    </span>
+                    <span className="font-mono text-amber-800">{parsePercent}%</span>
+                  </div>
+                  <div className="w-full bg-amber-100 h-2.5 rounded-full overflow-hidden">
+                    <div 
+                      className="bg-amber-600 h-full transition-all duration-300 rounded-full"
+                      style={{ width: `${parsePercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {selectedFile && !isParsing && (
                 <div className="mt-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center gap-2">
                   <CheckCircle2 size={14} />
                   <span>Archivo en análisis: <strong>{selectedFile.name}</strong></span>
@@ -410,56 +526,78 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
             </div>
           )}
 
-          {/* Tarjetas KPI de Conciliación */}
+          {/* Tarjetas KPI de Conciliación - Estilo Carga Inteligente de Kardex */}
           {parseResult && (
             <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                    <Boxes size={12} className="text-slate-600" /> Total Movimientos
-                  </span>
-                  <div className="text-xl font-black text-slate-900 mt-1">
-                    {parseResult.summary.totalRows} <span className="text-xs font-semibold text-slate-500">reg.</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500">
-                    {parseResult.summary.totalPieces.toLocaleString()} piezas en archivo
-                  </span>
-                </div>
-
-                <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5">
-                  <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
-                    <ShieldCheck size={12} className="text-emerald-600" /> Ya en Kardex (Evitar Duplicar)
-                  </span>
-                  <div className="text-xl font-black text-emerald-900 mt-1">
-                    {parseResult.summary.matchedCount} <span className="text-xs font-semibold text-emerald-700">reg.</span>
-                  </div>
-                  <span className="text-[11px] text-emerald-700 font-medium">
-                    {parseResult.summary.matchedPieces.toLocaleString()} piezas ya registradas
-                  </span>
-                </div>
-
-                <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5">
-                  <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1">
-                    <AlertCircle size={12} className="text-amber-600" /> Faltantes en Kardex (Por Cuadrar)
-                  </span>
-                  <div className="text-xl font-black text-amber-950 mt-1">
-                    {parseResult.summary.unmatchedCount} <span className="text-xs font-semibold text-amber-800">reg.</span>
-                  </div>
-                  <span className="text-[11px] text-amber-800 font-medium">
-                    {parseResult.summary.unmatchedPieces.toLocaleString()} piezas pendientes
-                  </span>
-                </div>
-
-                <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-3.5">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                {/* 1. Pendientes / Nuevos */}
+                <div className="p-3 bg-blue-50 border border-blue-200/80 rounded-xl">
                   <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider flex items-center gap-1">
-                    <Wrench size={12} className="text-blue-600" /> Dirección Almacén
+                    <Sparkles size={12} />
+                    Pendientes / Nuevos
                   </span>
-                  <div className="text-xl font-black text-blue-950 mt-1">
-                    {parseResult.summary.exitsCount} <span className="text-xs font-semibold text-blue-700">Salidas</span>
-                  </div>
-                  <span className="text-[11px] text-blue-700">
-                    {parseResult.summary.entriesCount} Entradas / Retornos
+                  <p className="text-xl sm:text-2xl font-black text-blue-950 mt-0.5">
+                    {parseResult.summary.unmatchedCount.toLocaleString()}
+                  </p>
+                  <p className="text-[10px] text-blue-600 mt-0.5">
+                    De {parseResult.summary.totalRows.toLocaleString()} en archivo
+                  </p>
+                </div>
+
+                {/* 2. Omitidos (Ya Existen) */}
+                <div className="p-3 bg-slate-100 border border-slate-200 rounded-xl">
+                  <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1">
+                    <ShieldCheck size={12} />
+                    Omitidos (Ya Existen)
                   </span>
+                  <p className="text-xl sm:text-2xl font-black text-slate-800 mt-0.5">
+                    {parseResult.summary.matchedCount.toLocaleString()}
+                  </p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Ya guardados en la BD
+                  </p>
+                </div>
+
+                {/* 3. Nuevas Entradas */}
+                <div className="p-3 bg-emerald-50 border border-emerald-200/80 rounded-xl">
+                  <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
+                    <TrendingUp size={12} />
+                    Nuevas Entradas
+                  </span>
+                  <p className="text-xl sm:text-2xl font-black text-emerald-950 mt-0.5">
+                    +{entriesPieces.toLocaleString()}
+                  </p>
+                  <p className="text-[10px] text-emerald-600 mt-0.5">
+                    {parseResult.summary.entriesCount.toLocaleString()} reg. retornos almacén
+                  </p>
+                </div>
+
+                {/* 4. Nuevas Salidas */}
+                <div className="p-3 bg-rose-50 border border-rose-200/80 rounded-xl">
+                  <span className="text-[10px] font-bold text-rose-700 uppercase tracking-wider flex items-center gap-1">
+                    <TrendingDown size={12} />
+                    Nuevas Salidas
+                  </span>
+                  <p className="text-xl sm:text-2xl font-black text-rose-950 mt-0.5">
+                    -{exitsPieces.toLocaleString()}
+                  </p>
+                  <p className="text-[10px] text-rose-600 mt-0.5">
+                    {parseResult.summary.exitsCount.toLocaleString()} reg. taller y mermas
+                  </p>
+                </div>
+
+                {/* 5. Piezas a Registrar */}
+                <div className="p-3 bg-indigo-50 border border-indigo-200/80 rounded-xl">
+                  <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider flex items-center gap-1">
+                    <Boxes size={12} />
+                    Piezas a Registrar
+                  </span>
+                  <p className="text-xl sm:text-2xl font-black text-indigo-950 mt-0.5">
+                    {parseResult.summary.unmatchedPieces.toLocaleString()}
+                  </p>
+                  <p className="text-[10px] text-indigo-600 mt-0.5">
+                    Piezas pendientes en Kardex
+                  </p>
                 </div>
               </div>
 
@@ -613,6 +751,40 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
             </>
           )}
 
+          {/* Barra de Progreso de Guardado / Importación - Estilo Carga Inteligente de Kardex */}
+          {isApplying && (
+            <div className="space-y-2 p-4 bg-amber-50 border border-amber-200 rounded-xl animate-in fade-in duration-200">
+              <div className="flex justify-between text-xs font-bold text-amber-950">
+                <span className="flex items-center gap-2">
+                  <Loader2 size={16} className="animate-spin text-amber-600" />
+                  {importProgress.stepDesc}
+                </span>
+                <span className="font-mono text-amber-900">{importProgress.percent}%</span>
+              </div>
+              <div className="w-full bg-amber-200 h-2.5 rounded-full overflow-hidden">
+                <div 
+                  className="bg-amber-600 h-full transition-all duration-200 rounded-full"
+                  style={{ width: `${importProgress.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Mensaje de Éxito / Resumen Completado */}
+          {completedSummary && (
+            <div className="p-4 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200 flex items-start gap-3 text-xs animate-in fade-in duration-200">
+              <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold text-sm">✔ Conciliación Finalizada con Éxito</p>
+                <div className="text-[11px] text-emerald-700 space-y-0.5 font-mono">
+                  <p>• {completedSummary.importedCount.toLocaleString()} movimientos transaccionales nuevos guardados en el Kardex.</p>
+                  <p>• {completedSummary.skippedCount.toLocaleString()} movimientos ya existentes omitidos para proteger la integridad del inventario.</p>
+                  <p>• Existencias teóricas cuadradas con las salidas de taller y fabricación.</p>
+                </div>
+              </div>
+            </div>
+          )}
+
         </div>
 
         {/* Modal Footer */}
@@ -620,7 +792,7 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
           <div className="text-xs text-slate-500">
             {parseResult ? (
               <span>
-                <strong>{parseResult.summary.unmatchedCount}</strong> movimientos faltantes listos para cuadrar • <strong>{parseResult.summary.matchedCount}</strong> duplicados prevenidos.
+                <strong>{parseResult.summary.unmatchedCount.toLocaleString()}</strong> movimientos faltantes listos para cuadrar • <strong>{parseResult.summary.matchedCount.toLocaleString()}</strong> duplicados prevenidos.
               </span>
             ) : (
               <span>Carga el archivo o selecciona un ejemplo para iniciar la conciliación.</span>
@@ -658,11 +830,11 @@ export const InternalMovementsReconciliationModal: React.FC<InternalMovementsRec
                 {isApplying ? (
                   <>
                     <Loader2 size={15} className="animate-spin" />
-                    <span>Incorporando al Kardex...</span>
+                    <span>Importando {importProgress.percent}%...</span>
                   </>
                 ) : (
                   <>
-                    <span>Incorporar {parseResult.summary.unmatchedCount} Faltantes al Kardex</span>
+                    <span>Incorporar {parseResult.summary.unmatchedCount.toLocaleString()} Faltantes al Kardex</span>
                     <ArrowRight size={15} />
                   </>
                 )}

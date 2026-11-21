@@ -788,14 +788,19 @@ export async function syncUpsertArticlesBatch(
   if (!supabase || isSupabaseCloud) return;
   const BATCH_SIZE = 500;
   for (let i = 0; i < articles.length; i += BATCH_SIZE) {
-    const chunk = articles.slice(i, i + BATCH_SIZE).map(a => ({
-      id: a.id.trim().toUpperCase(),
-      description: a.description || a.id,
-      category: a.category || null,
-      provider: a.provider || null,
-      status: a.status || 'ACTIVE',
-      updated_at: new Date().toISOString()
-    }));
+    const chunkMap = new Map<string, any>();
+    for (const a of articles.slice(i, i + BATCH_SIZE)) {
+      const cleanId = a.id.trim().toUpperCase();
+      chunkMap.set(cleanId, {
+        id: cleanId,
+        description: a.description || a.id,
+        category: a.category || null,
+        provider: a.provider || null,
+        status: a.status || 'ACTIVE',
+        updated_at: new Date().toISOString()
+      });
+    }
+    const chunk = Array.from(chunkMap.values());
     try {
       await supabase.from('articles').upsert(chunk, { onConflict: 'id' });
     } catch (err) {

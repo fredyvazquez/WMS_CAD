@@ -76,6 +76,7 @@ function App() {
   const deleteArea = useStore(state => state.deleteArea);
   const deleteRoom = useStore(state => state.deleteRoom);
   const syncStatus = useStore(state => state.syncStatus);
+  const isCloudLoading = useStore(state => state.isCloudLoading);
   const hasPendingLocalChanges = useStore(state => state.hasPendingLocalChanges);
   const saveToCloud = useStore(state => state.saveToCloud);
   const loadFromCloud = useStore(state => state.loadFromCloud);
@@ -475,11 +476,15 @@ function App() {
 
     let isCancelled = false;
 
-    // 1. Cargar catálogo si aún está vacío + estado relacional/nube bajo RLS del usuario autenticado
+    // 1. Cargar estado relacional/nube (layout y artículos ubicados con descripciones reales)
     isSyncingRef.current = true;
     Promise.resolve()
-      .then(() => useStore.getState().articles.length === 0 ? useStore.getState().loadCatalog() : undefined)
       .then(() => loadFromCloud())
+      .then(() => {
+        if (useStore.getState().articles.length < 50000) {
+          useStore.getState().loadCatalog().catch(() => {});
+        }
+      })
       .then(() => {
         if (isCancelled) return;
         lastSyncStateRef.current = JSON.stringify({
@@ -634,7 +639,7 @@ function App() {
             <Layers size={32} />
           </div>
           <h1 className="text-2xl font-black text-slate-800 tracking-tight">WMS Edison</h1>
-          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.2.8</span></p>
+          <p className="text-xs text-slate-400 mb-6 font-medium">Control de Almacén Transaccional • <span className="text-emerald-600 font-bold font-mono">wms_cad v1.3.0</span></p>
 
           {loginError && (
             <div className="w-full mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium animate-shake">
@@ -718,7 +723,7 @@ function App() {
 
           <div className="mt-4 pt-3 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.2.8</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.0</strong>
             </span>
           </div>
         </div>
@@ -901,20 +906,28 @@ function App() {
             type="button"
             onClick={() => setShowSyncDiagnosticsModal(true)}
             className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0 hover:bg-emerald-500/30 transition-colors cursor-pointer" 
-            title="WMS Edison v1.2.8 - Haz clic para ver estado y diagnóstico del sistema"
+            title="WMS Edison v1.3.0 - Haz clic para ver estado y diagnóstico del sistema"
           >
-            v1.2.8
+            v1.3.0
           </button>
 
-          {/* Badge informativo de cambios pendientes (Solo Admin) */}
-          {isAdmin && hasPendingLocalChanges && (
+          {/* Badge informativo de sincronización o cambios pendientes (Solo Admin) */}
+          {isAdmin && (hasPendingLocalChanges || syncStatus === 'saving' || isCloudLoading) && (
             <button 
               type="button"
               onClick={() => setShowSyncDiagnosticsModal(true)}
-              className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse text-center leading-none max-w-[54px] truncate flex-shrink-0 hover:bg-amber-500/35 transition-colors cursor-pointer" 
-              title="Tus modificaciones están guardadas en este dispositivo. Haz clic para ver el detalle de qué está pendiente."
+              className={`px-1.5 py-0.5 rounded text-[9px] font-bold border text-center leading-none max-w-[85px] truncate flex-shrink-0 transition-colors cursor-pointer ${
+                (syncStatus === 'saving' || isCloudLoading)
+                  ? 'bg-blue-500/20 text-blue-300 border-blue-500/40 animate-pulse hover:bg-blue-500/35'
+                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse hover:bg-amber-500/35'
+              }`} 
+              title={
+                (syncStatus === 'saving' || isCloudLoading)
+                  ? "Sincronizando datos con PostgreSQL..."
+                  : "Tus modificaciones están guardadas en este dispositivo. Haz clic para ver el detalle de qué está pendiente."
+              }
             >
-              Pendiente
+              {(syncStatus === 'saving' || isCloudLoading) ? 'Sincronizando...' : 'Pendiente'}
             </button>
           )}
 
@@ -1040,10 +1053,10 @@ function App() {
           {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
           {moduleConfig.apkDownload && (
             <a
-              href="/wms_cad_v1.2.8.apk"
-              download="wms_cad_v1.2.8.apk"
+              href="/wms_cad_v1.3.0.apk"
+              download="wms_cad_v1.3.0.apk"
               className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
-              title="Descargar App Android (APK v1.2.8) para pistolas lectoras y celulares"
+              title="Descargar App Android (APK v1.3.0) para pistolas lectoras y celulares"
             >
               <Smartphone size={20} />
             </a>

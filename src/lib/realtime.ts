@@ -159,25 +159,30 @@ const handleIncomingPayload = (event: string, payload: any) => {
     if (!data || data.senderId === CLIENT_ID) return;
 
     if (broadcastEvent === 'inventory_delta') {
-      console.log('⚡ [WS Broadcast] Delta de inventario recibido:', data.cellId, data.articleId, data.quantity);
-      useStore.getState().applyCellInventoryDelta(data.cellId, data.articleId, Number(data.quantity) || 0);
+      console.log('⚡ [WS Broadcast] Delta de inventario recibido:', data.cellId, data.articleId, data.quantity, data.boxName);
+      useStore.getState().applyCellInventoryDelta(data.cellId, data.articleId, Number(data.quantity) || 0, data.boxName, data.boxId);
     } else if (broadcastEvent === 'cell_mutation') {
-      console.log('⚡ [WS Broadcast] Mutación de celda recibida:', data.rackId, data.row, data.col);
+      console.log('⚡ [WS Broadcast] Mutación granular de celda recibida:', data.rackId, data.row, data.col, 'subs:', data.subdivisions);
       useStore.getState().applyCellMutation(
         data.rackId,
         data.row,
         data.col,
         data.items || [],
         data.articleId || null,
-        Number(data.quantity) || 0
+        Number(data.quantity) || 0,
+        data.subdivisions,
+        data.splitType,
+        data.disabled,
+        data.colSpan,
+        data.rowSpan
       );
     } else if (broadcastEvent === 'rack_mutation') {
       console.log('⚡ [WS Broadcast] Mutación de rack recibida:', data.type, data.rackId);
       useStore.getState().applyRackMutation(data);
     } else if (broadcastEvent === 'cloud_sync_notify') {
-      console.log('⚡ [WS Broadcast] Notificación de sync remoto. Recargando estado...');
+      console.log('⚡ [WS Broadcast] Notificación de sync remoto.');
       const store = useStore.getState();
-      if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving') {
+      if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving' && store.isEditMode) {
         store.loadFromCloud();
       }
     } else if (broadcastEvent === 'layout_updated') {
@@ -193,6 +198,25 @@ const handleIncomingPayload = (event: string, payload: any) => {
     const table = cdcData?.table;
     const eventType = cdcData?.eventType;
 
+    // Mutación granular atómica de celdas
+    if (table === 'cells' || eventType === 'CELL_MUTATION') {
+      console.log('⚡ [WS Postgres CDC] CELL_MUTATION recibida:', cdcData.rack_id, cdcData.row, cdcData.col, 'subs:', cdcData.subdivisions);
+      useStore.getState().applyCellMutation(
+        cdcData.rack_id,
+        cdcData.row,
+        cdcData.col,
+        cdcData.items || [],
+        cdcData.items?.[0]?.articleId || null,
+        Number(cdcData.items?.[0]?.quantity) || 0,
+        cdcData.subdivisions,
+        cdcData.split_type,
+        cdcData.disabled,
+        cdcData.col_span,
+        cdcData.row_span
+      );
+      return;
+    }
+
     if (table === 'cell_inventory') {
       console.log('⚡ [WS Postgres CDC] cell_inventory modificado:', eventType, cdcData.new || cdcData.old);
       const store = useStore.getState();
@@ -202,13 +226,18 @@ const handleIncomingPayload = (event: string, payload: any) => {
         store.applyCellInventoryDelta(
           cdcData.new.cell_id,
           cdcData.new.article_id,
-          Number(cdcData.new.quantity) || 0
+          Number(cdcData.new.quantity) || 0,
+          cdcData.new.box_name,
+          cdcData.new.box_id
         );
+      } else if (eventType === 'BOX_MUTATION') {
+        console.log('⚡ [WS Postgres CDC] Mutación de cajas en celda recibida:', cdcData.cell_id, cdcData.boxes_count);
+        // Las mutaciones de celda individuales aplican cambios en memoria sin destruir el estado de los operadores
       }
     } else if (table === 'layout_state') {
-      console.log('⚡ [WS Postgres CDC] layout_state modificado en base de datos. Recargando plano...');
+      console.log('⚡ [WS Postgres CDC] layout_state modificado en base de datos.');
       const store = useStore.getState();
-      if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving') {
+      if (!store.hasPendingLocalChanges && store.syncStatus !== 'saving' && store.isEditMode) {
         store.loadFromCloud();
       }
     }
@@ -480,25 +509,32 @@ const sendBroadcastMessage = (event: string, payloadData: any) => {
 };
 
 // Transmite delta de stock de una celda (< 150 bytes)
-export const broadcastInventoryDelta = (cellId: string, articleId: string, quantity: number, delta?: number) => {
+export const broadcastInventoryDelta = (cellId: string, articleId: string, quantity: number, delta?: number, boxName?: string, boxId?: string) => {
   sendBroadcastMessage('inventory_delta', {
     senderId: CLIENT_ID,
     timestamp: Date.now(),
     cellId,
     articleId,
     quantity,
-    delta
+    delta,
+    boxName,
+    boxId
   });
 };
 
-// Transmite edición de celda (< 300 bytes)
+// Transmite edición de celda (< 350 bytes) con estructura, divisiones e inventario
 export const broadcastCellMutation = (
   rackId: string,
   row: number,
   col: number,
   items: any[],
   articleId: string | null,
-  quantity: number
+  quantity: number,
+  subdivisions?: number,
+  splitType?: string,
+  disabled?: boolean,
+  colSpan?: number,
+  rowSpan?: number
 ) => {
   sendBroadcastMessage('cell_mutation', {
     senderId: CLIENT_ID,
@@ -508,7 +544,12 @@ export const broadcastCellMutation = (
     col,
     items,
     articleId,
-    quantity
+    quantity,
+    subdivisions: subdivisions !== undefined ? subdivisions : 1,
+    splitType: splitType || 'none',
+    disabled: disabled || false,
+    colSpan: colSpan || 1,
+    rowSpan: rowSpan || 1
   });
 };
 

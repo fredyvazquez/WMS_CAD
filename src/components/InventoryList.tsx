@@ -133,7 +133,9 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap: _
                   branchId: branch.id,
                   branchName: branch.name,
                   articleId: item.articleId,
-                  description: articleData?.description || 'Desconocido',
+                  description: (articleData?.description && articleData.description !== '-' && articleData.description !== item.articleId)
+                    ? articleData.description 
+                    : (item.notes || articleData?.description || 'Desconocido'),
                   codeStatus: articleData?.codeStatus,
                   codeStatusDesc: articleData?.codeStatusDesc,
                   codeStatusObs: articleData?.codeStatusObs,

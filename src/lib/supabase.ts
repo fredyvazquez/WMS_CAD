@@ -346,7 +346,17 @@ export interface PasswordRequestItem {
   resolved_by: string | null;
 }
 
-export const requestPasswordReset = async (identifier: string, notes?: string): Promise<{ success: boolean; message?: string; error?: string }> => {
+export const requestPasswordReset = async (
+  identifier: string,
+  notes?: string
+): Promise<{
+  success: boolean;
+  temp_password?: string;
+  identifier?: string;
+  email?: string;
+  message?: string;
+  error?: string;
+}> => {
   if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
   try {
     const { data, error } = await supabase.rpc('request_password_reset', {
@@ -371,6 +381,32 @@ export const adminSetTemporaryPassword = async (requestId: string, tempPassword:
     return data || { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Error asignando contraseña temporal' };
+  }
+};
+
+export const adminApprovePasswordRequest = async (requestId: string): Promise<{ success: boolean; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_approve_password_request', {
+      p_request_id: requestId,
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error aprobando solicitud' };
+  }
+};
+
+export const adminRejectPasswordRequest = async (requestId: string): Promise<{ success: boolean; error?: string }> => {
+  if (!supabase) return { success: false, error: 'Sin conexión a base de datos' };
+  try {
+    const { data, error } = await supabase.rpc('admin_reject_password_request', {
+      p_request_id: requestId,
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error rechazando solicitud' };
   }
 };
 

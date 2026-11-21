@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Branch, Article, LayoutState, Rack, Room, Area } from '../types';
-import { supabase, isSupabaseCloud } from '../lib/supabase';
+import { supabase, isSupabaseCloud, getStoredAuthToken } from '../lib/supabase';
 import { threeWayMerge } from '../utils/merge';
 import { 
   broadcastLayoutUpdate, 
@@ -58,7 +58,7 @@ interface WMSStore extends LayoutState {
   addRack: (branchId: string, roomId: string) => void;
   addRoom: (branchId: string, level?: number) => void;
   assignArticleToCell: (rackId: string, row: number, col: number, articleId: string | null, quantity: number) => void;
-  updateCellItems: (rackId: string, row: number, col: number, items: import('../types').CellItem[]) => void;
+  updateCellItems: (rackId: string, row: number, col: number, items: import('../types').CellItem[], cellExtras?: Partial<import('../types').Cell>) => void;
   autoAssignDemo: () => void;
   setSearchQuery: (query: string) => void;
   setIsEditMode: (v: boolean) => void;
@@ -76,14 +76,27 @@ interface WMSStore extends LayoutState {
   loadFromCloud: (options?: { force?: boolean }) => Promise<{ success: boolean; error?: string }>;
   loadCatalog: () => Promise<void>;
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
+  isCloudLoading: boolean;
   lastSyncError: string | null;
   hasPendingLocalChanges: boolean;
   offlineQueueCount: number;
   setOfflineQueueCount: (count: number) => void;
   flushOfflineQueueNow: () => Promise<{ processed: number; errors: number }>;
   applyRemoteUpdate: (branches: Branch[], articles?: Article[]) => void;
-  applyCellInventoryDelta: (cellId: string, articleId: string, quantity: number) => void;
-  applyCellMutation: (rackId: string, row: number, col: number, items: import('../types').CellItem[], articleId: string | null, quantity: number) => void;
+  applyCellInventoryDelta: (cellId: string, articleId: string, quantity: number, boxName?: string, boxId?: string) => void;
+  applyCellMutation: (
+    rackId: string, 
+    row: number, 
+    col: number, 
+    items: import('../types').CellItem[], 
+    articleId: string | null, 
+    quantity: number,
+    subdivisions?: number,
+    splitType?: string,
+    disabled?: boolean,
+    colSpan?: number,
+    rowSpan?: number
+  ) => void;
   applyRackMutation: (payload: any) => void;
   adjustCellStockAtomic: (cellId: string, articleId: string, delta: number, type?: string, notes?: string) => Promise<{ success: boolean; error?: string; newQuantity?: number; isOffline?: boolean }>;
   transferCellStockAtomic: (sourceCellId: string, targetCellId: string, articleId: string, quantity: number, notes?: string) => Promise<{ success: boolean; error?: string; sourceNewQty?: number; targetNewQty?: number }>;
@@ -140,6 +153,9 @@ const mockBranch: Branch = {
 
 
 let autoSaveTimeout: ReturnType<typeof setTimeout> | null = null;
+let inFlightSavePromise: Promise<{ success: boolean; error?: string }> | null = null;
+let queuedSaveNeeded = false;
+let lastSavedTimestamp = 0;
 
 export const scheduleAutoSave = (delayMs: number = 1200) => {
   useStore.setState({ hasPendingLocalChanges: true, syncStatus: 'idle' });
@@ -156,6 +172,69 @@ export const scheduleAutoSave = (delayMs: number = 1200) => {
  * Garantiza estrictamente que un rack asignado a un Área NO aparezca también como rack huérfano en la Habitación,
  * y que ningún rack tenga identificador duplicado.
  */
+const sanitizeRack = (rack: Rack): Rack => {
+  if (!rack) return rack;
+  const uniqueCells: any[] = [];
+  const seenCells = new Set<string>();
+
+  for (const cell of (rack.cells || [])) {
+    if (!cell) continue;
+    const cellKey = `r${cell.row}_c${cell.col}`;
+    if (seenCells.has(cellKey)) continue;
+    seenCells.add(cellKey);
+
+    // Sanitize cell items (deduplicate duplicate article entries within the cell)
+    const itemsMap = new Map<string, any>();
+    for (const it of (cell.items || [])) {
+      if (!it || !it.articleId) continue;
+      const cleanArtId = String(it.articleId).trim().toUpperCase();
+      const boxKey = it.boxName ? String(it.boxName).trim() : (it.boxId ? String(it.boxId).trim() : '');
+      const itemKey = `${cleanArtId}:::${boxKey}`;
+      const existing = itemsMap.get(itemKey);
+      if (existing) {
+        existing.quantity = Math.max(Number(existing.quantity) || 0, Number(it.quantity) || 0);
+        if (!existing.subSlot && it.subSlot) existing.subSlot = it.subSlot;
+        if (!existing.boxName && it.boxName) existing.boxName = it.boxName;
+        if (!existing.boxId && it.boxId) existing.boxId = it.boxId;
+        if (!existing.notes && it.notes) existing.notes = it.notes;
+      } else {
+        itemsMap.set(itemKey, {
+          ...it,
+          articleId: cleanArtId,
+          quantity: Number(it.quantity) || 0
+        });
+      }
+    }
+
+    const sanitizedItems = Array.from(itemsMap.values());
+    const numSubs = cell.subdivisions && cell.subdivisions > 1 ? cell.subdivisions : (cell.splitType === 'vertical' ? 2 : 1);
+    
+    // Auto-distribute slots if cell is subdivided and items don't have slots set
+    if (numSubs > 1 && sanitizedItems.length > 1) {
+      sanitizedItems.forEach((it, idx) => {
+        if (!it.subSlot) {
+          it.subSlot = String.fromCharCode(65 + (idx % numSubs)); // 'A', 'B', ...
+        }
+      });
+    }
+
+    const firstItem = sanitizedItems[0];
+    uniqueCells.push({
+      ...cell,
+      subdivisions: numSubs > 1 ? numSubs : cell.subdivisions,
+      splitType: numSubs > 1 ? (cell.splitType || 'vertical') : cell.splitType,
+      items: sanitizedItems,
+      articleId: firstItem ? firstItem.articleId : null,
+      quantity: sanitizedItems.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0)
+    });
+  }
+
+  return {
+    ...rack,
+    cells: uniqueCells
+  };
+};
+
 export const sanitizeBranches = (branches: Branch[]): Branch[] => {
   if (!Array.isArray(branches)) return [];
   return branches.map(branch => ({
@@ -169,7 +248,7 @@ export const sanitizeBranches = (branches: Branch[]): Branch[] => {
           if (rack && rack.id && !seenInArea.has(rack.id)) {
             seenInArea.add(rack.id);
             areaRackIds.add(rack.id);
-            uniqueAreaRacks.push(rack);
+            uniqueAreaRacks.push(sanitizeRack(rack));
           }
         }
         return {
@@ -184,7 +263,7 @@ export const sanitizeBranches = (branches: Branch[]): Branch[] => {
       for (const rack of (room.racks || [])) {
         if (rack && rack.id && !areaRackIds.has(rack.id) && !seenInRoom.has(rack.id)) {
           seenInRoom.add(rack.id);
-          uniqueRoomRacks.push(rack);
+          uniqueRoomRacks.push(sanitizeRack(rack));
         }
       }
 
@@ -314,6 +393,101 @@ export const useStore = create<WMSStore>()(
     let totalCellsCount = 0;
     const currentRackIds = new Set<string>();
 
+    const normalizeCellForComparison = (c: any) => {
+      const normItems = (c.items || []).map((it: any) => ({
+        articleId: (it.articleId || '').trim().toUpperCase(),
+        quantity: Number(it.quantity) || 0,
+        boxId: it.boxId ? String(it.boxId).trim() : '',
+        boxName: it.boxName ? String(it.boxName).trim() : '',
+        subSlot: it.subSlot ? String(it.subSlot).trim() : ''
+      })).sort((a: any, b: any) => (a.articleId + a.boxId + a.subSlot).localeCompare(b.articleId + b.boxId + b.subSlot));
+
+      return {
+        row: Number(c.row),
+        col: Number(c.col),
+        articleId: (c.articleId || '').trim().toUpperCase(),
+        quantity: Number(c.quantity) || 0,
+        barcode_location: (c.barcode_location || '').trim(),
+        notes: (c.notes || '').trim(),
+        items: normItems
+      };
+    };
+
+    const compareRackCells = (baseCells: any[] = [], currCells: any[] = []): { areEqual: boolean; changeType: 'CELLS_MODIFIED' | 'METADATA_SYNC'; details: string } => {
+      const normBase = baseCells.map(normalizeCellForComparison);
+      const normCurr = currCells.map(normalizeCellForComparison);
+
+      if (normBase.length !== normCurr.length) {
+        return {
+          areEqual: false,
+          changeType: 'CELLS_MODIFIED',
+          details: 'Número de celdas reconfiguradas en el plano CAD'
+        };
+      }
+
+      const baseMap = new Map(normBase.map(c => [`${c.row}_${c.col}`, c]));
+      let hasArticleOrStockChange = false;
+      let hasMetadataChange = false;
+
+      for (const curr of normCurr) {
+        const key = `${curr.row}_${curr.col}`;
+        const base = baseMap.get(key);
+        if (!base) {
+          return {
+            areEqual: false,
+            changeType: 'CELLS_MODIFIED',
+            details: 'Estructura o coordenadas de celdas modificadas'
+          };
+        }
+
+        if (base.articleId !== curr.articleId || base.quantity !== curr.quantity) {
+          hasArticleOrStockChange = true;
+          break;
+        }
+
+        if (base.items.length !== curr.items.length) {
+          hasArticleOrStockChange = true;
+          break;
+        }
+
+        for (let i = 0; i < curr.items.length; i++) {
+          const bi = base.items[i];
+          const ci = curr.items[i];
+          if (bi.articleId !== ci.articleId || bi.quantity !== ci.quantity) {
+            hasArticleOrStockChange = true;
+            break;
+          }
+          if (bi.boxId !== ci.boxId || bi.boxName !== ci.boxName || bi.subSlot !== ci.subSlot) {
+            hasMetadataChange = true;
+          }
+        }
+
+        if (hasArticleOrStockChange) break;
+
+        if (base.barcode_location !== curr.barcode_location || base.notes !== curr.notes) {
+          hasMetadataChange = true;
+        }
+      }
+
+      if (hasArticleOrStockChange) {
+        return {
+          areEqual: false,
+          changeType: 'CELLS_MODIFIED',
+          details: 'Asignación de artículo o stock en celda modificada'
+        };
+      }
+
+      if (hasMetadataChange) {
+        return {
+          areEqual: false,
+          changeType: 'METADATA_SYNC',
+          details: 'Sincronización de plano CAD / metadatos de celda'
+        };
+      }
+
+      return { areEqual: true, changeType: 'METADATA_SYNC', details: '' };
+    };
+
     for (const b of state.branches) {
       for (const rm of (b.rooms || [])) {
         const checkRack = (rk: Rack, areaName?: string) => {
@@ -357,16 +531,19 @@ export const useStore = create<WMSStore>()(
                 changeType: 'PROPERTIES',
                 details: `Propiedades o dimensiones alteradas (${rk.rows}x${rk.cols})`
               });
-            } else if (JSON.stringify(baseRk.cells || []) !== JSON.stringify(rk.cells || [])) {
-              modifiedRacks.push({
-                id: rk.id,
-                name: rk.name,
-                branchName: b.name,
-                roomName: rm.name,
-                areaName,
-                changeType: 'CELLS_MODIFIED',
-                details: 'Asignaciones de artículos o stock en celdas modificadas'
-              });
+            } else {
+              const cellComp = compareRackCells(baseRk.cells || [], rk.cells || []);
+              if (!cellComp.areEqual) {
+                modifiedRacks.push({
+                  id: rk.id,
+                  name: rk.name,
+                  branchName: b.name,
+                  roomName: rm.name,
+                  areaName,
+                  changeType: cellComp.changeType,
+                  details: cellComp.details
+                });
+              }
             }
           }
         };
@@ -403,6 +580,7 @@ export const useStore = create<WMSStore>()(
     return {
       hasPendingLocalChanges: state.hasPendingLocalChanges,
       syncStatus: state.syncStatus,
+      isCloudLoading: state.isCloudLoading,
       lastSyncError: state.lastSyncError,
       lastLoadedUpdatedAt,
       modifiedRacks,
@@ -541,7 +719,24 @@ export const useStore = create<WMSStore>()(
             const cleanArtId = articleId.trim().toUpperCase();
             broadcastInventoryDelta(cellId, cleanArtId, cell.quantity, delta);
             broadcastCellMutation(rackId, cellRow, cellCol, cell.items || [], cell.articleId, cell.quantity);
-            scheduleAutoSave();
+            
+            // Actualizar baselineState en memoria para prevenir discrepancias en futuros merges
+            if (baselineState && baselineState.branches) {
+              for (const bb of baselineState.branches) {
+                for (const rr of bb.rooms) {
+                  const checkRk = (rk: Rack) => {
+                    if (rk.id === rackId && rk.cells) {
+                      const idx = rk.cells.findIndex(c => c.row === cellRow && c.col === cellCol);
+                      if (idx !== -1) {
+                        rk.cells[idx] = JSON.parse(JSON.stringify(cell));
+                      }
+                    }
+                  };
+                  (rr.racks || []).forEach(checkRk);
+                  (rr.areas || []).forEach(a => (a.racks || []).forEach(checkRk));
+                }
+              }
+            }
 
             // Notificar a PostgreSQL atómicamente con SELECT FOR UPDATE
             if (supabase) {
@@ -597,7 +792,24 @@ export const useStore = create<WMSStore>()(
             const cleanArtId = articleId.trim().toUpperCase();
             broadcastInventoryDelta(cellId, cleanArtId, 0, qtyToRemove);
             broadcastCellMutation(rackId, cellRow, cellCol, cell.items || [], cell.articleId, cell.quantity);
-            scheduleAutoSave();
+            
+            // Actualizar baselineState en memoria
+            if (baselineState && baselineState.branches) {
+              for (const bb of baselineState.branches) {
+                for (const rr of bb.rooms) {
+                  const checkRk = (rk: Rack) => {
+                    if (rk.id === rackId && rk.cells) {
+                      const idx = rk.cells.findIndex(c => c.row === cellRow && c.col === cellCol);
+                      if (idx !== -1) {
+                        rk.cells[idx] = JSON.parse(JSON.stringify(cell));
+                      }
+                    }
+                  };
+                  (rr.racks || []).forEach(checkRk);
+                  (rr.areas || []).forEach(a => (a.racks || []).forEach(checkRk));
+                }
+              }
+            }
 
             if (supabase && qtyToRemove !== 0) {
               supabase.rpc('adjust_inventory_atomic', {
@@ -970,13 +1182,13 @@ export const useStore = create<WMSStore>()(
           if (articleId) {
             broadcastInventoryDelta(cell.id, articleId.trim().toUpperCase(), quantity);
           }
-          return { branches: newBranches };
+          return { branches: newBranches, hasPendingLocalChanges: true, syncStatus: 'idle' };
         }
       }
     }
     return state;
   }),
-  updateCellItems: (rackId: string, row: number, col: number, items: any[]) => set((state) => {
+  updateCellItems: (rackId: string, row: number, col: number, items: any[], cellExtras?: any) => set((state) => {
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -995,6 +1207,13 @@ export const useStore = create<WMSStore>()(
             rack.cells.push(cell);
           }
           cell.items = items;
+          if (cellExtras) {
+            if (cellExtras.subdivisions !== undefined) cell.subdivisions = cellExtras.subdivisions;
+            if (cellExtras.splitType !== undefined) cell.splitType = cellExtras.splitType;
+            if (cellExtras.disabled !== undefined) cell.disabled = cellExtras.disabled;
+            if (cellExtras.colSpan !== undefined) cell.colSpan = cellExtras.colSpan;
+            if (cellExtras.rowSpan !== undefined) cell.rowSpan = cellExtras.rowSpan;
+          }
           // Sync backward compat
           if (items.length > 0) {
              cell.articleId = items[0].articleId;
@@ -1005,14 +1224,71 @@ export const useStore = create<WMSStore>()(
              cell.quantity = 0;
              cell.registeredAt = undefined;
           }
-          scheduleAutoSave();
-          broadcastCellMutation(rackId, row, col, items, cell.articleId, cell.quantity);
+
+          // Transmitir mutación granular a otros clientes (evita recarga total)
+          broadcastCellMutation(
+            rackId, 
+            row, 
+            col, 
+            items, 
+            cell.articleId, 
+            cell.quantity,
+            cell.subdivisions,
+            cell.splitType,
+            cell.disabled,
+            cell.colSpan,
+            cell.rowSpan
+          );
+
           if (items && items.length > 0) {
             items.forEach((it: any) => {
-              if (it.articleId) broadcastInventoryDelta(cell.id, it.articleId.trim().toUpperCase(), it.quantity || 0);
+              if (it.articleId) broadcastInventoryDelta(cell.id, it.articleId.trim().toUpperCase(), it.quantity || 0, undefined, it.boxName, it.boxId);
             });
           }
-          return { branches: newBranches };
+
+          // Guardar de forma atómica en PostgreSQL directo a las tablas cells y cell_inventory
+          if (supabase) {
+            Promise.resolve(
+              supabase.rpc('save_cell_boxes_atomic', {
+                p_rack_id: rackId,
+                p_row: row,
+                p_col: col,
+                p_items: items,
+                p_subdivisions: cell.subdivisions ?? 1,
+                p_split_type: cell.splitType ?? 'none',
+                p_disabled: cell.disabled ?? false,
+                p_col_span: cell.colSpan ?? 1,
+                p_row_span: cell.rowSpan ?? 1
+              })
+            )
+              .then(({ data, error }) => {
+                if (error) console.warn('⚡ [updateCellItems] Advertencia save_cell_boxes_atomic:', error.message);
+                else if (data && !data.success) console.warn('⚡ [updateCellItems] Advertencia:', data.error);
+              })
+              .catch((err: any) => console.warn('⚡ [updateCellItems] Excepción save_cell_boxes_atomic:', err));
+          }
+
+          // Actualizar baselineState en memoria para que no haya falsos conflictos posteriores
+          if (baselineState && baselineState.branches) {
+            for (const bb of baselineState.branches) {
+              for (const rr of bb.rooms) {
+                const checkRk = (rk: Rack) => {
+                  if (rk.id === rackId && rk.cells) {
+                    const idx = rk.cells.findIndex(c => c.row === row && c.col === col);
+                    if (idx !== -1) {
+                      rk.cells[idx] = JSON.parse(JSON.stringify(cell));
+                    } else {
+                      rk.cells.push(JSON.parse(JSON.stringify(cell)));
+                    }
+                  }
+                };
+                (rr.racks || []).forEach(checkRk);
+                (rr.areas || []).forEach(a => (a.racks || []).forEach(checkRk));
+              }
+            }
+          }
+
+          return { branches: newBranches, syncStatus: 'idle' };
         }
       }
     }
@@ -1188,6 +1464,7 @@ export const useStore = create<WMSStore>()(
     return state;
   }),
   syncStatus: 'idle',
+  isCloudLoading: false,
   lastSyncError: null,
   hasPendingLocalChanges: false,
   applyRemoteUpdate: (remoteBranches: Branch[], remoteArticles?: Article[]) => {
@@ -1239,12 +1516,13 @@ export const useStore = create<WMSStore>()(
       });
     }
   },
-  applyCellInventoryDelta: (cellId: string, articleId: string, quantity: number) => {
+  applyCellInventoryDelta: (cellId: string, articleId: string, quantity: number, boxName?: string, boxId?: string) => {
     const cleanArtId = (articleId || '').trim().toUpperCase();
     const cleanCellId = (cellId || '').trim().toUpperCase();
 
     set((state) => {
       let found = false;
+      let lastUpdatedCell: any = null;
       const newBranches = state.branches.map(b => ({
         ...b,
         rooms: b.rooms.map(r => {
@@ -1264,20 +1542,23 @@ export const useStore = create<WMSStore>()(
                 if (itemIdx !== -1) items.splice(itemIdx, 1);
               } else {
                 const nowIso = new Date().toISOString();
+                const boxProps = boxName !== undefined ? { boxName: boxName || undefined, boxId: boxId || undefined } : {};
                 if (itemIdx !== -1) {
-                  items[itemIdx] = { ...items[itemIdx], quantity, registeredAt: nowIso };
+                  items[itemIdx] = { ...items[itemIdx], quantity, registeredAt: nowIso, ...boxProps };
                 } else {
-                  items.push({ id: `${Date.now()}`, articleId: cleanArtId, quantity, registeredAt: nowIso });
+                  items.push({ id: `${Date.now()}`, articleId: cleanArtId, quantity, registeredAt: nowIso, ...boxProps });
                 }
               }
               const firstItem = items[0];
-              return {
+              const updatedCell = {
                 ...c,
                 items,
                 articleId: firstItem ? firstItem.articleId : null,
                 quantity: firstItem ? firstItem.quantity : 0,
                 registeredAt: firstItem ? firstItem.registeredAt : undefined,
               };
+              lastUpdatedCell = updatedCell;
+              return updatedCell;
             });
             return rackChanged ? { ...rk, cells: newCells } : rk;
           };
@@ -1294,12 +1575,48 @@ export const useStore = create<WMSStore>()(
       }));
 
       if (!found) return state;
+
+      // Actualizar también baselineState para evitar que tres-way merge posterior revierta los cambios
+      if (lastUpdatedCell && baselineState && baselineState.branches) {
+        for (const bb of baselineState.branches) {
+          for (const rr of bb.rooms) {
+            const checkRk = (rk: Rack) => {
+              if (rk.cells) {
+                const idx = rk.cells.findIndex(c => {
+                  const curCellId = (c.id || '').trim().toUpperCase();
+                  const curBarcode = ((c as any).barcode_location || '').trim().toUpperCase();
+                  return curCellId === cleanCellId || curBarcode === cleanCellId;
+                });
+                if (idx !== -1) {
+                  rk.cells[idx] = JSON.parse(JSON.stringify(lastUpdatedCell));
+                }
+              }
+            };
+            (rr.racks || []).forEach(checkRk);
+            (rr.areas || []).forEach(a => (a.racks || []).forEach(checkRk));
+          }
+        }
+      }
+
       return { branches: newBranches };
     });
   },
-  applyCellMutation: (rackId: string, row: number, col: number, items: any[], articleId: string | null, quantity: number) => {
+  applyCellMutation: (
+    rackId: string, 
+    row: number, 
+    col: number, 
+    items: any[], 
+    articleId: string | null, 
+    quantity: number,
+    subdivisions?: number,
+    splitType?: string,
+    disabled?: boolean,
+    colSpan?: number,
+    rowSpan?: number
+  ) => {
     set((state) => {
       let found = false;
+      let lastUpdatedCell: any = null;
       const newBranches = state.branches.map(b => ({
         ...b,
         rooms: b.rooms.map(r => {
@@ -1308,12 +1625,19 @@ export const useStore = create<WMSStore>()(
             found = true;
             const cells = rk.cells ? [...rk.cells] : [];
             let cellIndex = cells.findIndex(c => c.row === row && c.col === col);
-            const updatedCell = {
-              ...(cellIndex !== -1 ? cells[cellIndex] : { id: `${rackId}-${row}-${col}`, row, col }),
+            const prevCell = cellIndex !== -1 ? cells[cellIndex] : null;
+            const updatedCell: any = {
+              ...(prevCell || { id: `${rackId}-${row}-${col}`, row, col }),
               items: items || [],
-              articleId: articleId,
-              quantity: quantity
+              articleId: articleId ?? (items && items[0] ? items[0].articleId : null),
+              quantity: typeof quantity === 'number' ? quantity : (items && items[0] ? items[0].quantity : 0),
+              subdivisions: subdivisions !== undefined ? subdivisions : (prevCell?.subdivisions ?? 1),
+              splitType: splitType !== undefined ? splitType : (prevCell?.splitType ?? 'none'),
+              disabled: disabled !== undefined ? disabled : (prevCell?.disabled ?? false),
+              colSpan: colSpan !== undefined ? colSpan : (prevCell?.colSpan ?? 1),
+              rowSpan: rowSpan !== undefined ? rowSpan : (prevCell?.rowSpan ?? 1)
             };
+            lastUpdatedCell = updatedCell;
             if (cellIndex !== -1) {
               cells[cellIndex] = updatedCell;
             } else {
@@ -1334,6 +1658,27 @@ export const useStore = create<WMSStore>()(
       }));
 
       if (!found) return state;
+
+      // Actualizar también baselineState para evitar que tres-way merge posterior revierta los cambios
+      if (lastUpdatedCell && baselineState && baselineState.branches) {
+        for (const bb of baselineState.branches) {
+          for (const rr of bb.rooms) {
+            const checkRk = (rk: Rack) => {
+              if (rk.id === rackId && rk.cells) {
+                const idx = rk.cells.findIndex(c => c.row === row && c.col === col);
+                if (idx !== -1) {
+                  rk.cells[idx] = JSON.parse(JSON.stringify(lastUpdatedCell));
+                } else {
+                  rk.cells.push(JSON.parse(JSON.stringify(lastUpdatedCell)));
+                }
+              }
+            };
+            (rr.racks || []).forEach(checkRk);
+            (rr.areas || []).forEach(a => (a.racks || []).forEach(checkRk));
+          }
+        }
+      }
+
       return { branches: newBranches };
     });
   },
@@ -1479,7 +1824,6 @@ export const useStore = create<WMSStore>()(
 
       const finalNewQty = data?.new_quantity ?? Math.max(0, getCurrentCellStock() + delta);
       broadcastInventoryDelta(cellId, articleId.trim().toUpperCase(), finalNewQty, delta);
-      scheduleAutoSave();
 
       recordLocalTransaction({
         cell_id: cellId,
@@ -1554,7 +1898,6 @@ export const useStore = create<WMSStore>()(
         useStore.getState().applyCellInventoryDelta(targetCellId, cleanArtId, data.target_new_quantity);
         broadcastInventoryDelta(sourceCellId, cleanArtId, data.source_new_quantity, -quantity);
         broadcastInventoryDelta(targetCellId, cleanArtId, data.target_new_quantity, quantity);
-        scheduleAutoSave();
         return { 
           success: true, 
           sourceNewQty: data.source_new_quantity, 
@@ -1604,186 +1947,253 @@ export const useStore = create<WMSStore>()(
     return { items: [], total: 0 };
   },
   saveToCloud: async (): Promise<{ success: boolean; error?: string }> => {
-    set({ syncStatus: 'saving', lastSyncError: null });
-    try {
-      const state = useStore.getState();
-      
-      let finalBranches = sanitizeBranches(state.branches);
-      let finalArticles = state.articles;
+    // Si ya hay un guardado en curso, marcar queuedSaveNeeded y retornar la promesa en vuelo.
+    // Esto garantiza que nunca corran dos guardados concurrentes ni compitan por base de datos.
+    if (inFlightSavePromise !== null) {
+      queuedSaveNeeded = true;
+      console.log('⚡ [saveToCloud] Guardado en curso detectado. Encolando guardado secuencial...');
+      return inFlightSavePromise;
+    }
 
-      if (!supabase) {
-        const err = 'La conexión a Supabase no está configurada.';
-        set({ syncStatus: 'error', lastSyncError: err });
-        return { success: false, error: err };
-      }
+    if (autoSaveTimeout) {
+      clearTimeout(autoSaveTimeout);
+      autoSaveTimeout = null;
+    }
 
-      const retryAsync = async <T>(fn: () => Promise<T>, maxRetries = 3, delayMs = 1200): Promise<T> => {
-        let lastErr: any;
-        for (let i = 1; i <= maxRetries; i++) {
-          try {
-            return await fn();
-          } catch (err: any) {
-            lastErr = err;
-            console.warn(`[Sync Retry] Intento ${i}/${maxRetries} falló:`, err?.message || err);
-            if (i < maxRetries) {
-              await new Promise(r => setTimeout(r, delayMs * i));
-            }
+    inFlightSavePromise = (async () => {
+      set({ syncStatus: 'saving', lastSyncError: null });
+      try {
+        const state = useStore.getState();
+        let finalBranches = sanitizeBranches(state.branches);
+        let finalArticles = state.articles;
+
+        if (!supabase) {
+          const err = 'La conexión a Supabase no está configurada.';
+          set({ syncStatus: 'error', lastSyncError: err });
+          return { success: false, error: err };
+        }
+
+        if (!isSupabaseCloud) {
+          const token = getStoredAuthToken();
+          if (!token) {
+            console.warn('⚡ [saveToCloud] No hay token de autenticación activo o ha expirado.');
+            logger.warn('AUTH', 'Intento de guardado en la nube con sesión expirada o sin token.');
+            set({ syncStatus: 'error', lastSyncError: 'Sesión expirada' });
+            return { success: false, error: 'Sesión expirada' };
           }
         }
-        throw lastErr;
-      };
 
-      // Fetch current cloud state with retry to do a smart 3-way merge!
-      let cloudState: any = null;
-      try {
-        const fetchRes = await retryAsync(async () => {
-          const { data, error: fetchError } = await supabase!
-            .from('layout_state')
-            .select('state')
-            .eq('id', 'default-layout')
-            .single();
-          if (fetchError && fetchError.code !== 'PGRST116') throw fetchError;
-          return data;
-        }, 2, 1000);
-        cloudState = fetchRes?.state || null;
-      } catch (fErr: any) {
-        console.warn('⚡ [saveToCloud] No se pudo descargar el estado previo para merge, continuando:', fErr?.message);
-      }
-
-      if (cloudState) {
-        const baseline = baselineState || { branches: [], articles: [] };
-        finalBranches = sanitizeBranches(threeWayMerge(baseline.branches, cloudState.branches || [], state.branches));
-        
-        // Smart catalog preservation: Never let threeWayMerge prune master catalog!
-        const cloudArticles: any[] = Array.isArray(cloudState.articles) ? cloudState.articles : [];
-        const cloudMap = new Map<string, any>(cloudArticles.map((ca: any) => [String(ca.id).trim().toUpperCase(), ca]));
-        const baseMap = new Map<string, Article>(state.articles.map(a => [a.id.trim().toUpperCase(), a]));
-        
-        cloudMap.forEach((ca: any, id: string) => {
-          const ex = baseMap.get(id);
-          if (ex) {
-            baseMap.set(id, {
-              ...ex,
-              description: ex.description && ex.description !== '-' ? ex.description : (ca.description || ex.description),
-              stock: (ca.stock && Object.keys(ca.stock).length > 0) ? { ...ex.stock, ...ca.stock } : ex.stock,
-              status: ca.status || ex.status,
-            });
-          } else {
-            baseMap.set(id, ca as Article);
+        const retryAsync = async <T>(fn: () => Promise<T>, maxRetries = 3, delayMs = 1200): Promise<T> => {
+          let lastErr: any;
+          for (let i = 1; i <= maxRetries; i++) {
+            try {
+              return await fn();
+            } catch (err: any) {
+              lastErr = err;
+              console.warn(`[Sync Retry] Intento ${i}/${maxRetries} falló:`, err?.message || err);
+              if (i < maxRetries) {
+                await new Promise(r => setTimeout(r, delayMs * i));
+              }
+            }
           }
-        });
-        finalArticles = Array.from(baseMap.values());
-      }
+          throw lastErr;
+        };
 
-      // Collect article IDs that are placed in any rack (safely check rooms, racks, areas)
-      const placedArticleIds = new Set<string>();
-      for (const b of (finalBranches || [])) {
-        for (const r of (b.rooms || [])) {
-          const scanRacks = [...(r.racks || []), ...((r.areas || []).flatMap(a => a.racks || []))];
-          for (const rk of scanRacks) {
-            for (const c of (rk.cells || [])) {
-              if (c.articleId) placedArticleIds.add(c.articleId.trim().toUpperCase());
-              for (const it of (c.items || [])) {
-                if (it.articleId) placedArticleIds.add(it.articleId.trim().toUpperCase());
+        // Fetch current cloud state with retry to do a smart 3-way merge!
+        let cloudState: any = null;
+        try {
+          const fetchRes = await retryAsync(async () => {
+            const { data, error: fetchError } = await supabase!
+              .from('layout_state')
+              .select('state')
+              .eq('id', 'default-layout')
+              .single();
+            if (fetchError && fetchError.code !== 'PGRST116') throw fetchError;
+            return data;
+          }, 2, 1000);
+          cloudState = fetchRes?.state || null;
+        } catch (fErr: any) {
+          console.warn('⚡ [saveToCloud] No se pudo descargar el estado previo para merge, continuando:', fErr?.message);
+        }
+
+        // LEER ESTADO FRESCO del store para capturar cualquier edición ocurrida mientras se descargaba cloudState
+        const freshState = useStore.getState();
+
+        if (cloudState) {
+          const baseline = baselineState || { branches: [], articles: [] };
+          finalBranches = sanitizeBranches(threeWayMerge(baseline.branches, cloudState.branches || [], freshState.branches));
+          
+          // Smart catalog preservation: Never let threeWayMerge prune master catalog!
+          const cloudArticles: any[] = Array.isArray(cloudState.articles) ? cloudState.articles : [];
+          const cloudMap = new Map<string, any>(cloudArticles.map((ca: any) => [String(ca.id).trim().toUpperCase(), ca]));
+          const baseMap = new Map<string, Article>(freshState.articles.map(a => [a.id.trim().toUpperCase(), a]));
+          
+          cloudMap.forEach((ca: any, id: string) => {
+            const ex = baseMap.get(id);
+            if (ex) {
+              baseMap.set(id, {
+                ...ex,
+                description: ex.description && ex.description !== '-' ? ex.description : (ca.description || ex.description),
+                stock: (ca.stock && Object.keys(ca.stock).length > 0) ? { ...ex.stock, ...ca.stock } : ex.stock,
+                status: ca.status || ex.status,
+              });
+            } else {
+              baseMap.set(id, ca as Article);
+            }
+          });
+          finalArticles = Array.from(baseMap.values());
+        } else {
+          finalBranches = sanitizeBranches(freshState.branches);
+          finalArticles = freshState.articles;
+        }
+
+        // Collect article IDs that are placed in any rack (safely check rooms, racks, areas)
+        const placedArticleIds = new Set<string>();
+        for (const b of (finalBranches || [])) {
+          for (const r of (b.rooms || [])) {
+            const scanRacks = [...(r.racks || []), ...((r.areas || []).flatMap(a => a.racks || []))];
+            for (const rk of scanRacks) {
+              for (const c of (rk.cells || [])) {
+                if (c.articleId) placedArticleIds.add(c.articleId.trim().toUpperCase());
+                for (const it of (c.items || [])) {
+                  if (it.articleId) placedArticleIds.add(it.articleId.trim().toUpperCase());
+                }
               }
             }
           }
         }
-      }
 
-      // Ultra-lightweight payload: In layout_state, ONLY sync placed articles in racks or locally custom articles.
-      // Master catalog (57,000+ items) is loaded independently via catalog.json / PostgreSQL articles table.
-      // Keeping layout_state ultra-lightweight (<600 KB total) ensures instantaneous, 100% reliable saves even on 3G mobile connections!
-      const articlesToSync = finalArticles
-        .filter(a => {
-          const upperId = a.id.trim().toUpperCase();
-          const isPlaced = placedArticleIds.has(upperId);
-          return isPlaced;
-        })
-        .map(a => ({
-          id: a.id,
-          description: a.description,
-          stock: a.stock,
-          status: a.status || 'ACTIVE',
-          category: a.category,
-          materialType: a.materialType,
-          provider: a.provider
-        }));
+        // Ultra-lightweight payload: In layout_state, ONLY sync placed articles in racks or locally custom articles.
+        const articlesToSync = finalArticles
+          .filter(a => {
+            const upperId = a.id.trim().toUpperCase();
+            const isPlaced = placedArticleIds.has(upperId);
+            return isPlaced;
+          })
+          .map(a => ({
+            id: a.id,
+            description: a.description,
+            stock: a.stock,
+            status: a.status || 'ACTIVE',
+            category: a.category,
+            materialType: a.materialType,
+            provider: a.provider
+          }));
 
-      finalBranches = sanitizeBranches(finalBranches);
+        finalBranches = sanitizeBranches(finalBranches);
 
-      const payload = {
-        branches: finalBranches,
-        articles: articlesToSync,
-        approvedMultiLocations: state.approvedMultiLocations || {},
-        updated_at: new Date().toISOString()
-      };
+        const payload = {
+          branches: finalBranches,
+          articles: articlesToSync,
+          approvedMultiLocations: freshState.approvedMultiLocations || {},
+          updated_at: new Date().toISOString()
+        };
 
-      // Upsert with retries (protects against Supabase cold starts / momentary mobile network drops)
-      await retryAsync(async () => {
-        const { error } = await supabase!
-          .from('layout_state')
-          .upsert({ id: 'default-layout', state: payload });
-        if (error) throw error;
-      }, 3, 1500);
+        // Upsert with retries (protects against Supabase cold starts / momentary mobile network drops)
+        await retryAsync(async () => {
+          const { error } = await supabase!
+            .from('layout_state')
+            .upsert({ id: 'default-layout', state: payload, updated_at: payload.updated_at });
+          if (error) throw error;
+        }, 3, 1500);
 
-      // Sincronizar estructura relacional normalizada en PostgreSQL si es ADMIN
-      if (state.currentUserRole === 'ADMIN') {
+        // Sincronizar estructura relacional normalizada y cajas en PostgreSQL
         try {
-          const { data: syncData, error: syncError } = await supabase.rpc('sync_cad_layout_atomic', {
-            p_branches: finalBranches
-          });
-          if (syncError) {
-            console.warn('⚡ [saveToCloud] Advertencia sync_cad_layout_atomic:', syncError.message);
-          } else if (syncData && syncData.success) {
-            console.log(`⚡ [saveToCloud] Estructura CAD sincronizada en Postgres: ${syncData.racks_processed} racks, ${syncData.cells_processed} celdas.`);
+          if (freshState.currentUserRole === 'ADMIN') {
+            const { data: syncData, error: syncError } = await supabase.rpc('sync_cad_layout_atomic', {
+              p_branches: finalBranches
+            });
+            if (syncError) {
+              console.warn('⚡ [saveToCloud] Advertencia sync_cad_layout_atomic:', syncError.message);
+            } else if (syncData && syncData.success) {
+              console.log(`⚡ [saveToCloud] Estructura CAD sincronizada en Postgres: ${syncData.racks_processed} racks, ${syncData.cells_processed} celdas.`);
+            }
           }
+          // Sincronizar cajas y articulos relacionales en cell_inventory
+          await supabase.rpc('sync_layout_state_to_relational', { p_state: payload });
         } catch (syncEx) {
           console.warn('⚡ [saveToCloud] Error sincronizando estructura CAD relacional:', syncEx);
         }
-      }
-      
-      // Update baseline after successful save
-      baselineState = JSON.parse(JSON.stringify({ branches: finalBranches, articles: finalArticles }));
-      lastLoadedUpdatedAt = payload.updated_at;
-      
-      // Broadcast immediately over WebSockets to all other connected clients!
-      try {
-        broadcastCloudSyncNotify();
-        broadcastLayoutUpdate(finalBranches, articlesToSync);
-      } catch (wsErr) {
-        console.warn('⚡ [WebSocket] Broadcast error:', wsErr);
-      }
+        
+        // Update baseline after successful save
+        baselineState = JSON.parse(JSON.stringify({ branches: finalBranches, articles: finalArticles }));
+        lastLoadedUpdatedAt = payload.updated_at;
+        lastSavedTimestamp = Date.now();
+        
+        // Broadcast immediately over WebSockets to all other connected clients!
+        try {
+          broadcastCloudSyncNotify();
+          broadcastLayoutUpdate(finalBranches, articlesToSync);
+        } catch (wsErr) {
+          console.warn('⚡ [WebSocket] Broadcast error:', wsErr);
+        }
 
-      // Also update local store with merged data in case there were cloud changes we integrated
-      set({ 
-        syncStatus: 'saved', 
-        hasPendingLocalChanges: false, 
-        lastSyncError: null,
-        branches: finalBranches, 
-        articles: finalArticles 
-      });
+        // Si mientras este guardado corría el usuario hizo más cambios locales (queuedSaveNeeded),
+        // PRESERVAR esos cambios locales en el store y NO sobreescribirlos con finalBranches.
+        const userEditedWhileSaving = queuedSaveNeeded;
+        const stateToKeep = useStore.getState();
 
-      return { success: true };
-    } catch (e: any) {
-      const errMsg = e?.message || e?.error_description || (typeof e === 'string' ? e : 'Error al conectar con la base de datos');
-      console.error('⚡ [saveToCloud] Fallo definitivo al guardar:', errMsg, e);
-      logger.error('INVENTORY_SYNC', `Fallo definitivo al guardar en base de datos: ${errMsg}`, { syncStatus: 'error' }, e instanceof Error ? e : undefined);
-      set({ syncStatus: 'error', lastSyncError: errMsg });
-      return { success: false, error: errMsg };
-    }
+        set({ 
+          syncStatus: userEditedWhileSaving ? 'idle' : 'saved', 
+          hasPendingLocalChanges: userEditedWhileSaving, 
+          lastSyncError: null,
+          branches: userEditedWhileSaving ? stateToKeep.branches : finalBranches, 
+          articles: userEditedWhileSaving ? stateToKeep.articles : finalArticles 
+        });
+
+        return { success: true };
+      } catch (e: any) {
+        const errMsg = e?.message || e?.error_description || (typeof e === 'string' ? e : 'Error al conectar con la base de datos');
+        const isAuthError = errMsg.includes('permission denied') || 
+                            errMsg.includes('JWT') || 
+                            errMsg.includes('token') || 
+                            e?.code === '42501' || 
+                            e?.status === 401 || 
+                            e?.status === 403;
+
+        console.error('⚡ [saveToCloud] Fallo definitivo al guardar:', errMsg, e);
+        if (isAuthError) {
+          logger.warn('AUTH', `Sesión expirada o sin permisos al guardar: ${errMsg}`);
+        } else {
+          logger.error('INVENTORY_SYNC', `Fallo definitivo al guardar en base de datos: ${errMsg}`, { syncStatus: 'error' }, e instanceof Error ? e : undefined);
+        }
+        set({ syncStatus: 'error', lastSyncError: errMsg });
+        return { success: false, error: errMsg };
+      }
+    })().finally(() => {
+      inFlightSavePromise = null;
+      if (queuedSaveNeeded) {
+        queuedSaveNeeded = false;
+        console.log('⚡ [saveToCloud] Ejecutando guardado encolado para persistir cambios acumulados...');
+        useStore.getState().saveToCloud().catch(err => {
+          console.warn('⚡ [saveToCloud] Error en guardado encolado:', err);
+        });
+      }
+    });
+
+    return inFlightSavePromise;
   },
   loadFromCloud: async (options?: { force?: boolean }): Promise<{ success: boolean; error?: string }> => {
-    // PROTECT LOCAL CHANGES: Never overwrite if user has pending unsaved local edits unless forced
+    // PROTECT LOCAL CHANGES: Never overwrite if user has pending unsaved local edits or saved very recently unless forced
     const current = useStore.getState();
-    if (!options?.force && (current.hasPendingLocalChanges || current.syncStatus === 'saving')) {
-      console.log('⚡ [loadFromCloud] Protegiendo cambios locales pendientes, omitiendo sobreescritura.');
+    const timeSinceLastSave = Date.now() - lastSavedTimestamp;
+    if (!options?.force && (current.hasPendingLocalChanges || current.syncStatus === 'saving' || timeSinceLastSave < 3000)) {
+      console.log('⚡ [loadFromCloud] Protegiendo cambios locales recientes/pendientes, omitiendo sobreescritura.');
       return { success: false, error: 'Hay cambios locales pendientes' };
     }
 
+    set({ isCloudLoading: true });
     try {
       if (!supabase) {
         return { success: false, error: 'Supabase no inicializado' };
+      }
+
+      if (!isSupabaseCloud) {
+        const token = getStoredAuthToken();
+        if (!token) {
+          console.warn('⚡ [loadFromCloud] No hay token de autenticación activo o ha expirado. Omitiendo consulta protegida.');
+          return { success: false, error: 'Sesión expirada o no autenticada' };
+        }
       }
 
       const retryAsync = async <T>(fn: () => Promise<T>, maxRetries = 2, delayMs = 1000): Promise<T> => {
@@ -1803,10 +2213,41 @@ export const useStore = create<WMSStore>()(
 
       let loadedBranches: Branch[] = [];
       let loadedArticles: Article[] = [];
-      let loadedFromRelational = false;
+      const discoveredArticlesMap = new Map<string, Article>();
+      let loadedFromLayoutState = false;
 
-      // 1. Intentar cargar desde el esquema relacional normalizado (solo en backend relacional local)
-      if (!isSupabaseCloud) {
+      // 1. Cargar desde layout_state (fuente de verdad unificada para layout CAD, subdivisiones y cajas)
+      try {
+        const { data: lsData, error: lsError } = await retryAsync(async () => {
+          return await supabase!
+            .from('layout_state')
+            .select('state')
+            .eq('id', 'default-layout')
+            .single();
+        }, 2, 1000);
+
+        if (!lsError && lsData?.state) {
+          const remoteUpdatedAt = lsData.state.updated_at;
+          const currentStore = useStore.getState();
+          if (!options?.force && !currentStore.hasPendingLocalChanges && remoteUpdatedAt && remoteUpdatedAt === lastLoadedUpdatedAt && currentStore.branches.length > 0) {
+            return { success: true };
+          }
+          lastLoadedUpdatedAt = remoteUpdatedAt || null;
+          if (Array.isArray(lsData.state.branches) && lsData.state.branches.length > 0) {
+            loadedBranches = sanitizeBranches(lsData.state.branches);
+            loadedFromLayoutState = true;
+          }
+          loadedArticles = Array.isArray(lsData.state.articles) ? lsData.state.articles : [];
+          if (lsData.state.approvedMultiLocations) {
+            set({ approvedMultiLocations: lsData.state.approvedMultiLocations });
+          }
+        }
+      } catch (lsErr) {
+        console.warn('⚡ [loadFromCloud] Advertencia al leer layout_state:', lsErr);
+      }
+
+      // 2. Si layout_state no tenía branches (ej. instalación limpia), cargar desde tablas relacionales
+      if (!loadedFromLayoutState && !isSupabaseCloud) {
         try {
           const { data: relBranches, error: relError } = await supabase
             .from('branches')
@@ -1821,7 +2262,8 @@ export const useStore = create<WMSStore>()(
                     cells (
                       id, row, col, barcode_location, notes,
                       cell_inventory (
-                        id, article_id, quantity, notes, updated_at
+                        id, article_id, quantity, notes, box_name, box_id, updated_at,
+                        articles ( id, description, category, unit_cost, status )
                       )
                     )
                   )
@@ -1831,7 +2273,8 @@ export const useStore = create<WMSStore>()(
                   cells (
                     id, row, col, barcode_location, notes,
                     cell_inventory (
-                      id, article_id, quantity, notes, updated_at
+                      id, article_id, quantity, notes, box_name, box_id, updated_at,
+                      articles ( id, description, category, unit_cost, status )
                     )
                   )
                 )
@@ -1839,17 +2282,31 @@ export const useStore = create<WMSStore>()(
             `);
 
           if (!relError && Array.isArray(relBranches) && relBranches.length > 0) {
-            console.log('⚡ [loadFromCloud] Cargando datos directamente desde tablas relacionales Postgres.');
+            console.log('⚡ [loadFromCloud] Cargando datos iniciales desde tablas relacionales Postgres.');
             
             const mapCell = (c: any): any => {
               const inv = c.cell_inventory || [];
-              const items = inv.map((it: any) => ({
-                id: it.id,
-                articleId: it.article_id,
-                quantity: Number(it.quantity) || 0,
-                notes: it.notes,
-                registeredAt: it.updated_at
-              }));
+              const items = inv.map((it: any) => {
+                if (it.articles && it.articles.id) {
+                  discoveredArticlesMap.set(it.articles.id.trim().toUpperCase(), {
+                    id: it.articles.id,
+                    description: it.articles.description || it.articles.id,
+                    category: it.articles.category || '',
+                    unitCost: Number(it.articles.unit_cost) || 0,
+                    status: it.articles.status || 'ACTIVE',
+                    stock: {}
+                  });
+                }
+                return {
+                  id: it.id,
+                  articleId: it.article_id,
+                  quantity: Number(it.quantity) || 0,
+                  notes: it.notes,
+                  boxName: it.box_name || undefined,
+                  boxId: it.box_id || undefined,
+                  registeredAt: it.updated_at
+                };
+              });
               const firstItem = items[0];
               return {
                 id: c.id,
@@ -1903,7 +2360,6 @@ export const useStore = create<WMSStore>()(
                   };
                 });
 
-                // Racks directos de habitación: EXCLUIR los que pertenecen a un área
                 const roomRacks = (r.racks || [])
                   .filter((rk: any) => !areaRackIds.has(rk.id))
                   .map(mapRack);
@@ -1924,116 +2380,154 @@ export const useStore = create<WMSStore>()(
               })
             }));
             loadedBranches = sanitizeBranches(loadedBranches);
-
-            loadedFromRelational = true;
           }
         } catch (relEx) {
-          console.warn('⚡ [loadFromCloud] Tablas relacionales no disponibles aún, usando fallback JSON:', relEx);
+          console.warn('⚡ [loadFromCloud] Error al cargar tablas relacionales:', relEx);
         }
       }
 
-      // 2. Cargar desde layout_state (primario en Supabase Cloud / réplica unificada)
-      if (!loadedFromRelational) {
-        const { data, error } = await retryAsync(async () => {
-          return await supabase!
-            .from('layout_state')
-            .select('state')
-            .eq('id', 'default-layout')
-            .single();
-        }, 2, 1000);
-
-        if (error && error.code !== 'PGRST116') throw error;
-        if (data && data.state) {
-          const remoteUpdatedAt = data.state.updated_at;
-          const currentStore = useStore.getState();
-          if (!options?.force && !currentStore.hasPendingLocalChanges && remoteUpdatedAt && remoteUpdatedAt === lastLoadedUpdatedAt && currentStore.branches.length > 0) {
-            return { success: true };
-          }
-          lastLoadedUpdatedAt = remoteUpdatedAt || null;
-          loadedBranches = sanitizeBranches(data.state.branches || []);
-          loadedArticles = data.state.articles || [];
-          if (data.state.approvedMultiLocations) {
-            set({ approvedMultiLocations: data.state.approvedMultiLocations });
-          }
-        }
-      } else {
+      // 3. Sincronizar existencias relacionales y descripciones frescas desde PostgreSQL
+      if (!isSupabaseCloud && loadedBranches.length > 0) {
         try {
-          const { data: lsData } = await supabase!
-            .from('layout_state')
-            .select('state')
-            .eq('id', 'default-layout')
-            .single();
-          if (lsData?.state?.approvedMultiLocations) {
-            set({ approvedMultiLocations: lsData.state.approvedMultiLocations });
+          const { data: placedData } = await supabase!.rpc('get_placed_articles');
+          if (Array.isArray(placedData) && placedData.length > 0) {
+            for (const pa of placedData) {
+              if (pa && pa.id) {
+                const cleanId = pa.id.trim().toUpperCase();
+                discoveredArticlesMap.set(cleanId, {
+                  id: pa.id,
+                  description: pa.description || pa.id,
+                  category: pa.category || '',
+                  unitCost: Number(pa.unitCost) || 0,
+                  status: pa.status || 'ACTIVE',
+                  stock: pa.stock || {}
+                });
+              }
+            }
           }
-        } catch { /* fallback to local approvedMultiLocations */ }
+          if (discoveredArticlesMap.size > 0) {
+            const combined = [...loadedArticles];
+            discoveredArticlesMap.forEach((art, id) => {
+              const existingIdx = combined.findIndex(a => a.id.trim().toUpperCase() === id);
+              if (existingIdx >= 0) {
+                combined[existingIdx] = {
+                  ...combined[existingIdx],
+                  ...art,
+                  description: art.description && art.description !== '-' ? art.description : combined[existingIdx].description
+                };
+              } else {
+                combined.push(art);
+              }
+            });
+            loadedArticles = combined;
+          }
+        } catch (placedErr) {
+          console.warn('⚡ [loadFromCloud] Error en get_placed_articles:', placedErr);
+        }
+      }
+
+      // 4. Superponer celdas e inventario fresco relacional desde PostgreSQL (fuente de verdad atómica)
+      if (supabase && loadedBranches.length > 0) {
+        try {
+          const { data: cellsData, error: cellsError } = await supabase.rpc('get_warehouse_cells');
+          if (!cellsError && Array.isArray(cellsData) && cellsData.length > 0) {
+            const cellsByRack = new Map<string, Map<string, any>>();
+            for (const c of cellsData) {
+              if (!cellsByRack.has(c.rackId)) {
+                cellsByRack.set(c.rackId, new Map());
+              }
+              cellsByRack.get(c.rackId)!.set(`${c.row}-${c.col}`, c);
+            }
+
+            for (const b of loadedBranches) {
+              for (const r of b.rooms) {
+                const updateRkCells = (rk: Rack) => {
+                  const rackCellsMap = cellsByRack.get(rk.id);
+                  if (!rackCellsMap) return;
+                  if (!rk.cells) rk.cells = [];
+                  for (let rIdx = 0; rIdx < rk.rows; rIdx++) {
+                    for (let cIdx = 0; cIdx < rk.cols; cIdx++) {
+                      const liveCell = rackCellsMap.get(`${rIdx}-${cIdx}`);
+                      if (liveCell) {
+                        let cell = rk.cells.find(c => c.row === rIdx && c.col === cIdx);
+                        if (!cell) {
+                          cell = { id: liveCell.id, row: rIdx, col: cIdx, articleId: null, quantity: 0, items: [] };
+                          rk.cells.push(cell);
+                        }
+                        cell.subdivisions = liveCell.subdivisions ?? cell.subdivisions ?? 1;
+                        cell.splitType = liveCell.splitType ?? cell.splitType ?? 'none';
+                        cell.disabled = liveCell.disabled ?? cell.disabled ?? false;
+                        cell.colSpan = liveCell.colSpan ?? cell.colSpan ?? 1;
+                        cell.rowSpan = liveCell.rowSpan ?? cell.rowSpan ?? 1;
+                        if (Array.isArray(liveCell.items)) {
+                          cell.items = liveCell.items;
+                          if (liveCell.items.length > 0) {
+                            cell.articleId = liveCell.items[0].articleId;
+                            cell.quantity = liveCell.items[0].quantity;
+                            cell.registeredAt = liveCell.items[0].registeredAt;
+                          } else {
+                            cell.articleId = null;
+                            cell.quantity = 0;
+                          }
+                        }
+                      }
+                    }
+                  }
+                };
+                (r.racks || []).forEach(updateRkCells);
+                (r.areas || []).forEach(a => (a.racks || []).forEach(updateRkCells));
+              }
+            }
+            console.log(`⚡ [loadFromCloud] Superpuestas ${cellsData.length} celdas relacionales con subdivisiones e inventario fresco.`);
+          }
+        } catch (overlayErr) {
+          console.warn('⚡ [loadFromCloud] Advertencia get_warehouse_cells overlay:', overlayErr);
+        }
       }
 
       if (loadedBranches.length > 0 || loadedArticles.length > 0) {
         let currentArticles = useStore.getState().articles;
-        
-        if (currentArticles.length < 50000) {
-          // Load master catalog if memory was empty or partial
-          try {
-            let res: Response | null = null;
-            const bust = Date.now();
-            for (const p of [`/catalog.json?v=${bust}`, `./catalog.json?v=${bust}`, `catalog.json?v=${bust}`]) {
-              try {
-                const r = await fetch(p, { cache: 'no-cache' });
-                if (r.ok) { res = r; break; }
-              } catch { /* next */ }
+
+        // Combinar artículos existentes en memoria con artículos descubiertos de Postgres
+        const mergedArticlesMap = new Map<string, Article>();
+        for (const art of currentArticles) {
+          if (art && art.id) mergedArticlesMap.set(art.id.trim().toUpperCase(), art);
+        }
+        for (const art of loadedArticles) {
+          if (art && art.id) {
+            const cleanId = art.id.trim().toUpperCase();
+            const existing = mergedArticlesMap.get(cleanId);
+            if (existing) {
+              mergedArticlesMap.set(cleanId, {
+                ...existing,
+                ...art,
+                description: (art.description && art.description !== '-' && art.description !== art.id)
+                  ? art.description
+                  : (existing.description && existing.description !== '-' && existing.description !== existing.id ? existing.description : art.description),
+                stock: { ...(existing.stock || {}), ...(art.stock || {}) },
+                status: art.status || existing.status || 'ACTIVE'
+              });
+            } else {
+              mergedArticlesMap.set(cleanId, art);
             }
-            if (res && res.ok) {
-              const catalogData: Article[] = await res.json();
-              if (currentArticles.length === 0) {
-                currentArticles = catalogData;
-              } else {
-                const currMap = new Map(currentArticles.map(a => [a.id.trim().toUpperCase(), a]));
-                currentArticles = catalogData.map(art => {
-                  const existing = currMap.get(art.id.trim().toUpperCase());
-                  if (existing) {
-                    return {
-                      ...art,
-                      stock: (existing.stock && Object.keys(existing.stock).length > 0) ? { ...(art.stock || {}), ...existing.stock } : art.stock,
-                      status: existing.status || art.status,
-                    };
-                  }
-                  return art;
-                });
-              }
-            }
-          } catch (err) {
-            console.warn('Fallback loadCatalog in loadFromCloud error:', err);
           }
         }
 
-        const cloudMap = new Map(loadedArticles.map((a: Article) => [a.id.trim().toUpperCase(), a]));
-        const finalArticles = currentArticles.map(art => {
-          const cloudItem = cloudMap.get(art.id.trim().toUpperCase());
-          if (cloudItem) {
-            return {
-              ...art,
-              description: art.description && art.description !== '-' ? art.description : cloudItem.description,
-              stock: Object.keys(cloudItem.stock || {}).length > 0 ? { ...(art.stock || {}), ...cloudItem.stock } : art.stock,
-              status: cloudItem.status || art.status,
-            };
-          }
-          return art;
-        });
+        const finalArticles = Array.from(mergedArticlesMap.values());
         
         const currentBranches = useStore.getState().branches;
         const currentHasPending = useStore.getState().hasPendingLocalChanges;
 
         let finalBranchesToSet = sanitizeBranches(loadedBranches);
 
-        // PROTECT LOCAL CHANGES: If current local branches have edits not yet in cloud, merge them!
-        if (currentBranches && currentBranches.length > 0 && !options?.force) {
-          const baseline = baselineState?.branches || loadedBranches;
+        // PROTECT LOCAL CHANGES: Only merge if user truly had pending local edits AND there is an active baseline in memory!
+        if (currentBranches && currentBranches.length > 0 && !options?.force && currentHasPending && baselineState?.branches) {
+          const baseline = baselineState.branches;
           // Merge local modifications against loaded branches
           const merged = sanitizeBranches(threeWayMerge(baseline, loadedBranches, currentBranches));
           
           const hasLocalDifference = JSON.stringify(merged) !== JSON.stringify(loadedBranches);
-          if (hasLocalDifference || currentHasPending) {
+          if (hasLocalDifference) {
             console.log('⚡ [loadFromCloud] Detectadas modificaciones locales no guardadas en la nube. Protegiendo datos y programando guardado automático.');
             finalBranchesToSet = merged;
             // Schedule auto-save so these local changes are committed to cloud
@@ -2041,12 +2535,12 @@ export const useStore = create<WMSStore>()(
           }
         }
 
-        baselineState = JSON.parse(JSON.stringify({ branches: loadedBranches, articles: finalArticles }));
+        baselineState = JSON.parse(JSON.stringify({ branches: finalBranchesToSet, articles: finalArticles }));
         
         set({ 
           branches: finalBranchesToSet,
           articles: finalArticles,
-          hasPendingLocalChanges: (JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches)),
+          hasPendingLocalChanges: Boolean(currentHasPending && baselineState?.branches && (JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches))),
           lastSyncError: null
         });
         return { success: true };
@@ -2054,14 +2548,53 @@ export const useStore = create<WMSStore>()(
       return { success: true };
     } catch (e: any) {
       const errMsg = e?.message || 'Error al conectar con la base de datos';
+      const isAuthError = errMsg.includes('permission denied') || 
+                          errMsg.includes('JWT') || 
+                          errMsg.includes('token') || 
+                          e?.code === '42501' || 
+                          e?.status === 401 || 
+                          e?.status === 403;
+
       console.error('[loadFromCloud] Error:', errMsg, e);
-      logger.error('INVENTORY_LOAD', `Error cargando layout/catálogo de la base de datos: ${errMsg}`, {}, e instanceof Error ? e : undefined);
+      if (isAuthError) {
+        logger.warn('AUTH', `Sesión no autenticada o expirada al sincronizar: ${errMsg}`);
+      } else {
+        logger.error('INVENTORY_LOAD', `Error cargando layout/catálogo de la base de datos: ${errMsg}`, {}, e instanceof Error ? e : undefined);
+      }
       set({ lastSyncError: errMsg });
       return { success: false, error: errMsg };
+    } finally {
+      set({ isCloudLoading: false });
     }
   },
   loadCatalog: async () => {
     try {
+      // 1. Carga instantánea de artículos ubicados en almacén desde PostgreSQL (<50ms)
+      if (supabase) {
+        try {
+          const { data: placed } = await supabase.rpc('get_placed_articles');
+          if (Array.isArray(placed) && placed.length > 0) {
+            const current = useStore.getState().articles;
+            const currentMap = new Map(current.map(a => [a.id.trim().toUpperCase(), a]));
+            placed.forEach((p: Article) => {
+              const ex = currentMap.get(p.id.trim().toUpperCase());
+              if (ex) {
+                currentMap.set(p.id.trim().toUpperCase(), {
+                  ...ex,
+                  ...p,
+                  description: (p.description && p.description !== '-' && p.description !== p.id) ? p.description : ex.description
+                });
+              } else {
+                currentMap.set(p.id.trim().toUpperCase(), p);
+              }
+            });
+            set({ articles: Array.from(currentMap.values()) });
+          }
+        } catch (placedErr) {
+          console.warn('⚡ [loadCatalog] Error inicial cargando get_placed_articles:', placedErr);
+        }
+      }
+
       let res: Response | null = null;
       const bust = Date.now();
       for (const p of [`/catalog.json?v=${bust}`, `./catalog.json?v=${bust}`, `catalog.json?v=${bust}`]) {
@@ -2154,7 +2687,6 @@ export const useStore = create<WMSStore>()(
     },
     partialize: (state) => ({
       branches: state.branches,
-      hasPendingLocalChanges: state.hasPendingLocalChanges,
       activeBranchId: state.activeBranchId,
       activeRoomId: state.activeRoomId,
       activeRackId: state.activeRackId,

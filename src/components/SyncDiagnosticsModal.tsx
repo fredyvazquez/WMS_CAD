@@ -22,6 +22,7 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
     branches,
     articles,
     syncStatus,
+    isCloudLoading,
     lastSyncError,
     hasPendingLocalChanges,
     offlineQueueCount,
@@ -174,7 +175,8 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   const catalogLoadedPercent = Math.min(100, Math.round((articles.length / 24840) * 100)) || 100;
   
   const isWsConnected = telemetry.state === 'CONNECTED';
-  const isPending = hasPendingLocalChanges || offlineQueueCount > 0 || syncStatus === 'saving';
+  const isSyncInProgress = syncStatus === 'saving' || isCloudLoading;
+  const isPending = hasPendingLocalChanges || offlineQueueCount > 0 || isSyncInProgress;
   
   let syncScore = 100;
   if (!isWsConnected) syncScore -= 25;
@@ -196,7 +198,9 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/90">
           <div className="flex items-center gap-3">
             <div className={`p-2.5 rounded-xl flex items-center justify-center ${
-              !isPending && isWsConnected
+              isSyncInProgress
+                ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
+                : !isPending && isWsConnected
                 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                 : isPending
                 ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
@@ -210,13 +214,21 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   Centro de Diagnóstico y Estado del Sistema
                 </h2>
                 <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                  !isPending && isWsConnected
+                  isSyncInProgress
+                    ? 'bg-blue-500/15 text-blue-300 border-blue-500/30 animate-pulse'
+                    : !isPending && isWsConnected
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                     : isPending
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 animate-pulse'
                     : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                 }`}>
-                  {!isPending && isWsConnected ? 'Al día 100%' : isPending ? 'Cambios Pendientes' : 'Desconectado'}
+                  {isSyncInProgress 
+                    ? 'Sincronizando...' 
+                    : !isPending && isWsConnected 
+                    ? 'Al día 100%' 
+                    : isPending 
+                    ? 'Cambios Pendientes' 
+                    : 'Desconectado'}
                 </span>
               </div>
               <p className="text-xs text-slate-400">
@@ -416,7 +428,11 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   </div>
                   <div className="space-y-1 flex-1">
                     <h4 className="text-sm font-bold text-white">
-                      {isPending ? '¿Por qué aparece el estado como "Pendiente"?' : 'Estado Actual: 100% Sincronizado'}
+                      {isSyncInProgress
+                        ? 'Sincronizando con PostgreSQL...'
+                        : isPending 
+                        ? '¿Por qué aparece el estado como "Pendiente"?' 
+                        : 'Estado Actual: 100% Sincronizado'}
                     </h4>
                     
                     {isPending ? (
@@ -425,7 +441,7 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                           <div className="flex items-center gap-2">
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                             <span>
-                              Hay <strong className="text-amber-300 font-bold">{modifiedRacks.length} rack(s)</strong> con cambios de posición, dimensiones o celdas en la memoria local aún no guardados en PostgreSQL.
+                              Hay <strong className="text-amber-300 font-bold">{modifiedRacks.length} rack(s)</strong> con cambios de posición, dimensiones o estructura CAD en memoria aún no guardados en PostgreSQL.
                             </span>
                           </div>
                         )}
@@ -595,9 +611,21 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                                 ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
                                 : rk.changeType === 'ADDED'
                                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : rk.changeType === 'METADATA_SYNC'
+                                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
+                                : rk.changeType === 'CELLS_MODIFIED'
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : 'bg-slate-500/20 text-slate-300 border border-slate-500/30'
                             }`}>
-                              {rk.changeType === 'MOVED' ? 'Posición' : rk.changeType === 'ADDED' ? 'Nuevo' : 'Propiedades'}
+                              {rk.changeType === 'MOVED' 
+                                ? 'Posición' 
+                                : rk.changeType === 'ADDED' 
+                                ? 'Nuevo' 
+                                : rk.changeType === 'METADATA_SYNC'
+                                ? 'Plano / CAD'
+                                : rk.changeType === 'CELLS_MODIFIED'
+                                ? 'Stock / Celda'
+                                : 'Propiedades'}
                             </span>
                           </div>
                           <div className="text-slate-400 text-[11px] mt-0.5">
@@ -1036,7 +1064,7 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
               {isWsConnected ? 'WebSocket conectado' : 'WebSocket desconectado'}
             </span>
             <span className="text-slate-600">•</span>
-            <span>Versión v1.2.8</span>
+            <span>Versión v1.3.0</span>
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
