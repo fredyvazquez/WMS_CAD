@@ -438,6 +438,26 @@ export interface PendingRackDiff {
   details: string;
 }
 
+export interface PendingCellDiff {
+  rackId: string;
+  rackName: string;
+  branchName: string;
+  roomName: string;
+  areaName?: string;
+  row: number;
+  col: number;
+  barcodeLocation?: string;
+  articleId: string;
+  articleDescription?: string;
+  previousQty: number;
+  newQty: number;
+  diffQty: number;
+  changeType: 'QTY_CHANGED' | 'ITEM_ADDED' | 'ITEM_REMOVED' | 'SUBDIVIDED_BOX';
+  boxName?: string;
+  subSlot?: string;
+  details: string;
+}
+
 export interface PendingSyncAnalysis {
   hasPendingLocalChanges: boolean;
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
@@ -445,6 +465,7 @@ export interface PendingSyncAnalysis {
   lastSyncError: string | null;
   lastLoadedUpdatedAt: string | null;
   modifiedRacks: PendingRackDiff[];
+  pendingCellDiffs?: PendingCellDiff[];
   offlineTxCount: number;
   offlineTransactions: any[];
   isIdenticalToBaseline: boolean;

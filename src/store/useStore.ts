@@ -433,9 +433,17 @@ export const useStore = create<WMSStore>()(
     }
 
     const modifiedRacks: import('../types').PendingRackDiff[] = [];
+    const pendingCellDiffs: import('../types').PendingCellDiff[] = [];
     let totalRacksCount = 0;
     let totalCellsCount = 0;
     const currentRackIds = new Set<string>();
+
+    const articleDescMap = new Map<string, string>();
+    for (const art of state.articles) {
+      if (art && art.id) {
+        articleDescMap.set(art.id.trim().toUpperCase(), art.description || '');
+      }
+    }
 
     const normalizeCellForComparison = (c: any) => {
       const normItems = (c.items || []).map((it: any) => ({
@@ -455,6 +463,115 @@ export const useStore = create<WMSStore>()(
         notes: (c.notes || '').trim(),
         items: normItems
       };
+    };
+
+    const extractCellDiffs = (
+      rk: Rack,
+      branchName: string,
+      roomName: string,
+      areaName?: string,
+      baseCells: any[] = [],
+      currCells: any[] = []
+    ) => {
+      const normBase = baseCells.map(normalizeCellForComparison);
+      const normCurr = currCells.map(normalizeCellForComparison);
+      const baseMap = new Map(normBase.map(c => [`${c.row}_${c.col}`, c]));
+
+      for (const curr of normCurr) {
+        const key = `${curr.row}_${curr.col}`;
+        const base = baseMap.get(key);
+
+        const currItems = curr.items && curr.items.length > 0
+          ? curr.items
+          : (curr.articleId ? [{ articleId: curr.articleId, quantity: curr.quantity, boxName: '', subSlot: '' }] : []);
+
+        const baseItems = base
+          ? (base.items && base.items.length > 0
+              ? base.items
+              : (base.articleId ? [{ articleId: base.articleId, quantity: base.quantity, boxName: '', subSlot: '' }] : []))
+          : [];
+
+        const baseItemMap = new Map<string, any>();
+        baseItems.forEach((bi: any) => {
+          const itemKey = `${bi.articleId}__${bi.boxName || ''}__${bi.subSlot || ''}`;
+          baseItemMap.set(itemKey, bi);
+        });
+
+        const currItemMap = new Map<string, any>();
+        currItems.forEach((ci: any) => {
+          const itemKey = `${ci.articleId}__${ci.boxName || ''}__${ci.subSlot || ''}`;
+          currItemMap.set(itemKey, ci);
+
+          const baseMatch = baseItemMap.get(itemKey);
+          if (!baseMatch) {
+            pendingCellDiffs.push({
+              rackId: rk.id,
+              rackName: rk.name,
+              branchName,
+              roomName,
+              areaName,
+              row: curr.row,
+              col: curr.col,
+              barcodeLocation: curr.barcode_location,
+              articleId: ci.articleId,
+              articleDescription: articleDescMap.get(ci.articleId),
+              previousQty: 0,
+              newQty: ci.quantity,
+              diffQty: ci.quantity,
+              changeType: 'ITEM_ADDED',
+              boxName: ci.boxName,
+              subSlot: ci.subSlot,
+              details: `Nuevo artículo asignado (+${ci.quantity} pzas)`
+            });
+          } else if (baseMatch.quantity !== ci.quantity) {
+            const diff = ci.quantity - baseMatch.quantity;
+            pendingCellDiffs.push({
+              rackId: rk.id,
+              rackName: rk.name,
+              branchName,
+              roomName,
+              areaName,
+              row: curr.row,
+              col: curr.col,
+              barcodeLocation: curr.barcode_location,
+              articleId: ci.articleId,
+              articleDescription: articleDescMap.get(ci.articleId),
+              previousQty: baseMatch.quantity,
+              newQty: ci.quantity,
+              diffQty: diff,
+              changeType: 'QTY_CHANGED',
+              boxName: ci.boxName,
+              subSlot: ci.subSlot,
+              details: `Cantidad modificada: ${baseMatch.quantity} → ${ci.quantity} (${diff > 0 ? `+${diff}` : diff} pzas)`
+            });
+          }
+        });
+
+        baseItems.forEach((bi: any) => {
+          const itemKey = `${bi.articleId}__${bi.boxName || ''}__${bi.subSlot || ''}`;
+          if (!currItemMap.has(itemKey)) {
+            pendingCellDiffs.push({
+              rackId: rk.id,
+              rackName: rk.name,
+              branchName,
+              roomName,
+              areaName,
+              row: curr.row,
+              col: curr.col,
+              barcodeLocation: curr.barcode_location,
+              articleId: bi.articleId,
+              articleDescription: articleDescMap.get(bi.articleId),
+              previousQty: bi.quantity,
+              newQty: 0,
+              diffQty: -bi.quantity,
+              changeType: 'ITEM_REMOVED',
+              boxName: bi.boxName,
+              subSlot: bi.subSlot,
+              details: `Artículo retirado de la celda (-${bi.quantity} pzas)`
+            });
+          }
+        });
+      }
     };
 
     const compareRackCells = (baseCells: any[] = [], currCells: any[] = []): { areEqual: boolean; changeType: 'CELLS_MODIFIED' | 'METADATA_SYNC'; details: string } => {
@@ -550,6 +667,8 @@ export const useStore = create<WMSStore>()(
               changeType: 'ADDED',
               details: `Nuevo rack añadido en (${Math.round(rk.x)}, ${Math.round(rk.y)})`
             });
+            // Also extract new cell items for newly added rack
+            extractCellDiffs(rk, b.name, rm.name, areaName, [], rk.cells || []);
           } else {
             const baseRk = base.rack;
             const posChanged = Math.round(baseRk.x) !== Math.round(rk.x) || 
@@ -589,6 +708,8 @@ export const useStore = create<WMSStore>()(
                 });
               }
             }
+            // Always extract granular cell item diffs for existing rack
+            extractCellDiffs(rk, b.name, rm.name, areaName, baseRk.cells || [], rk.cells || []);
           }
         };
 
@@ -619,7 +740,7 @@ export const useStore = create<WMSStore>()(
 
     const offlineTransactions = getPendingOfflineQueue();
     const offlineTxCount = offlineTransactions.length;
-    const isIdenticalToBaseline = modifiedRacks.length === 0 && offlineTxCount === 0;
+    const isIdenticalToBaseline = modifiedRacks.length === 0 && offlineTxCount === 0 && pendingCellDiffs.length === 0;
 
     return {
       hasPendingLocalChanges: state.hasPendingLocalChanges,
@@ -628,6 +749,7 @@ export const useStore = create<WMSStore>()(
       lastSyncError: state.lastSyncError,
       lastLoadedUpdatedAt,
       modifiedRacks,
+      pendingCellDiffs,
       offlineTxCount,
       offlineTransactions,
       isIdenticalToBaseline,

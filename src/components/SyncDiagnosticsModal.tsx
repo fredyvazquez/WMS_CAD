@@ -1,15 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, Activity, Radio, Database, CloudUpload, RotateCcw, 
   CheckCircle2, AlertTriangle, HardDrive, 
   Layers, Package, ArrowUpRight, RefreshCw, 
   ShieldCheck, Server, AlertCircle, Check, Info,
-  Terminal, Bug, Download, Smartphone
+  Terminal, Bug, Download, Smartphone,
+  Search, Camera, Image as ImageIcon
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { getRealtimeTelemetry, initRealtimeSync, disconnectRealtimeSync } from '../lib/realtime';
 import { checkRealConnectivity } from '../utils/offlineQueue';
-import type { PendingSyncAnalysis, SystemLog, LogLevel } from '../types';
+import { idbGetAllArticleMetadata } from '../lib/idbStorage';
+import { syncLocalMetadataToCloud } from '../utils/articleMetadataDb';
+import type { PendingSyncAnalysis, SystemLog, LogLevel, ArticleMetadata } from '../types';
 import { logger } from '../lib/logger';
 
 interface SyncDiagnosticsModalProps {
@@ -44,6 +47,9 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
   const [logLevelFilter, setLogLevelFilter] = useState<'ALL' | LogLevel>('ALL');
+  const [localPhotos, setLocalPhotos] = useState<ArticleMetadata[]>([]);
+  const [changesFilter, setChangesFilter] = useState<'ALL' | 'CELLS' | 'RACKS' | 'PHOTOS' | 'QUEUE'>('ALL');
+  const [changesSearch, setChangesSearch] = useState('');
 
   // Suscribirse al logger central para inspección en tiempo real
   useEffect(() => {
@@ -68,14 +74,22 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
     return () => clearInterval(interval);
   }, [isOpen, getPendingDiffDetails]);
 
-  // Medir latencia HTTP inicial
+  // Cargar fotos y metadatos locales desde IndexedDB
+  const refreshLocalPhotos = async () => {
+    try {
+      const meta = await idbGetAllArticleMetadata();
+      setLocalPhotos((meta || []).filter(m => Boolean((m.images && m.images.length > 0) || m.notes || m.physical_audit?.notes)));
+    } catch (e) {
+      console.warn('Error al leer fotos locales de IndexedDB:', e);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       measureHttpPing();
+      refreshLocalPhotos();
     }
   }, [isOpen]);
-
-  if (!isOpen) return null;
 
   const measureHttpPing = async () => {
     setIsPinging(true);
@@ -95,15 +109,17 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
     setIsSyncing(true);
     setActionFeedback(null);
     try {
+      const photosSynced = await syncLocalMetadataToCloud();
       const queueRes = await flushOfflineQueueNow();
       const cloudRes = await saveToCloud();
       if (cloudRes.success) {
         setActionFeedback({
           type: 'success',
-          message: `¡Sincronización completada con éxito! ${queueRes.processed > 0 ? `(${queueRes.processed} transacciones offline enviadas)` : ''}`
+          message: `¡Sincronización completada! ${queueRes.processed > 0 ? `(${queueRes.processed} transacciones) ` : ''}${photosSynced > 0 ? `(${photosSynced} fotos) ` : ''}Datos guardados en PostgreSQL.`
         });
         setAnalysis(getPendingDiffDetails());
         setTelemetry(getRealtimeTelemetry());
+        await refreshLocalPhotos();
       } else {
         setActionFeedback({
           type: 'error',
@@ -118,6 +134,36 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
     } finally {
       setIsSyncing(false);
     }
+  };
+
+  const handleExportPendingJson = () => {
+    const payload = {
+      exportDate: new Date().toISOString(),
+      summary: {
+        totalRacksModified: modifiedRacks.length,
+        totalCellDiffs: pendingCellDiffs.length,
+        totalOfflineTransactions: offlineTxs.length,
+        totalLocalPhotos: localPhotos.length
+      },
+      pendingCellDiffs,
+      modifiedRacks,
+      offlineTransactions: offlineTxs,
+      localPhotos: localPhotos.map(p => ({
+        article_id: p.article_id,
+        photosCount: p.images?.length || 0,
+        notes: p.notes || p.physical_audit?.notes,
+        updated_at: p.updated_at
+      }))
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cambios_pendientes_wms_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '_')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleForceReload = async () => {
@@ -174,19 +220,67 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   // Cálculo de porcentaje de carga/sincronización
   const catalogLoadedPercent = Math.min(100, Math.round((articles.length / 24840) * 100)) || 100;
   
+  const modifiedRacks = analysis?.modifiedRacks || [];
+  const pendingCellDiffs = analysis?.pendingCellDiffs || [];
+  const offlineTxs = analysis?.offlineTransactions || [];
+  const totalPendingChanges = modifiedRacks.length + offlineTxs.length + pendingCellDiffs.length + localPhotos.length;
+
   const isWsConnected = telemetry.state === 'CONNECTED';
   const isSyncInProgress = syncStatus === 'saving' || isCloudLoading;
-  const isPending = hasPendingLocalChanges || offlineQueueCount > 0 || isSyncInProgress;
+  const isPending = hasPendingLocalChanges || offlineQueueCount > 0 || totalPendingChanges > 0 || isSyncInProgress;
   
   let syncScore = 100;
   if (!isWsConnected) syncScore -= 25;
-  if (hasPendingLocalChanges) syncScore -= 20;
+  if (hasPendingLocalChanges || totalPendingChanges > 0) syncScore -= 20;
   if (offlineQueueCount > 0) syncScore -= 20;
   if (syncStatus === 'error') syncScore -= 35;
   syncScore = Math.max(0, syncScore);
 
-  const modifiedRacks = analysis?.modifiedRacks || [];
-  const offlineTxs = analysis?.offlineTransactions || [];
+  const qLower = changesSearch.trim().toLowerCase();
+
+  const filteredCellDiffs = useMemo(() => {
+    if (!qLower) return pendingCellDiffs;
+    return pendingCellDiffs.filter(c => 
+      c.articleId.toLowerCase().includes(qLower) ||
+      (c.articleDescription && c.articleDescription.toLowerCase().includes(qLower)) ||
+      c.rackName.toLowerCase().includes(qLower) ||
+      (c.barcodeLocation && c.barcodeLocation.toLowerCase().includes(qLower)) ||
+      c.roomName.toLowerCase().includes(qLower) ||
+      c.branchName.toLowerCase().includes(qLower)
+    );
+  }, [pendingCellDiffs, qLower]);
+
+  const filteredRacks = useMemo(() => {
+    if (!qLower) return modifiedRacks;
+    return modifiedRacks.filter(r => 
+      r.name.toLowerCase().includes(qLower) ||
+      r.id.toLowerCase().includes(qLower) ||
+      r.branchName.toLowerCase().includes(qLower) ||
+      r.roomName.toLowerCase().includes(qLower) ||
+      r.details.toLowerCase().includes(qLower)
+    );
+  }, [modifiedRacks, qLower]);
+
+  const filteredPhotos = useMemo(() => {
+    if (!qLower) return localPhotos;
+    return localPhotos.filter(p => 
+      p.article_id.toLowerCase().includes(qLower) ||
+      (p.notes && p.notes.toLowerCase().includes(qLower)) ||
+      (p.physical_audit?.notes && p.physical_audit.notes.toLowerCase().includes(qLower))
+    );
+  }, [localPhotos, qLower]);
+
+  const filteredOfflineTxs = useMemo(() => {
+    if (!qLower) return offlineTxs;
+    return offlineTxs.filter(t => 
+      (t.articleId && t.articleId.toLowerCase().includes(qLower)) ||
+      (t.cellId && t.cellId.toLowerCase().includes(qLower)) ||
+      (t.notes && t.notes.toLowerCase().includes(qLower)) ||
+      (t.transactionType && t.transactionType.toLowerCase().includes(qLower))
+    );
+  }, [offlineTxs, qLower]);
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
@@ -268,9 +362,9 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
           >
             <Layers size={14} />
             Cambios Pendientes
-            {(modifiedRacks.length > 0 || offlineQueueCount > 0) && (
+            {totalPendingChanges > 0 && (
               <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-slate-950 font-bold">
-                {modifiedRacks.length + offlineQueueCount}
+                {totalPendingChanges}
               </span>
             )}
           </button>
@@ -466,11 +560,29 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                     
                     {isPending ? (
                       <div className="text-xs text-slate-300 space-y-2">
+                        {pendingCellDiffs.length > 0 && (
+                          <div className="flex items-center gap-2">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                            <span>
+                              Hay <strong className="text-amber-300 font-bold">{pendingCellDiffs.length} artículo(s) y cantidades en celdas</strong> modificados en memoria pendientes de guardar en PostgreSQL.
+                            </span>
+                          </div>
+                        )}
+
                         {modifiedRacks.length > 0 && (
                           <div className="flex items-center gap-2">
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                             <span>
                               Hay <strong className="text-amber-300 font-bold">{modifiedRacks.length} rack(s)</strong> con cambios de posición, dimensiones o estructura CAD en memoria aún no guardados en PostgreSQL.
+                            </span>
+                          </div>
+                        )}
+
+                        {localPhotos.length > 0 && (
+                          <div className="flex items-center gap-2">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                            <span>
+                              Hay <strong className="text-amber-300 font-bold">{localPhotos.length} foto(s) y fichas locales</strong> en IndexedDB pendientes de sincronizar con el servidor.
                             </span>
                           </div>
                         )}
@@ -484,7 +596,7 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                           </div>
                         )}
 
-                        {modifiedRacks.length === 0 && offlineQueueCount === 0 && (
+                        {modifiedRacks.length === 0 && offlineQueueCount === 0 && pendingCellDiffs.length === 0 && localPhotos.length === 0 && (
                           <div className="flex items-start gap-2 text-slate-300">
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-400 mt-1" />
                             <span>
@@ -514,6 +626,15 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
 
                     {/* Botones de acción rápida dentro de la tarjeta */}
                     <div className="flex flex-wrap items-center gap-2 pt-2 mt-2 border-t border-slate-700/50">
+                      {totalPendingChanges > 0 && (
+                        <button
+                          onClick={() => setActiveTab('changes')}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold text-xs flex items-center gap-1.5 transition-all border border-amber-500/40"
+                        >
+                          <Layers size={13} />
+                          Ver {totalPendingChanges} cambios pendientes →
+                        </button>
+                      )}
                       {isPending && (
                         <button
                           onClick={handleSyncNow}
@@ -601,38 +722,268 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
           {/* TAB 2: DETALLE DE CAMBIOS PENDIENTES */}
           {activeTab === 'changes' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Layers size={16} className="text-amber-400" />
-                  Desglose de Modificaciones Locales
-                </h3>
-                <span className="text-xs text-slate-400">
-                  {modifiedRacks.length} racks / {offlineTxs.length} transacciones
-                </span>
-              </div>
-
-              {/* Racks modificados */}
-              <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl overflow-hidden">
-                <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-300 flex items-center justify-between">
-                  <span>Modificaciones en Racks del Plano CAD</span>
-                  <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-300 text-[11px]">
-                    {modifiedRacks.length}
-                  </span>
+              {/* Encabezado y Acciones de la Pestaña */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-800/80 p-3.5 rounded-xl border border-slate-700/80 shadow-xs">
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Layers size={16} className="text-amber-400" />
+                    Cambios Pendientes por Aplicar
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {totalPendingChanges > 0
+                      ? `${totalPendingChanges} modificación(es) en memoria local listas para consolidar en la base de datos.`
+                      : 'Todo sincronizado. No hay cambios pendientes en este dispositivo.'}
+                  </p>
                 </div>
 
-                {modifiedRacks.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400">
-                    <CheckCircle2 size={24} className="text-emerald-400 mx-auto mb-2" />
-                    No hay modificaciones pendientes en racks ni en el plano 2D.
+                <div className="flex items-center gap-2 flex-wrap">
+                  {totalPendingChanges > 0 && (
+                    <>
+                      <button
+                        onClick={handleExportPendingJson}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1.5 border border-slate-600 transition-all"
+                        title="Descargar copia de seguridad en JSON de estos cambios"
+                      >
+                        <Download size={13} />
+                        <span>Exportar JSON</span>
+                      </button>
+
+                      <button
+                        onClick={handleSyncNow}
+                        disabled={isSyncing}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-md active:scale-95 disabled:opacity-50"
+                      >
+                        <CloudUpload size={14} className={isSyncing ? 'animate-bounce' : ''} />
+                        <span>{isSyncing ? 'Sincronizando...' : 'Subir y Aplicar Todo'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Barra de Filtros por Categoría y Buscador */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                {/* Pills de Filtrado */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 text-xs">
+                  <button
+                    onClick={() => setChangesFilter('ALL')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                      changesFilter === 'ALL'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                    }`}
+                  >
+                    <span>Todos</span>
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/60 font-mono">
+                      {totalPendingChanges}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => setChangesFilter('CELLS')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                      changesFilter === 'CELLS'
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                    }`}
+                  >
+                    <Package size={13} />
+                    <span>Celdas y Stock</span>
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/60 font-mono">
+                      {pendingCellDiffs.length}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => setChangesFilter('RACKS')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                      changesFilter === 'RACKS'
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                    }`}
+                  >
+                    <Layers size={13} />
+                    <span>Racks CAD</span>
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/60 font-mono">
+                      {modifiedRacks.length}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => setChangesFilter('PHOTOS')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                      changesFilter === 'PHOTOS'
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                    }`}
+                  >
+                    <Camera size={13} />
+                    <span>Fotos Locales</span>
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/60 font-mono">
+                      {localPhotos.length}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => setChangesFilter('QUEUE')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                      changesFilter === 'QUEUE'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+                    }`}
+                  >
+                    <RefreshCw size={13} />
+                    <span>Cola Offline</span>
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/60 font-mono">
+                      {offlineTxs.length}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Input de búsqueda rápida */}
+                <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={changesSearch}
+                    onChange={(e) => setChangesSearch(e.target.value)}
+                    placeholder="Buscar SKU, rack, celda..."
+                    className="w-full pl-8 pr-7 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 transition-all"
+                  />
+                  {changesSearch && (
+                    <button
+                      onClick={() => setChangesSearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Estado Vacío */}
+              {totalPendingChanges === 0 && (
+                <div className="p-8 text-center bg-slate-800/40 border border-slate-700/60 rounded-xl space-y-2">
+                  <div className="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-2 border border-emerald-500/30">
+                    <CheckCircle2 size={26} />
                   </div>
-                ) : (
+                  <h4 className="text-sm font-bold text-white">¡Todo está 100% al día!</h4>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    No existen modificaciones pendientes por aplicar. Todas las posiciones de racks, cantidades de inventario y fotos tomadas están sincronizadas con PostgreSQL.
+                  </p>
+                </div>
+              )}
+
+              {/* 1. SECCIÓN: CELDAS Y STOCK GRANULAR */}
+              {(changesFilter === 'ALL' || changesFilter === 'CELLS') && filteredCellDiffs.length > 0 && (
+                <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl overflow-hidden shadow-xs">
+                  <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Package size={15} className="text-amber-400" />
+                      <span>Cantidades y Artículos Modificados en Celdas</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold font-mono text-[11px] border border-amber-500/30">
+                      {filteredCellDiffs.length}
+                    </span>
+                  </div>
+
+                  <div className="divide-y divide-slate-700/50 max-h-72 overflow-y-auto">
+                    {filteredCellDiffs.map((diff, idx) => (
+                      <div key={idx} className="p-3 text-xs hover:bg-slate-800/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-amber-300 font-mono text-sm tracking-wide">
+                              {diff.articleId}
+                            </span>
+
+                            {/* Badge de tipo de cambio */}
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              diff.changeType === 'ITEM_ADDED'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : diff.changeType === 'ITEM_REMOVED'
+                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                : diff.diffQty > 0
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                            }`}>
+                              {diff.changeType === 'ITEM_ADDED'
+                                ? `+${diff.newQty} (Nuevo)`
+                                : diff.changeType === 'ITEM_REMOVED'
+                                ? `-${diff.previousQty} (Retirado)`
+                                : `${diff.diffQty > 0 ? `+${diff.diffQty}` : diff.diffQty} pzas`}
+                            </span>
+
+                            {/* Ubicación Celda */}
+                            <span className="px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 font-mono text-[10px] border border-slate-700">
+                              F{diff.row}-C{diff.col}
+                            </span>
+
+                            {diff.barcodeLocation && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-950/60 text-blue-300 font-mono text-[10px] border border-blue-800/50">
+                                📍 {diff.barcodeLocation}
+                              </span>
+                            )}
+
+                            {diff.boxName && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 text-[10px] border border-amber-800/50">
+                                📦 {diff.boxName}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Descripción */}
+                          {diff.articleDescription && (
+                            <p className="text-slate-300 text-[11px] truncate">
+                              {diff.articleDescription}
+                            </p>
+                          )}
+
+                          {/* Ruta en Almacén */}
+                          <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                            <span>{diff.branchName}</span>
+                            <span>→</span>
+                            <span>{diff.roomName}</span>
+                            <span>→</span>
+                            <span className="text-white font-medium">Rack {diff.rackName}</span>
+                            {diff.areaName && <span className="text-slate-500">({diff.areaName})</span>}
+                          </div>
+                        </div>
+
+                        {/* Comparación Antes vs Después */}
+                        <div className="bg-slate-900/80 px-3 py-1.5 rounded-lg border border-slate-700/70 text-right shrink-0">
+                          <div className="text-[10px] text-slate-400">Existencia Local</div>
+                          <div className="font-mono text-xs font-bold text-white flex items-center gap-1.5 justify-end">
+                            <span className="text-slate-400 line-through">{diff.previousQty}</span>
+                            <span className="text-slate-500">➔</span>
+                            <span className="text-emerald-400 text-sm">{diff.newQty} pzas</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 2. SECCIÓN: RACKS MODIFICADOS EN PLANO CAD */}
+              {(changesFilter === 'ALL' || changesFilter === 'RACKS') && filteredRacks.length > 0 && (
+                <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl overflow-hidden shadow-xs">
+                  <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Layers size={15} className="text-sky-400" />
+                      <span>Modificaciones en Racks del Plano CAD</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 font-bold font-mono text-[11px] border border-sky-500/30">
+                      {filteredRacks.length}
+                    </span>
+                  </div>
+
                   <div className="divide-y divide-slate-700/50 max-h-56 overflow-y-auto">
-                    {modifiedRacks.map((rk, idx) => (
-                      <div key={idx} className="p-3 text-xs flex items-start justify-between gap-3 hover:bg-slate-800/40">
+                    {filteredRacks.map((rk, idx) => (
+                      <div key={idx} className="p-3 text-xs flex items-start justify-between gap-3 hover:bg-slate-800/40 transition-colors">
                         <div>
                           <div className="font-bold text-white flex items-center gap-2">
                             <span>{rk.name}</span>
-                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-700">
                               {rk.id}
                             </span>
                             <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
@@ -667,36 +1018,99 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-
-              {/* Transacciones en cola offline */}
-              <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl overflow-hidden">
-                <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-300 flex items-center justify-between">
-                  <span>Cola Transaccional de Inventario (IndexedDB)</span>
-                  <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-300 text-[11px]">
-                    {offlineTxs.length}
-                  </span>
                 </div>
+              )}
 
-                {offlineTxs.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400">
-                    <CheckCircle2 size={24} className="text-emerald-400 mx-auto mb-2" />
-                    No hay transacciones offline pendientes por enviar.
+              {/* 3. SECCIÓN: FOTOS E INSPECCIONES EN MEMORIA LOCAL */}
+              {(changesFilter === 'ALL' || changesFilter === 'PHOTOS') && filteredPhotos.length > 0 && (
+                <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl overflow-hidden shadow-xs">
+                  <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Camera size={15} className="text-purple-400" />
+                      <span>Fotos y Fichas Locales (IndexedDB)</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 font-bold font-mono text-[11px] border border-purple-500/30">
+                      {filteredPhotos.length}
+                    </span>
                   </div>
-                ) : (
+
+                  <div className="divide-y divide-slate-700/50 max-h-60 overflow-y-auto">
+                    {filteredPhotos.map((meta, idx) => {
+                      const photoUrl = (meta.images && meta.images.length > 0) ? meta.images[0].url : '';
+                      const displayNotes = meta.notes || meta.physical_audit?.notes || '';
+
+                      return (
+                        <div key={idx} className="p-3 text-xs flex items-center justify-between gap-3 hover:bg-slate-800/40 transition-colors">
+                          <div className="flex items-center gap-3 min-w-0">
+                            {photoUrl ? (
+                              <img
+                                src={photoUrl}
+                                alt=""
+                                className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0 shadow-xs"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center text-slate-500 shrink-0">
+                                <ImageIcon size={18} />
+                              </div>
+                            )}
+
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-amber-300 font-mono text-sm">
+                                  {meta.article_id}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-purple-950/60 text-purple-300 text-[10px] border border-purple-800/50">
+                                  {photoUrl ? (meta.images.length > 1 ? `${meta.images.length} Fotos` : 'Foto Capturada') : 'Ficha Técnica'}
+                                </span>
+                              </div>
+                              {displayNotes && (
+                                <p className="text-slate-300 text-[11px] mt-0.5 line-clamp-2">
+                                  {displayNotes}
+                                </p>
+                              )}
+                              <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                                Guardado local: {meta.updated_at ? new Date(meta.updated_at).toLocaleString() : 'Hoy'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-slate-900 text-slate-400 border border-slate-700">
+                              En IndexedDB
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 4. SECCIÓN: TRANSACCIONES EN COLA OFFLINE */}
+              {(changesFilter === 'ALL' || changesFilter === 'QUEUE') && filteredOfflineTxs.length > 0 && (
+                <div className="bg-slate-800/50 border border-slate-700/60 rounded-xl overflow-hidden shadow-xs">
+                  <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <RefreshCw size={15} className="text-emerald-400" />
+                      <span>Cola Transaccional de Inventario (IndexedDB)</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold font-mono text-[11px] border border-emerald-500/30">
+                      {filteredOfflineTxs.length}
+                    </span>
+                  </div>
+
                   <div className="divide-y divide-slate-700/50 max-h-56 overflow-y-auto">
-                    {offlineTxs.map((tx, idx) => (
-                      <div key={idx} className="p-3 text-xs flex items-center justify-between gap-3 hover:bg-slate-800/40">
+                    {filteredOfflineTxs.map((tx, idx) => (
+                      <div key={idx} className="p-3 text-xs flex items-center justify-between gap-3 hover:bg-slate-800/40 transition-colors">
                         <div>
                           <div className="font-bold text-white flex items-center gap-2">
-                            <span>Artículo: <strong className="text-amber-300">{tx.articleId}</strong></span>
+                            <span>Artículo: <strong className="text-amber-300 font-mono">{tx.articleId}</strong></span>
                             <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
                               tx.delta > 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
                             }`}>
                               {tx.delta > 0 ? `+${tx.delta}` : tx.delta} pzas
                             </span>
-                            <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 text-[10px] border border-slate-700">
+                            <span className="px-1.5 py-0.2 rounded bg-slate-900 text-slate-400 text-[10px] border border-slate-700">
                               {tx.transactionType}
                             </span>
                           </div>
@@ -704,14 +1118,14 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                             Celda: {tx.cellId} {tx.notes ? `• ${tx.notes}` : ''}
                           </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 font-mono text-right">
+                        <div className="text-[11px] text-slate-500 font-mono text-right shrink-0">
                           {tx.timestamp ? new Date(tx.timestamp).toLocaleTimeString() : ''}
                         </div>
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
             </div>
           )}
