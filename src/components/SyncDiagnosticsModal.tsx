@@ -4,7 +4,7 @@ import {
   CheckCircle2, AlertTriangle, HardDrive, 
   Layers, Package, ArrowUpRight, RefreshCw, 
   ShieldCheck, Server, AlertCircle, Check, Info,
-  Terminal, Bug, Download
+  Terminal, Bug, Download, Smartphone
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { getRealtimeTelemetry, initRealtimeSync, disconnectRealtimeSync } from '../lib/realtime';
@@ -412,6 +412,35 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                     </span>
                   </div>
                 </div>
+              </div>
+
+              {/* Tarjeta de Descarga de App Android */}
+              <div className="bg-slate-800/80 border border-slate-700/80 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                    <Smartphone size={22} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-sm font-bold text-white">App Android Oficial (.APK)</h4>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                        v1.3.1
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Instalador para pistolas lectoras y celulares con resiliencia IndexedDB y soporte offline.
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href="/wms_cad_v1.3.1.apk"
+                  download="wms_cad_v1.3.1.apk"
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shrink-0 shadow-sm"
+                  title="Descargar instalador APK v1.3.1 para Android"
+                >
+                  <Download size={14} />
+                  <span>Descargar APK v1.3.1</span>
+                </a>
               </div>
 
               {/* Tarjeta Explicativa: ¿Por qué sale como Pendiente? */}

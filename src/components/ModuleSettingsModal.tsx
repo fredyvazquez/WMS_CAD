@@ -592,7 +592,19 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
                   </div>
 
                   {/* Switch Toggle */}
-                  <div className="ml-3 flex-shrink-0">
+                  <div className="ml-3 flex-shrink-0 flex items-center gap-2">
+                    {item.key === 'apkDownload' && (
+                      <a
+                        href="/wms_cad_v1.3.1.apk"
+                        download="wms_cad_v1.3.1.apk"
+                        onClick={(e) => e.stopPropagation()}
+                        className="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1 shrink-0"
+                        title="Descargar APK v1.3.1 directamente"
+                      >
+                        <Download size={13} />
+                        <span>Bajar v1.3.1</span>
+                      </a>
+                    )}
                     <div 
                       className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors duration-200 ${
                         isEnabled ? 'bg-blue-600' : 'bg-slate-300'

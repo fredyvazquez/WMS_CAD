@@ -719,11 +719,24 @@ function App() {
                 <span>¿Olvidaste tu contraseña o requieres acceso temporal?</span>
               </button>
             </div>
+
+            {/* Descargar APK Android */}
+            <div className="pt-2 text-center">
+              <a
+                href="/wms_cad_v1.3.1.apk"
+                download="wms_cad_v1.3.1.apk"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 hover:text-emerald-800 text-xs font-semibold rounded-lg border border-emerald-200 transition-colors shadow-2xs w-full"
+                title="Descargar instalador APK v1.3.1 para Android"
+              >
+                <Smartphone size={14} className="text-emerald-600" />
+                <span>Descargar App Android (.APK v1.3.1)</span>
+              </a>
+            </div>
           </div>
 
           <div className="mt-4 pt-3 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.0</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.1</strong>
             </span>
             <div className="mt-1 text-[10px] text-slate-400 font-mono flex items-center justify-center gap-1">
               <span>Servidor:</span>
@@ -933,9 +946,9 @@ function App() {
             type="button"
             onClick={() => setShowSyncDiagnosticsModal(true)}
             className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0 hover:bg-emerald-500/30 transition-colors cursor-pointer" 
-            title="WMS Edison v1.3.0 - Haz clic para ver estado y diagnóstico del sistema"
+            title="WMS Edison v1.3.1 - Haz clic para ver estado y diagnóstico del sistema"
           >
-            v1.3.0
+            v1.3.1
           </button>
 
           {/* Badge informativo de sincronización o cambios pendientes (Solo Admin) */}
@@ -1078,12 +1091,12 @@ function App() {
           )}
 
           {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
-          {moduleConfig.apkDownload && (
+          {(moduleConfig.apkDownload ?? true) && (
             <a
-              href="/wms_cad_v1.3.0.apk"
-              download="wms_cad_v1.3.0.apk"
+              href="/wms_cad_v1.3.1.apk"
+              download="wms_cad_v1.3.1.apk"
               className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
-              title="Descargar App Android (APK v1.3.0) para pistolas lectoras y celulares"
+              title="Descargar App Android (APK v1.3.1) para pistolas lectoras y celulares"
             >
               <Smartphone size={20} />
             </a>
