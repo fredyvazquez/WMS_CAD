@@ -1613,7 +1613,8 @@ export const RackFrontalView: React.FC = () => {
   const renderSlotContent = (
     items: any[],
     density: 'compact' | 'normal' | 'expanded',
-    targetSku?: string | null
+    targetSku?: string | null,
+    isSubSlot = false
   ) => {
     const isTarget = (sku?: string) => Boolean(targetSku && sku && sku.trim().toUpperCase() === targetSku.trim().toUpperCase());
 
@@ -1676,7 +1677,7 @@ export const RackFrontalView: React.FC = () => {
                         >
                           <div className="flex items-center gap-0.5 truncate min-w-0">
                             {biPhoto && (
-                              <img src={biPhoto} alt="" className="w-2.5 h-2.5 rounded-xs object-cover shrink-0 border border-amber-300/60" loading="lazy" />
+                              <img src={biPhoto} alt="" className="w-3.5 h-3.5 rounded-xs object-cover shrink-0 border border-amber-300/60" loading="lazy" />
                             )}
                             <span className="truncate">{bi.articleId}</span>
                           </div>
@@ -1739,7 +1740,7 @@ export const RackFrontalView: React.FC = () => {
                         >
                           <div className="flex items-center gap-1 truncate min-w-0">
                             {biPhoto && (
-                              <img src={biPhoto} alt="" className="w-3.5 h-3.5 md:w-4 md:h-4 rounded object-cover shrink-0 border border-amber-300/80 shadow-2xs" loading="lazy" />
+                              <img src={biPhoto} alt="" className="w-5 h-5 md:w-6 md:h-6 rounded-md object-cover shrink-0 border border-amber-300/80 shadow-2xs" loading="lazy" />
                             )}
                             <span className="truncate mr-0.5 font-mono">{bi.articleId}</span>
                           </div>
@@ -1769,6 +1770,14 @@ export const RackFrontalView: React.FC = () => {
     if (items.length === 1) {
       const it = items[0];
       const photoUrl = articlePhotoMap.get(it.articleId?.trim().toUpperCase());
+      const imgSizeClass = isSubSlot
+        ? (density === 'compact' ? 'w-4 h-4 rounded-xs' : 'w-6 h-6 md:w-7 md:h-7 rounded')
+        : (density === 'compact'
+            ? 'w-5 h-5 rounded-xs'
+            : density === 'expanded'
+              ? 'w-12 h-12 md:w-16 md:h-16 rounded-xl'
+              : 'w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 lg:w-11 lg:h-11 rounded-lg');
+
       return (
         <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none flex flex-col items-center justify-center min-w-0 overflow-hidden">
           <div className="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 w-full min-w-0 overflow-hidden">
@@ -1776,7 +1785,7 @@ export const RackFrontalView: React.FC = () => {
               <img 
                 src={photoUrl} 
                 alt="" 
-                className="w-4 h-4 md:w-6 md:h-6 rounded object-cover border border-slate-300 shadow-2xs shrink-0" 
+                className={`${imgSizeClass} object-cover border border-slate-300/80 shadow-2xs shrink-0`} 
                 loading="lazy"
               />
             )}
@@ -1810,7 +1819,7 @@ export const RackFrontalView: React.FC = () => {
                   isTarget(it.articleId) ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500' : 'bg-white/80 border-slate-200 text-slate-700'
                 }`}>
                   {itPhoto && (
-                    <img src={itPhoto} alt="" className="w-2.5 h-2.5 rounded-xs object-cover shrink-0" loading="lazy" />
+                    <img src={itPhoto} alt="" className="w-3.5 h-3.5 md:w-4 md:h-4 rounded-xs object-cover shrink-0" loading="lazy" />
                   )}
                   <span className="truncate">{it.articleId}</span>
                 </span>
@@ -3235,7 +3244,7 @@ export const RackFrontalView: React.FC = () => {
                                       </span>
                                     </div>
                                     <div className="flex-1 w-full flex items-center justify-center min-w-0 overflow-hidden my-auto">
-                                      {renderSlotContent(slotItems, rowDensity, targetInspectionArticleId)}
+                                      {renderSlotContent(slotItems, rowDensity, targetInspectionArticleId, true)}
                                     </div>
                                     <div className="flex items-center justify-between text-[7px] md:text-[8.5px] text-slate-700 font-bold leading-none shrink-0 w-full overflow-hidden">
                                       <span className="bg-white/70 px-0.5 rounded truncate">
@@ -3266,7 +3275,7 @@ export const RackFrontalView: React.FC = () => {
                                 <span className="bg-white/90 px-1 py-0.2 rounded border border-slate-300">F{rIndex + 1}-C{cIndex + 1}.A</span>
                                 <span className="text-[8px] bg-indigo-200 text-indigo-900 px-1 rounded font-extrabold">Arriba</span>
                               </div>
-                              {renderSlotContent(cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A'), rowDensity, targetInspectionArticleId)}
+                              {renderSlotContent(cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A'), rowDensity, targetInspectionArticleId, true)}
                               <div className="flex items-center justify-between text-[9px] text-slate-700 font-bold leading-none">
                                 <span className="bg-white/70 px-1 rounded">
                                   Tot: {cellItems.filter((i: any) => !i.subSlot || i.subSlot === 'A').reduce((s: number, i: any) => s + i.quantity, 0)}
@@ -3291,7 +3300,7 @@ export const RackFrontalView: React.FC = () => {
                                 <span className="bg-white/90 px-1 py-0.2 rounded border border-slate-300">F{rIndex + 1}-C{cIndex + 1}.B</span>
                                 <span className="text-[8px] bg-indigo-200 text-indigo-900 px-1 rounded font-extrabold">Abajo</span>
                               </div>
-                              {renderSlotContent(cellItems.filter((i: any) => i.subSlot === 'B'), rowDensity, targetInspectionArticleId)}
+                              {renderSlotContent(cellItems.filter((i: any) => i.subSlot === 'B'), rowDensity, targetInspectionArticleId, true)}
                               <div className="flex items-center justify-between text-[9px] text-slate-700 font-bold leading-none">
                                 <span className="bg-white/70 px-1 rounded">
                                   Tot: {cellItems.filter((i: any) => i.subSlot === 'B').reduce((s: number, i: any) => s + i.quantity, 0)}
@@ -3321,7 +3330,7 @@ export const RackFrontalView: React.FC = () => {
                             </div>
 
                             {/* Slot Content (Supports grouped Boxes or loose items) */}
-                            {renderSlotContent(cellItems, rowDensity, targetInspectionArticleId)}
+                            {renderSlotContent(cellItems, rowDensity, targetInspectionArticleId, false)}
 
                             {/* Footer */}
                             {cellItems.length > 0 ? (

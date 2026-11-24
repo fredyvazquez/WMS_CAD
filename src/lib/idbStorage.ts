@@ -8,6 +8,8 @@
  * 4. local_history: Registro de auditoría local de la terminal
  */
 
+import type { ArticleMetadata } from '../types';
+
 export interface WmsOfflineTransaction {
   id: string;
   clientTimestamp: string;
@@ -67,12 +69,14 @@ export interface CachedArticle {
 }
 
 const DB_NAME = 'wms_local_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_QUEUE = 'offline_queue';
 const STORE_DISCREPANCIES = 'discrepancy_box';
 const STORE_CATALOG = 'cached_catalog';
 const STORE_HISTORY = 'local_history';
+const STORE_ARTICLE_METADATA = 'article_metadata';
+const STORE_APP_STATE = 'app_state';
 
 let dbInstance: IDBDatabase | null = null;
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -128,6 +132,17 @@ export function openWmsDB(): Promise<IDBDatabase> {
         const store = db.createObjectStore(STORE_HISTORY, { keyPath: 'id' });
         store.createIndex('timestamp', 'timestamp', { unique: false });
       }
+
+      // 5. article_metadata (Fotos y metadatos sin límite de 5MB de localStorage)
+      if (!db.objectStoreNames.contains(STORE_ARTICLE_METADATA)) {
+        const store = db.createObjectStore(STORE_ARTICLE_METADATA, { keyPath: 'article_id' });
+        store.createIndex('updated_at', 'updated_at', { unique: false });
+      }
+
+      // 6. app_state (Respaldo resiliente para layout y stores Zustand)
+      if (!db.objectStoreNames.contains(STORE_APP_STATE)) {
+        db.createObjectStore(STORE_APP_STATE, { keyPath: 'key' });
+      }
     };
 
     request.onsuccess = (event: Event) => {
@@ -163,6 +178,9 @@ async function loadInitialState(): Promise<void> {
 
     // 3. Migración transparente de localStorage legado
     await migrateLegacyLocalStorage();
+
+    // 4. Migración y salvaguarda de fotos/metadatos y estado layout desde localStorage a IndexedDB
+    await migrateLocalStoragePhotosAndState();
 
     notifyQueueListeners();
     notifyDiscrepancyListeners();
@@ -516,6 +534,214 @@ export async function idbGetHistory(limit = 1000): Promise<LocalTransactionRecor
 
     request.onerror = () => reject(request.error);
   });
+}
+
+// ==============================================================================
+// OPERACIONES SOBRE ARTICLE_METADATA & FOTOS (SIN LÍMITE DE 5MB)
+// ==============================================================================
+
+/**
+ * Guarda o actualiza metadatos y fotos de un artículo en IndexedDB
+ */
+export async function idbSaveArticleMetadata(metadata: ArticleMetadata): Promise<void> {
+  const db = await openWmsDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_ARTICLE_METADATA], 'readwrite');
+    const store = transaction.objectStore(STORE_ARTICLE_METADATA);
+    const cleanItem = {
+      ...metadata,
+      article_id: metadata.article_id.trim().toUpperCase()
+    };
+    const req = store.put(cleanItem);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Obtiene los metadatos y fotos de un artículo desde IndexedDB
+ */
+export async function idbGetArticleMetadata(articleId: string): Promise<ArticleMetadata | null> {
+  const cleanId = articleId.trim().toUpperCase();
+  if (!cleanId) return null;
+  const db = await openWmsDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_ARTICLE_METADATA], 'readonly');
+    const store = transaction.objectStore(STORE_ARTICLE_METADATA);
+    const req = store.get(cleanId);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Obtiene todos los metadatos y fotos almacenados en IndexedDB
+ */
+export async function idbGetAllArticleMetadata(): Promise<ArticleMetadata[]> {
+  return idbGetAll<ArticleMetadata>(STORE_ARTICLE_METADATA);
+}
+
+/**
+ * Elimina un registro de metadatos de IndexedDB
+ */
+export async function idbRemoveArticleMetadata(articleId: string): Promise<void> {
+  const cleanId = articleId.trim().toUpperCase();
+  if (!cleanId) return;
+  const db = await openWmsDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_ARTICLE_METADATA], 'readwrite');
+    const store = transaction.objectStore(STORE_ARTICLE_METADATA);
+    const req = store.delete(cleanId);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// ==============================================================================
+// OPERACIONES SOBRE APP_STATE (RESPALDO RESILIENTE PARA ZUSTAND)
+// ==============================================================================
+
+export interface AppStateRecord {
+  key: string;
+  value: any;
+  updatedAt: string;
+}
+
+/**
+ * Guarda un fragmento del estado de la aplicación en IndexedDB
+ */
+export async function idbSaveAppState(key: string, value: any): Promise<void> {
+  const db = await openWmsDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_APP_STATE], 'readwrite');
+    const store = transaction.objectStore(STORE_APP_STATE);
+    const record: AppStateRecord = {
+      key,
+      value,
+      updatedAt: new Date().toISOString()
+    };
+    const req = store.put(record);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Obtiene un fragmento del estado guardado en IndexedDB
+ */
+export async function idbGetAppState<T = any>(key: string): Promise<T | null> {
+  const db = await openWmsDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_APP_STATE], 'readonly');
+    const store = transaction.objectStore(STORE_APP_STATE);
+    const req = store.get(key);
+    req.onsuccess = () => {
+      if (req.result && req.result.value !== undefined) {
+        resolve(req.result.value as T);
+      } else {
+        resolve(null);
+      }
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Elimina una clave de estado de IndexedDB
+ */
+export async function idbRemoveAppState(key: string): Promise<void> {
+  const db = await openWmsDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_APP_STATE], 'readwrite');
+    const store = transaction.objectStore(STORE_APP_STATE);
+    const req = store.delete(key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * Obtiene el historial completo de transacciones locales registradas en la terminal
+ */
+export async function idbGetAllHistory(): Promise<LocalTransactionRecord[]> {
+  return idbGetAll<LocalTransactionRecord>(STORE_HISTORY);
+}
+
+/**
+ * MIGRACIÓN DE EMERGENCIA & PREVENCIÓN DE CUOTA:
+ * Migra fotos y metadatos (wms_art_meta_*) y estado de layout (wms-cad-storage)
+ * desde localStorage hacia IndexedDB.
+ * Libera de inmediato los 5MB de cuota de localStorage NUNCA eliminando un dato antes
+ * de haber sido confirmado por completo en IndexedDB.
+ */
+export async function migrateLocalStoragePhotosAndState(): Promise<{
+  migratedPhotosCount: number;
+  freedBytesApprox: number;
+  hasCadStorage: boolean;
+}> {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { migratedPhotosCount: 0, freedBytesApprox: 0, hasCadStorage: false };
+  }
+
+  let migratedPhotosCount = 0;
+  let freedBytesApprox = 0;
+  let hasCadStorage = false;
+
+  try {
+    const photoKeysToMigrate: string[] = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('wms_art_meta_')) {
+        photoKeysToMigrate.push(key);
+      }
+    }
+
+    // 1. Migrar cada artículo con fotos a IndexedDB
+    for (const key of photoKeysToMigrate) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.article_id || parsed.id)) {
+          const cleanId = (parsed.article_id || parsed.id).trim().toUpperCase();
+          const cleanItem: ArticleMetadata = {
+            ...parsed,
+            article_id: cleanId,
+            images: Array.isArray(parsed.images) ? parsed.images : []
+          };
+          // Guardar con seguridad en IndexedDB
+          await idbSaveArticleMetadata(cleanItem);
+          migratedPhotosCount++;
+          freedBytesApprox += raw.length * 2;
+          // Eliminar de localStorage SOLO después de confirmar éxito en IndexedDB
+          localStorage.removeItem(key);
+        }
+      } catch (err) {
+        console.warn(`[IndexedDB] Error migrando clave ${key}:`, err);
+      }
+    }
+
+    // 2. Respaldar wms-cad-storage en IndexedDB para resiliencia total
+    const cadRaw = localStorage.getItem('wms-cad-storage');
+    if (cadRaw) {
+      hasCadStorage = true;
+      try {
+        await idbSaveAppState('wms-cad-storage', cadRaw);
+        console.log('✅ [IndexedDB] wms-cad-storage respaldado con éxito en IndexedDB.');
+      } catch (cadErr) {
+        console.warn('⚠️ [IndexedDB] Error respaldando wms-cad-storage en IndexedDB:', cadErr);
+      }
+    }
+
+    if (migratedPhotosCount > 0) {
+      console.log(`✅ [IndexedDB] Migración completada: ${migratedPhotosCount} artículos con fotos protegidos en IndexedDB. ~${Math.round(freedBytesApprox / 1024)} KB liberados en localStorage.`);
+    }
+  } catch (globalErr) {
+    console.error('❌ [IndexedDB] Error en migrateLocalStoragePhotosAndState:', globalErr);
+  }
+
+  return { migratedPhotosCount, freedBytesApprox, hasCadStorage };
 }
 
 // ==============================================================================

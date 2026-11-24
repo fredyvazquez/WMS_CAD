@@ -1658,16 +1658,22 @@ function App() {
                 {/* Cloud Backup Button */}
                 <button 
                   className={`px-2 sm:px-3.5 py-1.5 sm:py-2 rounded-lg cursor-pointer flex items-center justify-center gap-1.5 text-[11px] sm:text-xs md:text-sm font-bold transition-colors shadow-2xs ${useStore.getState().syncStatus === 'saving' ? 'bg-slate-200 text-slate-500' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
-                  onClick={() => {
-                    useStore.getState().saveToCloud().then(() => {
-                      if (useStore.getState().syncStatus === 'saved') {
-                        alert('¡Catálogo guardado en la nube exitosamente!');
+                  onClick={async () => {
+                    try {
+                      const mod = await import('./utils/articleMetadataDb');
+                      const photosSynced = await mod.syncLocalMetadataToCloud();
+                      const queueRes = await flushOfflineQueueNow();
+                      const cloudRes = await useStore.getState().saveToCloud();
+                      if (cloudRes.success) {
+                        alert(`¡Sincronización completada exitosamente!\n• ${photosSynced} fotos de artículos sincronizadas\n• ${queueRes.processed} movimientos de stock aplicados\n• Plano y celdas respaldados en la base de datos.`);
                       } else {
-                        alert('Hubo un problema al subir a la nube.');
+                        alert('Se sincronizaron las fotos locales, pero el plano reportó: ' + (useStore.getState().lastSyncError || 'Revisa tu conexión'));
                       }
-                    });
+                    } catch (e: any) {
+                      alert('Error durante el respaldo: ' + (e?.message || e));
+                    }
                   }}
-                  title="Respaldar catálogo en PostgreSQL"
+                  title="Respaldar fotos, movimientos y layout en PostgreSQL"
                 >
                   <CloudUpload size={13} className="shrink-0" /> 
                   <span className="truncate">{useStore.getState().syncStatus === 'saving' ? 'Subiendo...' : 'Respaldar'}</span>

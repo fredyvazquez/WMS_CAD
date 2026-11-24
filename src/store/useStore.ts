@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
 import type { Branch, Article, LayoutState, Rack, Room, Area } from '../types';
 import { supabase, isSupabaseCloud, getStoredAuthToken } from '../lib/supabase';
 import { threeWayMerge } from '../utils/merge';
@@ -11,7 +11,51 @@ import {
   broadcastCloudSyncNotify 
 } from '../lib/realtime';
 import { enqueueOfflineTransaction, flushOfflineQueue, getPendingOfflineQueue, recordLocalTransaction } from '../utils/offlineQueue';
+import { idbSaveAppState, idbGetAppState, idbRemoveAppState, migrateLocalStoragePhotosAndState } from '../lib/idbStorage';
 import { logger } from '../lib/logger';
+
+// Motor de almacenamiento resiliente para persist: previene DOMException QuotaExceededError
+// Respaldando de forma transparente en IndexedDB wms_local_db
+const safePersistStorage: StateStorage = {
+  getItem: (name: string): string | null | Promise<string | null> => {
+    try {
+      const item = localStorage.getItem(name);
+      if (item) return item;
+    } catch (e) {
+      console.warn(`[SafePersistStorage] Error leyendo localStorage key '${name}':`, e);
+    }
+    return idbGetAppState<string>(name);
+  },
+  setItem: (name: string, value: string): void => {
+    // 1. Respaldar siempre en IndexedDB (asíncrono, sin límite de 5MB)
+    idbSaveAppState(name, value).catch(err => {
+      console.warn(`[SafePersistStorage] Error guardando copia en IndexedDB:`, err);
+    });
+
+    // 2. Intentar guardar en localStorage
+    try {
+      localStorage.setItem(name, value);
+    } catch (error: any) {
+      console.warn(`[SafePersistStorage] Cuota excedida al guardar '${name}' en localStorage:`, error);
+      
+      // Intentar evacuar fotos inmediatamente hacia IndexedDB para liberar espacio
+      migrateLocalStoragePhotosAndState().then(({ freedBytesApprox, migratedPhotosCount }) => {
+        if (migratedPhotosCount > 0) {
+          try {
+            localStorage.setItem(name, value);
+            console.log(`[SafePersistStorage] Guardado exitoso en localStorage tras liberar ~${Math.round(freedBytesApprox / 1024)} KB.`);
+          } catch {}
+        }
+      }).catch(() => {});
+
+      // ¡NO LANZAR EXCEPCIÓN! El estado ya está seguro en IndexedDB y evitamos crashear la UI.
+    }
+  },
+  removeItem: (name: string): void => {
+    try { localStorage.removeItem(name); } catch {}
+    idbRemoveAppState(name).catch(() => {});
+  }
+};
 
 // Track the baseline state when we load from cloud so we can merge smartly
 let baselineState: { branches: Branch[], articles: Article[] } | null = null;
@@ -2516,13 +2560,14 @@ export const useStore = create<WMSStore>()(
         const finalArticles = Array.from(mergedArticlesMap.values());
         
         const currentBranches = useStore.getState().branches;
-        const currentHasPending = useStore.getState().hasPendingLocalChanges;
 
         let finalBranchesToSet = sanitizeBranches(loadedBranches);
 
-        // PROTECT LOCAL CHANGES: Only merge if user truly had pending local edits AND there is an active baseline in memory!
-        if (currentBranches && currentBranches.length > 0 && !options?.force && currentHasPending && baselineState?.branches) {
-          const baseline = baselineState.branches;
+        // PROTECT LOCAL CHANGES: Fusión inteligente anti-pérdida de datos.
+        // Si hay baseline en memoria o si la app se recargó y los datos locales de branches difieren de loadedBranches,
+        // fusionar semánticamente para NO sobreescribir el stock capturado en la terminal móvil.
+        if (currentBranches && currentBranches.length > 0 && !options?.force) {
+          const baseline = baselineState?.branches || loadedBranches;
           // Merge local modifications against loaded branches
           const merged = sanitizeBranches(threeWayMerge(baseline, loadedBranches, currentBranches));
           
@@ -2540,7 +2585,7 @@ export const useStore = create<WMSStore>()(
         set({ 
           branches: finalBranchesToSet,
           articles: finalArticles,
-          hasPendingLocalChanges: Boolean(currentHasPending && baselineState?.branches && (JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches))),
+          hasPendingLocalChanges: Boolean(JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches)),
           lastSyncError: null
         });
         return { success: true };
@@ -2680,6 +2725,7 @@ export const useStore = create<WMSStore>()(
   }),
   {
     name: 'wms-cad-storage',
+    storage: createJSONStorage(() => safePersistStorage),
     onRehydrateStorage: () => (state) => {
       if (state && Array.isArray(state.branches)) {
         state.branches = sanitizeBranches(state.branches);
@@ -2698,6 +2744,7 @@ export const useStore = create<WMSStore>()(
       userBranchScope: state.userBranchScope,
       viewMode: state.viewMode,
       approvedMultiLocations: state.approvedMultiLocations,
+      hasPendingLocalChanges: state.hasPendingLocalChanges,
     }),
   }
 ));

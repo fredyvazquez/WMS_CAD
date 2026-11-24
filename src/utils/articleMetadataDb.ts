@@ -1,52 +1,124 @@
 /**
  * WMS Edison - Gestor de Metadatos y Cobertura Fotográfica de Artículos
  * Administra notas ("revisar cuerda"), medidas/especificaciones, vínculos a sustitutos
- * y galería de 1 a 5 fotos con sincronización en PostgreSQL (PostgREST) y caché local offline.
+ * y galería de 1 a 5 fotos con sincronización en PostgreSQL (PostgREST) y persistencia segura en IndexedDB.
  */
 
 import { supabase, isSupabaseCloud } from '../lib/supabase';
 import type { ArticleMetadata, Article } from '../types';
+import {
+  idbSaveArticleMetadata,
+  idbGetArticleMetadata,
+  idbGetAllArticleMetadata,
+  migrateLocalStoragePhotosAndState
+} from '../lib/idbStorage';
 
 const LOCAL_STORAGE_METADATA_PREFIX = 'wms_art_meta_';
 const LAYOUT_META_PREFIX = 'art-meta-';
 
 /**
- * Sincroniza cualquier foto o nota guardada localmente hacia la nube (layout_state).
- * Resuelve cuando un celular tomó fotos sin conexión o antes de que estuviera lista la tabla.
+ * Sincroniza cualquier foto o nota guardada localmente hacia la nube (layout_state y tabla relacional).
+ * Resuelve cuando un celular tomó fotos sin conexión o cuando el servidor estuvo inaccesible.
  */
 export const syncLocalMetadataToCloud = async (): Promise<number> => {
-  if (!supabase || typeof window === 'undefined' || !window.localStorage) return 0;
+  if (!supabase) return 0;
   let syncedCount = 0;
+
   try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith(LOCAL_STORAGE_METADATA_PREFIX)) {
-        const raw = localStorage.getItem(key);
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw) as ArticleMetadata;
-            if (parsed && parsed.article_id) {
-              const cleanId = parsed.article_id.trim().toUpperCase();
-              await supabase.from('layout_state').upsert({
-                id: `${LAYOUT_META_PREFIX}${cleanId}`,
-                state: parsed,
-                updated_at: parsed.updated_at || new Date().toISOString()
-              });
-              syncedCount++;
-            }
-          } catch { /* ignore parse error */ }
+    // 1. Primero evacuar cualquier foto de localStorage hacia IndexedDB para liberar los 5MB de cuota
+    await migrateLocalStoragePhotosAndState();
+
+    // 2. Obtener todos los metadatos y fotos almacenados en IndexedDB
+    const idbItems = await idbGetAllArticleMetadata();
+    const itemsToSyncMap = new Map<string, ArticleMetadata>();
+
+    for (const item of idbItems) {
+      if (item && item.article_id) {
+        itemsToSyncMap.set(item.article_id.trim().toUpperCase(), item);
+      }
+    }
+
+    // 3. Revisar si aún quedó algo en localStorage
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(LOCAL_STORAGE_METADATA_PREFIX)) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw) as ArticleMetadata;
+              if (parsed && parsed.article_id) {
+                const cleanId = parsed.article_id.trim().toUpperCase();
+                if (!itemsToSyncMap.has(cleanId)) {
+                  itemsToSyncMap.set(cleanId, parsed);
+                }
+              }
+            } catch { /* ignore parse error */ }
+          }
         }
+      }
+    }
+
+    // 4. Sincronizar cada artículo hacia la nube
+    for (const [cleanId, meta] of itemsToSyncMap.entries()) {
+      try {
+        const payload: ArticleMetadata = {
+          ...meta,
+          article_id: cleanId,
+          images: Array.isArray(meta.images) ? meta.images.slice(0, 5) : [],
+          updated_at: meta.updated_at || new Date().toISOString()
+        };
+
+        // A. Upsert en layout_state (compatible con todas las versiones y dispositivos)
+        const { error: layoutErr } = await supabase.from('layout_state').upsert({
+          id: `${LAYOUT_META_PREFIX}${cleanId}`,
+          state: payload,
+          updated_at: payload.updated_at
+        });
+
+        // B. Upsert en tabla relacional PostgreSQL (on-premise)
+        if (!isSupabaseCloud) {
+          try {
+            await supabase.from('article_metadata').upsert({
+              article_id: cleanId,
+              notes: payload.notes || '',
+              dimensions: payload.dimensions || '',
+              technical_details: {
+                ...(payload.technical_details || {}),
+                physical_audit: payload.physical_audit
+              },
+              substitute_article_id: payload.substitute_article_id ? payload.substitute_article_id.trim().toUpperCase() : null,
+              substitute_notes: payload.substitute_notes || null,
+              images: payload.images,
+              updated_at: payload.updated_at,
+              updated_by: payload.updated_by || 'Operador Móvil'
+            });
+          } catch (relErr) {
+            console.warn(`[articleMetadataDb] Advertencia sincronizando tabla relacional ${cleanId}:`, relErr);
+          }
+        }
+
+        if (!layoutErr) {
+          syncedCount++;
+          // Asegurar que no quede en localStorage para mantenerlo limpio
+          try {
+            localStorage.removeItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`);
+          } catch {}
+        }
+      } catch (itemSyncErr) {
+        console.warn(`[articleMetadataDb] Error sincronizando artículo ${cleanId}:`, itemSyncErr);
       }
     }
   } catch (err) {
     console.warn('[articleMetadataDb] Error en syncLocalMetadataToCloud:', err);
   }
+
   return syncedCount;
 };
 
 /**
  * Obtiene los metadatos de un artículo por su clave (SKU).
- * Consulta layout_state (nube compartida), article_metadata y caché local.
+ * Consulta layout_state (nube compartida), article_metadata y caché local IndexedDB.
  */
 export const getArticleMetadata = async (articleId: string): Promise<ArticleMetadata | null> => {
   const cleanId = articleId.trim().toUpperCase();
@@ -63,9 +135,8 @@ export const getArticleMetadata = async (articleId: string): Promise<ArticleMeta
 
       if (!error && data?.state) {
         const result = data.state as ArticleMetadata;
-        try {
-          localStorage.setItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`, JSON.stringify(result));
-        } catch { /* ignore */ }
+        // Guardar copia en IndexedDB para disponibilidad offline
+        idbSaveArticleMetadata(result).catch(() => {});
         return result;
       }
     }
@@ -97,15 +168,13 @@ export const getArticleMetadata = async (articleId: string): Promise<ArticleMeta
           updated_by: data.updated_by
         };
 
-        // Guardar en caché local y sincronizar a layout_state
-        try {
-          localStorage.setItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`, JSON.stringify(result));
-          supabase.from('layout_state').upsert({
-            id: `${LAYOUT_META_PREFIX}${cleanId}`,
-            state: result,
-            updated_at: result.updated_at
-          }).then(() => {}, () => {});
-        } catch { /* ignore */ }
+        // Guardar en caché IndexedDB y sincronizar a layout_state
+        idbSaveArticleMetadata(result).catch(() => {});
+        supabase.from('layout_state').upsert({
+          id: `${LAYOUT_META_PREFIX}${cleanId}`,
+          state: result,
+          updated_at: result.updated_at
+        }).then(() => {}, () => {});
 
         return result;
       }
@@ -114,20 +183,36 @@ export const getArticleMetadata = async (articleId: string): Promise<ArticleMeta
     }
   }
 
-  // 3. Fallback a caché local (offline / modo desconectado)
+  // 3. Fallback a caché local en IndexedDB (offline / modo desconectado sin límite de cuota)
   try {
-    const cached = localStorage.getItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`);
-    if (cached) {
-      const parsed = JSON.parse(cached) as ArticleMetadata;
-      // Si existe localmente pero no en la nube, sincronizarlo en segundo plano
-      if (supabase && parsed.images && parsed.images.length > 0) {
+    const idbCached = await idbGetArticleMetadata(cleanId);
+    if (idbCached) {
+      // Si existe localmente pero no en la nube, intentar sincronizarlo en segundo plano
+      if (supabase && idbCached.images && idbCached.images.length > 0) {
         supabase.from('layout_state').upsert({
           id: `${LAYOUT_META_PREFIX}${cleanId}`,
-          state: parsed,
-          updated_at: parsed.updated_at || new Date().toISOString()
+          state: idbCached,
+          updated_at: idbCached.updated_at || new Date().toISOString()
         }).then(() => {}, () => {});
       }
-      return parsed;
+      return idbCached;
+    }
+  } catch (e) {
+    console.warn(`[articleMetadataDb] Advertencia leyendo IndexedDB para ${cleanId}:`, e);
+  }
+
+  // 4. Fallback legado a localStorage (si aún no se ha migrado)
+  try {
+    const legacyCached = localStorage.getItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`);
+    if (legacyCached) {
+      const parsed = JSON.parse(legacyCached) as ArticleMetadata;
+      if (parsed) {
+        // Migrar a IndexedDB y limpiar de localStorage
+        idbSaveArticleMetadata(parsed).then(() => {
+          try { localStorage.removeItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`); } catch {}
+        }).catch(() => {});
+        return parsed;
+      }
     }
   } catch { /* ignore */ }
 
@@ -135,8 +220,8 @@ export const getArticleMetadata = async (articleId: string): Promise<ArticleMeta
 };
 
 /**
- * Guarda o actualiza los metadatos de un artículo en la nube y caché local.
- * Sincroniza tanto a layout_state como a PostgreSQL.
+ * Guarda o actualiza los metadatos de un artículo en IndexedDB y la nube.
+ * Protege contra el error de cuota de localStorage.
  */
 export const saveArticleMetadata = async (metadata: ArticleMetadata): Promise<{ success: boolean; error?: string }> => {
   const cleanId = metadata.article_id.trim().toUpperCase();
@@ -149,14 +234,19 @@ export const saveArticleMetadata = async (metadata: ArticleMetadata): Promise<{ 
     updated_at: new Date().toISOString()
   };
 
-  // 1. Guardar de inmediato en almacenamiento local para respuesta instantánea
+  // 1. Guardar de inmediato en IndexedDB (almacenamiento asíncrono sin cuota rígida de 5MB)
   try {
-    localStorage.setItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`, JSON.stringify(payload));
-  } catch (e: any) {
-    console.warn('[articleMetadataDb] Advertencia en guardado local:', e);
+    await idbSaveArticleMetadata(payload);
+  } catch (idbErr: any) {
+    console.warn('[articleMetadataDb] Advertencia guardando en IndexedDB:', idbErr);
   }
 
-  // 2. Guardar en layout_state (Nube compartida accesible por todos los dispositivos)
+  // 2. Limpiar cualquier clave residual de localStorage para prevenir el error 'QuotaExceededError'
+  try {
+    localStorage.removeItem(`${LOCAL_STORAGE_METADATA_PREFIX}${cleanId}`);
+  } catch {}
+
+  // 3. Guardar en layout_state (Nube compartida accesible por todos los dispositivos)
   try {
     if (supabase) {
       const { error: layoutError } = await supabase
@@ -175,7 +265,7 @@ export const saveArticleMetadata = async (metadata: ArticleMetadata): Promise<{ 
     console.warn('[articleMetadataDb] Error en layout_state upsert:', e);
   }
 
-  // 3. Guardar en PostgreSQL vía PostgREST si la tabla relacional existe (modo directo local / on-premise)
+  // 4. Guardar en PostgreSQL vía PostgREST si la tabla relacional existe (modo directo local / on-premise)
   if (supabase && !isSupabaseCloud) {
     try {
       const { error } = await supabase
@@ -262,7 +352,22 @@ export const fetchAllArticleMetadataSummaries = async (): Promise<Map<string, Ar
     console.warn('[articleMetadataDb] No se pudieron cargar resúmenes completos:', err);
   }
 
-  // 3. Complementar con caché local
+  // 3. Complementar con IndexedDB local
+  try {
+    const idbItems = await idbGetAllArticleMetadata();
+    for (const item of idbItems) {
+      if (item && item.article_id) {
+        const sku = item.article_id.trim().toUpperCase();
+        if (!map.has(sku)) {
+          map.set(sku, item);
+        }
+      }
+    }
+  } catch (idbErr) {
+    console.warn('[articleMetadataDb] Error leyendo resúmenes de IndexedDB:', idbErr);
+  }
+
+  // 4. Complementar con caché local legado (si aún existe algo en localStorage)
   if (typeof window !== 'undefined' && window.localStorage) {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
