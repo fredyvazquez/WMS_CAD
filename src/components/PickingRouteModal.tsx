@@ -12,6 +12,7 @@ import {
   Trash2, Plus, Minus, Package, X, Footprints, 
   TrendingDown, Check, Loader2, ArrowRight, Download, Layers
 } from 'lucide-react';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface PickingRouteModalProps {
   isOpen: boolean;
@@ -19,6 +20,12 @@ interface PickingRouteModalProps {
 }
 
 export const PickingRouteModal: React.FC<PickingRouteModalProps> = ({ isOpen, onClose }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'picking-route-modal',
+    isOpen,
+    onClose,
+  });
+
   const branches = useStore(state => state.branches);
   const activeBranchId = useStore(state => state.activeBranchId);
   const articles = useStore(state => state.articles);
@@ -200,8 +207,14 @@ export const PickingRouteModal: React.FC<PickingRouteModalProps> = ({ isOpen, on
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 text-white rounded-2xl shadow-2xl max-w-4xl w-full flex flex-col max-h-[90vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div 
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-slate-900 border border-slate-800 text-white rounded-2xl shadow-2xl max-w-4xl w-full flex flex-col max-h-[90vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+        {...contentProps}
+      >
         
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-slate-950 border-b border-slate-800">

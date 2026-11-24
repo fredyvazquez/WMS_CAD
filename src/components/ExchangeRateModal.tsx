@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { DollarSign, RefreshCw, X, Check, Globe } from 'lucide-react';
 import { type ExchangeRates, saveExchangeRates, fetchLiveExchangeRates } from '../utils/exchangeRates';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface ExchangeRateModalProps {
   isOpen: boolean;
@@ -15,6 +16,12 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
   rates,
   onRatesUpdated
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'exchange-rate-modal',
+    isOpen,
+    onClose,
+  });
+
   const [usdInput, setUsdInput] = useState<string>(String(rates.usdToMxn));
   const [eurInput, setEurInput] = useState<string>(String(rates.eurToMxn));
   const [isFetchingLive, setIsFetchingLive] = useState(false);
@@ -64,8 +71,14 @@ export const ExchangeRateModal: React.FC<ExchangeRateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col">
+    <div 
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col"
+        {...contentProps}
+      >
         {/* Encabezado */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/50">
           <div className="flex items-center gap-2">

@@ -20,6 +20,7 @@ import {
   CheckSquare
 } from 'lucide-react';
 import type { Cell, CellItem, Rack, Article } from '../types';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface CellConfigurationModalProps {
   isOpen: boolean;
@@ -71,16 +72,25 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
   const [localItems, setLocalItems] = useState<CellItem[]>([]);
   const [activeTab, setActiveTab] = useState<'SUBDIVISIONS' | 'BOXES' | 'MERGE' | 'SHAPE'>('SUBDIVISIONS');
 
+  const { backdropProps, contentProps } = useModalClose({
+    id: `cell-config-${rack?.id || 'r'}-${cell?.row ?? 0}-${cell?.col ?? 0}`,
+    isOpen,
+    onClose,
+  });
+
   // Estado para gestión de cajas
   const [selectedBoxName, setSelectedBoxName] = useState<string>('Caja 1');
   const [boxNameInput, setBoxNameInput] = useState<string>('Caja 1');
   const [boxSearchFilter, setBoxSearchFilter] = useState<string>('');
+  const [splitOrientation, setSplitOrientation] = useState<'vertical' | 'horizontal'>('vertical');
 
   useEffect(() => {
     if (isOpen && cell) {
+      const initialOrientation = cell.splitType === 'horizontal' ? 'horizontal' : 'vertical';
+      setSplitOrientation(initialOrientation);
       const initialSubs = cell.subdivisions && cell.subdivisions > 1 
         ? cell.subdivisions 
-        : (cell.splitType === 'vertical' ? 2 : 1);
+        : (cell.splitType === 'vertical' || cell.splitType === 'horizontal' ? 2 : 1);
       setSubdivisions(initialSubs);
       const parsedItems: CellItem[] = JSON.parse(JSON.stringify(cell.items || []));
       setLocalItems(parsedItems);
@@ -298,10 +308,11 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
 
   // Guardar y aplicar todo
   const handleApply = () => {
+    const isDivided = subdivisions > 1;
     const updatedCell: Cell = {
       ...cell,
-      subdivisions: subdivisions > 1 ? subdivisions : 1,
-      splitType: subdivisions > 1 ? 'vertical' : 'none',
+      subdivisions: isDivided ? subdivisions : 1,
+      splitType: isDivided ? splitOrientation : 'none',
       items: localItems
     };
     onSaveCell(updatedCell);
@@ -368,11 +379,16 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
               onChange={(e) => handleMoveItemToSlot(item.id, e.target.value)}
               className="text-[10px] font-bold bg-slate-100 border border-slate-200 rounded px-1 py-0.5 text-slate-700 focus:outline-hidden cursor-pointer"
             >
-              {Array.from({ length: subdivisions }).map((_, targetIdx) => (
-                <option key={targetIdx} value={String(targetIdx + 1)}>
-                  Div {targetIdx + 1}
-                </option>
-              ))}
+              {Array.from({ length: subdivisions }).map((_, targetIdx) => {
+                const optLabel = splitOrientation === 'horizontal'
+                  ? (subdivisions === 2 ? (targetIdx === 0 ? 'Arriba (A)' : 'Abajo (B)') : `Nivel ${targetIdx + 1}`)
+                  : `División ${targetIdx + 1}`;
+                return (
+                  <option key={targetIdx} value={String(targetIdx + 1)}>
+                    {optLabel}
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}
@@ -381,8 +397,14 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[80] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+    <div 
+      className="fixed inset-0 z-[80] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+        {...contentProps}
+      >
         
         {/* Header */}
         <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
@@ -425,7 +447,9 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
             }`}
           >
             <Split size={14} />
-            <span>Divisiones Verticales ({subdivisions})</span>
+            <span>
+              Divisiones {splitOrientation === 'horizontal' ? 'Horizontales ⬒' : 'Verticales ◫'} ({subdivisions})
+            </span>
           </button>
 
           <button
@@ -471,19 +495,63 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
         {/* Modal Body */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
           
-          {/* TAB 1: DIVISIONES VERTICALES */}
+          {/* TAB 1: DIVISIONES */}
           {activeTab === 'SUBDIVISIONS' && (
             <div className="space-y-4">
+
+              {/* Selector de Orientación: Vertical vs Horizontal */}
+              <div className="bg-slate-100 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <span className="text-xs font-bold text-slate-800 block">
+                    Orientación de la división:
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Elige si deseas separar la celda en columnas contiguas o en niveles apilados.
+                  </span>
+                </div>
+                <div className="inline-flex rounded-xl p-1 bg-white border border-slate-300 gap-1 shrink-0 shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSplitOrientation('vertical');
+                      if (subdivisions < 2) setSubdivisions(2);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      splitOrientation === 'vertical'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>◫ Vertical (Columnas)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSplitOrientation('horizontal');
+                      if (subdivisions < 2) setSubdivisions(2);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      splitOrientation === 'horizontal'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>⬒ Horizontal (Niveles)</span>
+                  </button>
+                </div>
+              </div>
               
               {/* Stepper y Botones Mágicos de Auto-Ajuste */}
               <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <span className="text-xs font-bold text-indigo-950 block">
-                      Cantidad de divisiones verticales:
+                      Cantidad de divisiones {splitOrientation === 'horizontal' ? 'horizontales (niveles / pisos)' : 'verticales (columnas)'}:
                     </span>
                     <span className="text-[11px] text-indigo-800/80">
-                      Crea casillas verticales separadas (1 al lado de la otra) dentro de esta celda.
+                      {splitOrientation === 'horizontal'
+                        ? 'Crea niveles horizontales apilados (Arriba / Abajo o Pisos 1 a 6).'
+                        : 'Crea casillas verticales separadas (1 al lado de la otra) dentro de esta celda.'}
                     </span>
                   </div>
 
@@ -503,7 +571,7 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSetSubdivisions(subdivisions + 1)}
-                      disabled={subdivisions >= 10}
+                      disabled={subdivisions >= (splitOrientation === 'horizontal' ? 6 : 10)}
                       className="w-7 h-7 flex items-center justify-center rounded-lg bg-indigo-100 hover:bg-indigo-200 text-indigo-900 font-bold text-sm cursor-pointer"
                     >
                       +
@@ -532,7 +600,7 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
                       type="button"
                       onClick={handleAutoFitToArticles}
                       className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-98 text-white rounded-lg text-xs font-bold shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
-                      title="Genera tantas divisiones verticales como artículos haya y asigna uno a cada ranura"
+                      title="Genera tantas divisiones como artículos haya y asigna uno a cada ranura"
                     >
                       <Sparkles size={13} className="text-amber-300" />
                       <span>✨ Ajustar al número de artículos ({totalItemsCount} divisiones)</span>
@@ -542,7 +610,7 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
                   <span className="text-[11px] text-indigo-800/80 italic ml-auto">
                     {uniqueBoxes.length > 0 
                       ? `${uniqueBoxes.length} cajas detectadas en esta celda.`
-                      : 'Distribuye automáticamente artículos por espacio vertical.'}
+                      : 'Distribuye automáticamente artículos por compartimentos.'}
                   </span>
                 </div>
               </div>
@@ -551,14 +619,16 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide mb-2 flex items-center gap-1.5">
                   <Split size={14} className="text-indigo-600" />
-                  Compartimentos Generados ({subdivisions}):
+                  Compartimentos Generados ({subdivisions} {splitOrientation === 'horizontal' ? 'niveles' : 'columnas'}):
                 </h4>
 
                 <div className={`grid gap-2.5 ${
-                  subdivisions === 1 ? 'grid-cols-1' :
-                  subdivisions === 2 ? 'grid-cols-2' :
-                  subdivisions === 3 ? 'grid-cols-3' :
-                  'grid-cols-1 sm:grid-cols-2 md:grid-cols-4'
+                  splitOrientation === 'horizontal'
+                    ? 'grid-cols-1'
+                    : subdivisions === 1 ? 'grid-cols-1' :
+                      subdivisions === 2 ? 'grid-cols-2' :
+                      subdivisions === 3 ? 'grid-cols-3' :
+                      'grid-cols-1 sm:grid-cols-2 md:grid-cols-4'
                 }`}>
                   {Array.from({ length: subdivisions }).map((_, slotIdx) => {
                     const slotKey = String(slotIdx + 1);
@@ -580,6 +650,12 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
                     )) as string[];
                     const looseSlotItems = slotItems.filter(i => !(i.boxName || i.boxId)?.trim());
 
+                    const slotTitle = splitOrientation === 'horizontal'
+                      ? (subdivisions === 2
+                          ? (slotIdx === 0 ? 'Nivel 1: Arriba (A)' : 'Nivel 2: Abajo (B)')
+                          : (slotIdx === 0 ? 'Nivel 1: Superior (A)' : slotIdx === subdivisions - 1 ? `Nivel ${slotIdx + 1}: Inferior (${slotAltKey})` : `Nivel ${slotIdx + 1}: Medio (${slotAltKey})`))
+                      : `División ${slotIdx + 1} (${slotAltKey})`;
+
                     return (
                       <div 
                         key={slotIdx}
@@ -588,7 +664,7 @@ export const CellConfigurationModal: React.FC<CellConfigurationModalProps> = ({
                         {/* Cabecera de la Ranura */}
                         <div className="flex items-center justify-between border-b border-indigo-200/70 pb-1.5 mb-2">
                           <span className="font-mono text-xs font-black text-indigo-900">
-                            División {slotIdx + 1}
+                            {slotTitle}
                           </span>
                           <span className="text-[10px] bg-indigo-100 text-indigo-800 font-bold px-1.5 py-0.2 rounded border border-indigo-200">
                             {totalPiecesInSlot} pzs

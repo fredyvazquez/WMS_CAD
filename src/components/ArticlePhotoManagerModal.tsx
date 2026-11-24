@@ -7,6 +7,7 @@ import {
 import { optimizeImage, removeBackground, formatBytes, rotateImage } from '../utils/imageOptimizer';
 import { ImageInteractiveCropper } from './ImageInteractiveCropper';
 import type { ArticleImage } from '../types';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface ArticlePhotoManagerModalProps {
   articleId: string;
@@ -38,6 +39,12 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   onSave,
   onClose
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: `photo-manager-${articleId}`,
+    isOpen: true,
+    onClose,
+  });
+
   // Lista de fotos en borrador (máximo 5)
   const [photos, setPhotos] = useState<PhotoDraft[]>(() => {
     return initialImages.map(img => ({
@@ -405,8 +412,14 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   const currentPhoto = photos[selectedPhotoIndex];
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+    <div 
+      className="fixed inset-0 z-[200] flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+        {...contentProps}
+      >
         
         {/* ============================================================ */}
         {/* ENCABEZADO MODAL                                             */}

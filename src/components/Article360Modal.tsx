@@ -7,12 +7,14 @@ import {
   Building2, ExternalLink, AlertTriangle, Camera, Images, 
   Eye, Sparkles, ChevronLeft, ChevronRight, Loader2,
   ClipboardCheck, Plus, Save, RefreshCw,
-  Scale, CheckCircle2, AlertCircle, Clock
+  Scale, CheckCircle2, AlertCircle, Clock,
+  FileText, Edit3, Ruler, Link2
 } from 'lucide-react';
 import { CODE_STATUS_DEFINITIONS } from '../utils/codeStatus';
 import { getArticlePhysicalLocations, type ArticlePhysicalLocation } from '../utils/connectedArticleData';
 import { getCachedKardexTimeline } from '../utils/analyzerDb';
 import { ArticlePhotoManagerModal } from './ArticlePhotoManagerModal';
+import { ArticleMetadataEditModal } from './ArticleMetadataEditModal';
 import { ZoomableImageViewer } from './ZoomableImageViewer';
 import { getArticleMetadata, saveArticleMetadata, syncLocalMetadataToCloud } from '../utils/articleMetadataDb';
 import { 
@@ -21,7 +23,8 @@ import {
   getArticleCurrency, 
   type ExchangeRates 
 } from '../utils/exchangeRates';
-import type { ArticleMetadata, ArticleImage, PhysicalAuditEntry, PhysicalAuditRecord } from '../types';
+import type { Article, ArticleMetadata, ArticleImage, PhysicalAuditEntry, PhysicalAuditRecord } from '../types';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface Article360ModalProps {
   onNavigateToCAD?: (location: ArticlePhysicalLocation) => void;
@@ -56,6 +59,19 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
   const [photoModalTab, setPhotoModalTab] = useState<'GALLERY' | 'CAMERA'>('GALLERY');
   const [showGalleryModal, setShowGalleryModal] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState(0);
+  const [showEditMetadataModal, setShowEditMetadataModal] = useState(false);
+
+  const { backdropProps: article360BackdropProps, contentProps: article360ContentProps } = useModalClose({
+    id: `article-360-${articleId || 'main'}`,
+    isOpen: Boolean(articleId),
+    onClose: closeArticle360,
+  });
+
+  const { backdropProps: galleryBackdropProps } = useModalClose({
+    id: `article-gallery-${articleId || 'main'}`,
+    isOpen: showGalleryModal,
+    onClose: () => setShowGalleryModal(false),
+  });
 
   // Estados de Conteo Físico & Auditoría
   const [physicalCountInput, setPhysicalCountInput] = useState<number | ''>('');
@@ -280,6 +296,37 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
     return 'Almacén';
   }, [branches, activeBranchId]);
 
+  // Artículo efectivo para pasar al modal de edición de notas y medidas
+  const effectiveArticle: Article | null = useMemo(() => {
+    if (masterArticle) return masterArticle;
+    if (!cleanSku) return null;
+    return {
+      id: cleanSku,
+      status: 'ACTIVE',
+      description: description,
+      stock: {},
+      category: record?.category || 'General',
+    } as Article;
+  }, [masterArticle, cleanSku, description, record]);
+
+  // Guardar notas, medidas físicas y artículo sustituto
+  const handleSaveMetadata = async (fields: Partial<ArticleMetadata>) => {
+    if (!cleanSku) return;
+    const updated: ArticleMetadata = {
+      ...(metadata || { article_id: cleanSku, images: [] }),
+      ...fields,
+      article_id: cleanSku,
+      updated_at: new Date().toISOString()
+    };
+
+    await saveArticleMetadata(updated);
+    setMetadata(updated);
+    window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', { 
+      detail: { articleId: cleanSku, metadata: updated } 
+    }));
+    setShowEditMetadataModal(false);
+  };
+
   // Inicializar conteo físico cuando cambie metadata o stockTotal
   useEffect(() => {
     if (metadata?.physical_audit) {
@@ -404,8 +451,14 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
   if (!articleId) return null;
 
   return (
-    <div className="fixed inset-0 z-[150] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-150">
-      <div className="bg-white w-full max-w-5xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+    <div 
+      className="fixed inset-0 z-[150] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-150"
+      {...article360BackdropProps}
+    >
+      <div 
+        className="bg-white w-full max-w-5xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
+        {...article360ContentProps}
+      >
         
         {/* Encabezado Principal */}
         <div className="px-6 py-5 bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 border-b border-slate-700">
@@ -758,6 +811,106 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
                   </span>
                 </div>
 
+              </div>
+
+              {/* ============================================================ */}
+              {/* NOTAS TÉCNICAS & ESPECIFICACIONES FÍSICAS                     */}
+              {/* ============================================================ */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <FileText size={17} className="text-amber-500" />
+                    <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                      Notas Técnicas & Especificaciones Físicas
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isLoadingMetadata && (
+                      <Loader2 size={13} className="animate-spin text-slate-400" />
+                    )}
+                    {!isVentas ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowEditMetadataModal(true)}
+                        className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition-all active:scale-95"
+                        title="Editar notas, medidas o vincular versión nueva"
+                      >
+                        <Edit3 size={13} />
+                        <span>Editar Detalles</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
+                        Solo Lectura (Ventas)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Notas */}
+                  <div className="p-4 bg-amber-50/50 rounded-xl border border-amber-200/80 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
+                      <FileText size={14} className="text-amber-600" />
+                      <span>Notas de Inspección / Almacén:</span>
+                    </div>
+                    {metadata?.notes ? (
+                      <p className="text-sm font-semibold text-slate-800 leading-relaxed whitespace-pre-wrap">
+                        {metadata.notes}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">
+                        Sin notas registradas (ej. "revisar la cuerda", "verificar rosca fina").
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Medidas y Dimensiones */}
+                  <div className="p-4 bg-emerald-50/50 rounded-xl border border-emerald-200/80 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                      <Ruler size={14} className="text-emerald-600" />
+                      <span>Medidas & Dimensiones:</span>
+                    </div>
+                    {metadata?.dimensions ? (
+                      <p className="text-sm font-black text-emerald-700 font-mono">
+                        {metadata.dimensions}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">
+                        Sin medidas registradas (ej. "3/4 pulg x 2 pulg", "diámetro 12mm").
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Sustituto / Versión Nueva si está configurado */}
+                {metadata?.substitute_article_id && (
+                  <div className="p-3.5 bg-blue-50/60 rounded-xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Link2 size={15} className="text-blue-600 shrink-0" />
+                      <span className="text-xs font-bold text-blue-900">
+                        Artículo Sustituto / Versión Equivalente:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const openArticle360 = useStore.getState().openArticle360;
+                          openArticle360(metadata.substitute_article_id!);
+                        }}
+                        className="px-2.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white font-mono font-bold text-xs rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                        title="Ver ficha 360° del artículo sustituto"
+                      >
+                        <span>{metadata.substitute_article_id}</span>
+                        <ArrowRight size={11} />
+                      </button>
+                    </div>
+                    {metadata.substitute_notes && (
+                      <span className="text-xs text-blue-700 italic">
+                        "{metadata.substitute_notes}"
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Stock por Sucursal */}
@@ -1735,7 +1888,7 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
       {showGalleryModal && articleImages.length > 0 && (
         <div 
           className="fixed inset-0 z-[200] bg-black/90 backdrop-blur-md flex flex-col items-center justify-between p-4 sm:p-6 animate-in fade-in duration-150 select-none"
-          onClick={() => setShowGalleryModal(false)}
+          {...galleryBackdropProps}
         >
           {/* Barra superior de la galería */}
           <div 
@@ -1871,6 +2024,18 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
           initialTab={photoModalTab}
           onSave={handleSavePhotos}
           onClose={() => setShowPhotoModal(false)}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL: EDITOR DE NOTAS, MEDIDAS Y SUSTITUTO                  */}
+      {/* ============================================================ */}
+      {showEditMetadataModal && effectiveArticle && (
+        <ArticleMetadataEditModal
+          article={effectiveArticle}
+          initialMetadata={metadata}
+          onSave={handleSaveMetadata}
+          onClose={() => setShowEditMetadataModal(false)}
         />
       )}
     </div>

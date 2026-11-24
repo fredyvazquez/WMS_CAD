@@ -3,6 +3,7 @@ import { Stage, Layer, Rect, Text, Group, Transformer } from 'react-konva';
 import { useStore } from '../store/useStore';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { computeRackFillProps } from '../utils/rackColors';
+import { ZoomIn, ZoomOut } from 'lucide-react';
 
 
 export const LayoutEditor: React.FC = () => {
@@ -402,6 +403,168 @@ export const LayoutEditor: React.FC = () => {
     });
   };
 
+  // Gestos táctiles de 2 dedos (Pinch to zoom y pan) para móviles / tablets en Konva CAD 2D
+  const stageRef = useRef<any>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchCenterRef = useRef<{ x: number; y: number } | null>(null);
+  const isPinchingRef = useRef<boolean>(false);
+  const lastTapTimeRef = useRef<number>(0);
+
+  // Prevenir que Android WebView / navegador intercepte el gesto de pellizco
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const onNativeTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+
+    container.addEventListener('touchmove', onNativeTouchMove, { passive: false });
+    return () => {
+      container.removeEventListener('touchmove', onNativeTouchMove);
+    };
+  }, []);
+
+  const handleStageTouchStart = (e: any) => {
+    const rawTouches = e.evt?.touches || (e.touches as TouchList | undefined);
+    if (rawTouches && rawTouches.length >= 2) {
+      isPinchingRef.current = true;
+      const stage = e.target.getStage() || stageRef.current;
+      if (stage && stage.isDragging()) {
+        stage.stopDrag();
+      }
+
+      const t1 = rawTouches[0];
+      const t2 = rawTouches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      pinchStartDistRef.current = Math.max(10, dist);
+      pinchCenterRef.current = {
+        x: (t1.clientX + t2.clientX) / 2,
+        y: (t1.clientY + t2.clientY) / 2
+      };
+      return;
+    }
+
+    // Doble toque rápido con 1 dedo para zoom inteligente
+    if (rawTouches && rawTouches.length === 1) {
+      const now = Date.now();
+      if (now - lastTapTimeRef.current < 320) {
+        const stage = e.target.getStage() || stageRef.current;
+        if (stage) {
+          const pointer = stage.getPointerPosition();
+          if (pointer) {
+            const oldScale = stage.scaleX();
+            const targetScale = oldScale < 0.9 ? 1.4 : 0.45;
+            const mousePointTo = {
+              x: pointer.x / oldScale - stage.x() / oldScale,
+              y: pointer.y / oldScale - stage.y() / oldScale,
+            };
+            const newPos = {
+              x: -(mousePointTo.x - pointer.x / targetScale) * targetScale,
+              y: -(mousePointTo.y - pointer.y / targetScale) * targetScale,
+            };
+            setStageScale(targetScale);
+            setStagePos(newPos);
+            stage.scaleX(targetScale);
+            stage.scaleY(targetScale);
+            stage.position(newPos);
+            stage.batchDraw();
+            if (navigator.vibrate) navigator.vibrate(25);
+          }
+        }
+        lastTapTimeRef.current = 0;
+        return;
+      }
+      lastTapTimeRef.current = now;
+    }
+
+    if (!isPinchingRef.current) {
+      handleStageMouseDown(e);
+    }
+  };
+
+  const handleStageTouchMove = (e: any) => {
+    const rawTouches = e.evt?.touches || (e.touches as TouchList | undefined);
+    if (rawTouches && rawTouches.length >= 2) {
+      if (e.evt && e.evt.cancelable) {
+        e.evt.preventDefault();
+      }
+      const stage = e.target.getStage() || stageRef.current;
+      if (!stage) return;
+
+      if (stage.isDragging()) {
+        stage.stopDrag();
+      }
+
+      const t1 = rawTouches[0];
+      const t2 = rawTouches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      const newCenter = {
+        x: (t1.clientX + t2.clientX) / 2,
+        y: (t1.clientY + t2.clientY) / 2
+      };
+
+      if (!pinchStartDistRef.current || !pinchCenterRef.current) {
+        pinchStartDistRef.current = Math.max(10, dist);
+        pinchCenterRef.current = newCenter;
+        return;
+      }
+
+      const oldScale = stage.scaleX();
+      const currentPos = { x: stage.x(), y: stage.y() };
+
+      const stagePointTo = {
+        x: (pinchCenterRef.current.x - currentPos.x) / oldScale,
+        y: (pinchCenterRef.current.y - currentPos.y) / oldScale,
+      };
+
+      const scaleBy = dist / pinchStartDistRef.current;
+      const newScale = Math.min(Math.max(oldScale * scaleBy, 0.08), 5.0);
+
+      const dx = newCenter.x - pinchCenterRef.current.x;
+      const dy = newCenter.y - pinchCenterRef.current.y;
+
+      const newPos = {
+        x: newCenter.x - stagePointTo.x * newScale + dx,
+        y: newCenter.y - stagePointTo.y * newScale + dy,
+      };
+
+      stage.scaleX(newScale);
+      stage.scaleY(newScale);
+      stage.position(newPos);
+      stage.batchDraw();
+
+      setStageScale(newScale);
+      setStagePos(newPos);
+
+      pinchStartDistRef.current = Math.max(10, dist);
+      pinchCenterRef.current = newCenter;
+      return;
+    }
+
+    if (isPinchingRef.current) {
+      return;
+    }
+
+    handleStageMouseMove();
+  };
+
+  const handleStageTouchEnd = (e: any) => {
+    const rawTouches = e.evt?.touches || (e.touches as TouchList | undefined);
+    if (!rawTouches || rawTouches.length < 2) {
+      pinchStartDistRef.current = null;
+      pinchCenterRef.current = null;
+    }
+    if (!rawTouches || rawTouches.length === 0) {
+      setTimeout(() => {
+        isPinchingRef.current = false;
+      }, 60);
+    }
+    handleStageMouseUp(e);
+  };
+
   const handleRackCacheRef = useCallback((node: any, isSelected: boolean) => {
     if (!node) return;
     if (isSelected) {
@@ -502,22 +665,45 @@ export const LayoutEditor: React.FC = () => {
   const isMediumLOD = stageScale < 0.70;
 
   return (
-    <div className="w-full h-full bg-slate-200 overflow-hidden outline-none relative" ref={containerRef} tabIndex={0}>
-      <div className="absolute bottom-20 left-4 md:bottom-4 flex flex-col gap-2 z-10 pointer-events-auto">
-        <button className="bg-white/90 backdrop-blur shadow-md w-10 h-10 flex items-center justify-center rounded-full text-slate-700 font-bold text-xl" onClick={(e) => { e.preventDefault(); setStageScale(s => s * 1.2); }}>+</button>
-        <button className="bg-white/90 backdrop-blur shadow-md w-10 h-10 flex items-center justify-center rounded-full text-slate-700 font-bold text-xl" onClick={(e) => { e.preventDefault(); setStageScale(s => s / 1.2); }}>-</button>
+    <div className="w-full h-full bg-slate-200 overflow-hidden outline-none relative touch-none select-none" ref={containerRef} tabIndex={0}>
+      <div className="absolute bottom-20 left-4 md:bottom-4 flex flex-col gap-1.5 z-10 pointer-events-auto bg-white/95 backdrop-blur-sm shadow-xl rounded-2xl border border-slate-300/80 p-1">
+        <button 
+          type="button"
+          className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 hover:text-slate-900 active:scale-90 transition-all cursor-pointer" 
+          onClick={(e) => { e.preventDefault(); setStageScale(s => Math.min(5.0, Number((s * 1.25).toFixed(3)))); }}
+          title="Acercar plano (Zoom In - o pellizca con dos dedos)"
+        >
+          <ZoomIn size={18} />
+        </button>
+        <button 
+          type="button"
+          className="w-10 h-8 flex items-center justify-center rounded-lg text-slate-800 font-mono font-bold text-[11px] hover:bg-slate-100 active:scale-95 transition-all cursor-pointer" 
+          onClick={(e) => { e.preventDefault(); setStageScale(1); setStagePos({ x: 50, y: 50 }); }}
+          title="Restablecer zoom al 100% y centrar plano"
+        >
+          {Math.round(stageScale * 100)}%
+        </button>
+        <button 
+          type="button"
+          className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 hover:text-slate-900 active:scale-90 transition-all cursor-pointer" 
+          onClick={(e) => { e.preventDefault(); setStageScale(s => Math.max(0.08, Number((s / 1.25).toFixed(3)))); }}
+          title="Alejar plano (Zoom Out - o junta dos dedos)"
+        >
+          <ZoomOut size={18} />
+        </button>
       </div>
       <Stage 
+        ref={stageRef}
         width={dimensions.width} 
         height={dimensions.height} 
         onMouseDown={handleStageMouseDown}
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleStageMouseUp}
-        onTouchStart={handleStageMouseDown}
-        onTouchMove={handleStageMouseMove}
-        onTouchEnd={handleStageMouseUp}
+        onTouchStart={handleStageTouchStart}
+        onTouchMove={handleStageTouchMove}
+        onTouchEnd={handleStageTouchEnd}
         onWheel={handleWheel}
-        draggable
+        draggable={!isPinchingRef.current}
         onDragEnd={(e) => {
           if (e.target === e.target.getStage()) {
              setStagePos({ x: e.target.x(), y: e.target.y() });

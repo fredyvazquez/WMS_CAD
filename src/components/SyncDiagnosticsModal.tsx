@@ -14,6 +14,7 @@ import { idbGetAllArticleMetadata } from '../lib/idbStorage';
 import { syncLocalMetadataToCloud } from '../utils/articleMetadataDb';
 import type { PendingSyncAnalysis, SystemLog, LogLevel, ArticleMetadata } from '../types';
 import { logger } from '../lib/logger';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface SyncDiagnosticsModalProps {
   isOpen: boolean;
@@ -21,6 +22,12 @@ interface SyncDiagnosticsModalProps {
 }
 
 export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOpen, onClose }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'sync-diagnostics-modal',
+    isOpen,
+    onClose,
+  });
+
   const {
     branches,
     articles,
@@ -283,10 +290,13 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+    <div 
+      className="fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200"
+      {...backdropProps}
+    >
       <div 
         className="max-w-3xl w-full max-h-[92vh] flex flex-col bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        {...contentProps}
       >
         {/* Encabezado del Modal */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/90">
@@ -527,13 +537,13 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   </div>
                 </div>
                 <a
-                  href="/wms_cad_v1.3.1.apk"
-                  download="wms_cad_v1.3.1.apk"
+                  href="/wms_cad_v1.3.2.apk"
+                  download="wms_cad_v1.3.2.apk"
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shrink-0 shadow-sm"
-                  title="Descargar instalador APK v1.3.1 para Android"
+                  title="Descargar instalador APK v1.3.2 para Android"
                 >
                   <Download size={14} />
-                  <span>Descargar APK v1.3.1</span>
+                  <span>Descargar APK v1.3.2</span>
                 </a>
               </div>
 

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import type { Article, ArticleMetadata } from '../types';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface ArticleMetadataEditModalProps {
   article: Article;
@@ -19,6 +20,12 @@ export const ArticleMetadataEditModal: React.FC<ArticleMetadataEditModalProps> =
   onSave,
   onClose
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: `article-metadata-edit-${article?.id || 'main'}`,
+    isOpen: true,
+    onClose,
+  });
+
   const articles = useStore(state => state.articles);
 
   const [notes, setNotes] = useState(initialMetadata?.notes || '');
@@ -87,8 +94,14 @@ export const ArticleMetadataEditModal: React.FC<ArticleMetadataEditModalProps> =
   };
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+    <div 
+      className="fixed inset-0 z-[200] flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+        {...contentProps}
+      >
         
         {/* Encabezado */}
         <div className="p-4 md:px-6 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">

@@ -7,6 +7,7 @@ import {
   SwitchCamera, Keyboard, Send, AlertTriangle, Layers,
   Minus, Plus
 } from 'lucide-react';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface ScannedItem {
   id: string;
@@ -75,6 +76,12 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
   title = "Escáner de Código de Barras",
   initialItems
 }) => {
+  useModalClose({
+    id: 'camera-scanner',
+    isOpen: true,
+    onClose,
+  });
+
   const [error, setError] = useState<string | null>(null);
   const [scanHistory, setScanHistory] = useState<ScannedItem[]>(() => {
     if (initialItems && initialItems.length > 0) {
@@ -82,7 +89,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
         id: `${it.code}-${it.time || Date.now()}-${Math.random().toString(36).substring(7)}`,
         code: it.code,
         time: it.time || Date.now(),
-        quantity: Math.max(1, it.quantity || 1)
+        quantity: it.quantity !== undefined ? Math.max(0, it.quantity) : 1
       }));
     }
     return [];
@@ -1166,7 +1173,7 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
               </span>
               {scanHistory.length > 0 && (
                 <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[10px] px-2 py-0.5 rounded-full font-mono font-bold">
-                  Total: {scanHistory.reduce((acc, it) => acc + (it.quantity || 1), 0)} pzas
+                  Total: {scanHistory.reduce((acc, it) => acc + (it.quantity !== undefined ? Number(it.quantity) : 0), 0)} pzas
                 </span>
               )}
             </div>

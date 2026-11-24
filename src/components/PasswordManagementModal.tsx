@@ -12,6 +12,7 @@ import {
   requestPasswordReset,
   type PasswordRequestItem 
 } from '../lib/supabase';
+import { useModalClose } from '../hooks/useModalClose';
 
 // ============================================================================
 // MODAL: SOLICITAR CONTRASEÑA (PÚBLICO EN PANTALLA DE LOGIN)
@@ -27,6 +28,12 @@ export function RequestPasswordModal({
   onClose,
   initialIdentifier = '',
 }: RequestPasswordModalProps) {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'request-password-modal',
+    isOpen,
+    onClose,
+  });
+
   const [identifier, setIdentifier] = useState(initialIdentifier);
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -68,8 +75,14 @@ export function RequestPasswordModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    <div 
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+        {...contentProps}
+      >
         {/* Header */}
         <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-3">
@@ -546,11 +559,23 @@ export interface AdminPasswordRequestsModalProps {
 }
 
 export function AdminPasswordRequestsModal({ isOpen, onClose, onRequestsUpdated }: AdminPasswordRequestsModalProps) {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'admin-password-modal',
+    isOpen,
+    onClose,
+  });
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]">
+    <div 
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]"
+        {...contentProps}
+      >
         {/* Header */}
         <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50 shrink-0">
           <div className="flex items-center gap-3">
@@ -738,11 +763,23 @@ export interface ChangeMyPasswordModalProps {
 }
 
 export function ChangeMyPasswordModal({ isOpen, onClose }: ChangeMyPasswordModalProps) {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'change-password-modal',
+    isOpen,
+    onClose,
+  });
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    <div 
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-white w-full max-w-sm rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+        {...contentProps}
+      >
         <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">

@@ -764,11 +764,11 @@ export const DailyCycleCount: React.FC = () => {
 
       // Clone items of the cell
       let cellItems: any[] = (foundCell?.items || []).map((i: any) => ({ ...i }));
-      if (cellItems.length === 0 && foundCell?.articleId && foundCell.quantity > 0) {
+      if (cellItems.length === 0 && foundCell?.articleId) {
         cellItems.push({
           id: `legacy-${Date.now()}`,
           articleId: foundCell.articleId,
-          quantity: foundCell.quantity,
+          quantity: foundCell.quantity !== undefined ? Number(foundCell.quantity) : 0,
           notes: foundCell.notes,
           registeredAt: foundCell.registeredAt
         });
@@ -947,11 +947,11 @@ export const DailyCycleCount: React.FC = () => {
         if (!foundRack) continue;
 
         let cellItems: any[] = (foundCell?.items || []).map((i: any) => ({ ...i }));
-        if (cellItems.length === 0 && foundCell?.articleId && foundCell.quantity > 0) {
+        if (cellItems.length === 0 && foundCell?.articleId) {
           cellItems.push({
             id: `legacy-${Date.now()}`,
             articleId: foundCell.articleId,
-            quantity: foundCell.quantity,
+            quantity: foundCell.quantity !== undefined ? Number(foundCell.quantity) : 0,
             notes: foundCell.notes,
             registeredAt: foundCell.registeredAt
           });
@@ -1201,7 +1201,7 @@ export const DailyCycleCount: React.FC = () => {
           rk.cells?.forEach(c => {
             const cellItems = c.items && c.items.length > 0
               ? c.items
-              : (c.articleId ? [{ articleId: c.articleId, quantity: c.quantity || 1 }] : []);
+              : (c.articleId ? [{ articleId: c.articleId, quantity: c.quantity !== undefined ? c.quantity : 0 }] : []);
             const match = cellItems.find(i => i.articleId?.trim().toUpperCase() === cleanSku);
             if (match) {
               articleLocations.push({
@@ -1213,7 +1213,7 @@ export const DailyCycleCount: React.FC = () => {
                 branchId: currentBranch.id,
                 cellRow: c.row,
                 cellCol: c.col,
-                quantity: match.quantity || 1,
+                quantity: match.quantity !== undefined ? match.quantity : 0,
                 locationLabel: `${rk.name} - F${c.row + 1} C${c.col + 1}`
               });
             }
@@ -1339,11 +1339,11 @@ export const DailyCycleCount: React.FC = () => {
             const cellKey = `${rk.id}-${c.row}-${c.col}`;
             const clonedItems = (c.items || []).map(i => ({ ...i }));
             // Backward compat single article
-            if (clonedItems.length === 0 && c.articleId && c.quantity > 0) {
+            if (clonedItems.length === 0 && c.articleId) {
               clonedItems.push({
                 id: `legacy-${Date.now()}`,
                 articleId: c.articleId,
-                quantity: c.quantity,
+                quantity: c.quantity !== undefined ? c.quantity : 0,
                 notes: c.notes
               });
             }

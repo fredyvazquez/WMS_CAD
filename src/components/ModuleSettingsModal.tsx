@@ -9,6 +9,7 @@ import {
 import { UserRoleAreaMatrix } from './UserRoleAreaMatrix';
 import { AdminPasswordRequestsView, ChangeMyPasswordView } from './PasswordManagementModal';
 import { WhatsAppSettingsPanel } from './WhatsAppSettingsPanel';
+import { useModalClose } from '../hooks/useModalClose';
 
 export interface ModuleConfig {
   // Módulos / Vistas
@@ -91,6 +92,12 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
   initialTab
 }) => {
   const [localConfig, setLocalConfig] = useState<ModuleConfig>(config);
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'module-settings-modal',
+    isOpen,
+    onClose,
+  });
+
   const [activeTab, setActiveTab] = useState<SettingsTabType>(() => {
     if (initialTab) return initialTab;
     if (userRole !== 'ADMIN') return 'SECURITY';
@@ -295,14 +302,20 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
     .length;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className={`bg-white w-full ${
-        activeTab === 'MATRIX' || activeTab === 'REQUESTS'
-          ? 'max-w-6xl'
-          : activeTab === 'SECURITY'
-          ? 'max-w-xl'
-          : 'max-w-2xl'
-      } max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 transition-all duration-200 animate-in fade-in zoom-in-95`}>
+    <div 
+      className="fixed inset-0 z-[100] bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      {...backdropProps}
+    >
+      <div 
+        className={`bg-white w-full ${
+          activeTab === 'MATRIX' || activeTab === 'REQUESTS'
+            ? 'max-w-6xl'
+            : activeTab === 'SECURITY'
+            ? 'max-w-xl'
+            : 'max-w-2xl'
+        } max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 transition-all duration-200 animate-in fade-in zoom-in-95`}
+        {...contentProps}
+      >
         
         {/* Modal Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 flex-shrink-0">
@@ -595,14 +608,14 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
                   <div className="ml-3 flex-shrink-0 flex items-center gap-2">
                     {item.key === 'apkDownload' && (
                       <a
-                        href="/wms_cad_v1.3.1.apk"
-                        download="wms_cad_v1.3.1.apk"
+                        href="/wms_cad_v1.3.2.apk"
+                        download="wms_cad_v1.3.2.apk"
                         onClick={(e) => e.stopPropagation()}
                         className="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1 shrink-0"
-                        title="Descargar APK v1.3.1 directamente"
+                        title="Descargar APK v1.3.2 directamente"
                       >
                         <Download size={13} />
-                        <span>Bajar v1.3.1</span>
+                        <span>Bajar v1.3.2</span>
                       </a>
                     )}
                     <div 

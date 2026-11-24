@@ -4,6 +4,7 @@ import {
   Search, AlertTriangle, Layers, CheckSquare
 } from 'lucide-react';
 import type { Rack, Cell, CellItem, Article } from '../types';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface RackBoxManagerModalProps {
   isOpen: boolean;
@@ -50,6 +51,12 @@ export const RackBoxManagerModal: React.FC<RackBoxManagerModalProps> = ({
   onSaveBox,
   onDeleteBox
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: `rack-box-manager-${rack?.id || 'r'}-${initialCellRow}-${initialCellCol}`,
+    isOpen,
+    onClose,
+  });
+
   const [selectedCellCoord, setSelectedCellCoord] = useState<{ row: number; col: number }>({
     row: initialCellRow,
     col: initialCellCol
@@ -93,7 +100,7 @@ export const RackBoxManagerModal: React.FC<RackBoxManagerModalProps> = ({
       return [{
         id: stableId,
         articleId: currentCell.articleId,
-        quantity: currentCell.quantity || 1
+        quantity: currentCell.quantity !== undefined ? currentCell.quantity : 0
       }];
     }
     return [];
@@ -120,7 +127,7 @@ export const RackBoxManagerModal: React.FC<RackBoxManagerModalProps> = ({
         : (c.articleId ? [{
             id: c.id || `c-${c.row}-${c.col}-item-0`,
             articleId: c.articleId,
-            quantity: c.quantity || 1
+            quantity: c.quantity !== undefined ? c.quantity : 0
           }] : []);
       cItems.forEach(it => {
         itemsWithCell.push({ item: it, cell: c });
@@ -263,14 +270,12 @@ export const RackBoxManagerModal: React.FC<RackBoxManagerModalProps> = ({
 
   return (
     <div 
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="fixed inset-0 z-[85] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      {...backdropProps}
     >
       <div 
         className="bg-white rounded-2xl shadow-2xl border border-amber-300 w-full max-w-2xl flex flex-col max-h-[92vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150"
-        onClick={(e) => e.stopPropagation()}
+        {...contentProps}
       >
         {/* Header */}
         <div className="bg-gradient-to-r from-amber-600 via-amber-700 to-amber-800 text-white p-3.5 sm:p-4 flex items-center justify-between shrink-0 shadow-sm">

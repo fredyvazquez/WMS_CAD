@@ -100,7 +100,7 @@ export function computeRackFillProps(
       const cell = cells.find((cellItem: any) => cellItem.row === r && cellItem.col === c);
       const items = cell?.items && cell.items.length > 0 
         ? cell.items 
-        : (cell?.articleId ? [{ articleId: cell.articleId, quantity: cell.quantity || 1 }] : []);
+        : (cell?.articleId ? [{ articleId: cell.articleId, quantity: cell.quantity !== undefined ? cell.quantity : 0 }] : []);
       
       if (items.length === 0) {
         emptyCellsCount++;

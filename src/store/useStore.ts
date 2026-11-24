@@ -862,15 +862,12 @@ export const useStore = create<WMSStore>()(
             cell.id = cellId;
 
             if (!cell.items) {
-              cell.items = cell.articleId ? [{ id: `${Date.now()}`, articleId: cell.articleId, quantity: cell.quantity || 1 }] : [];
+              cell.items = cell.articleId ? [{ id: `${Date.now()}`, articleId: cell.articleId, quantity: cell.quantity !== undefined ? cell.quantity : 0 }] : [];
             }
             const item = cell.items.find((i: any) => i.articleId === articleId);
             if (item) {
-              item.quantity = Math.max(0, (item.quantity || 0) + delta);
+              item.quantity = Math.max(0, (item.quantity ?? 0) + delta);
               item.registeredAt = new Date().toISOString();
-              if (item.quantity === 0) {
-                cell.items = cell.items.filter((i: any) => i.articleId !== articleId);
-              }
             }
             if (cell.items.length > 0) {
               cell.articleId = cell.items[0].articleId;
@@ -1697,23 +1694,21 @@ export const useStore = create<WMSStore>()(
             let rackChanged = false;
             const newCells = rk.cells.map(c => {
               const curCellId = (c.id || '').trim().toUpperCase();
+              const curCoordId = `${rk.id}-r${c.row}-c${c.col}`.trim().toUpperCase();
               const curBarcode = ((c as any).barcode_location || '').trim().toUpperCase();
-              const matches = curCellId === cleanCellId || curBarcode === cleanCellId;
+              const matches = curCellId === cleanCellId || curCoordId === cleanCellId || curBarcode === cleanCellId;
               if (!matches) return c;
               rackChanged = true;
               found = true;
-              let items = c.items ? [...c.items] : (c.articleId ? [{ id: `${Date.now()}`, articleId: c.articleId, quantity: c.quantity || 1 }] : []);
+              let items = c.items ? [...c.items] : (c.articleId ? [{ id: `${Date.now()}`, articleId: c.articleId, quantity: c.quantity !== undefined ? c.quantity : 0 }] : []);
               const itemIdx = items.findIndex(it => (it.articleId || '').trim().toUpperCase() === cleanArtId);
-              if (quantity <= 0) {
-                if (itemIdx !== -1) items.splice(itemIdx, 1);
+              const nowIso = new Date().toISOString();
+              const boxProps = boxName !== undefined ? { boxName: boxName || undefined, boxId: boxId || undefined } : {};
+              const validQuantity = Math.max(0, quantity);
+              if (itemIdx !== -1) {
+                items[itemIdx] = { ...items[itemIdx], quantity: validQuantity, registeredAt: nowIso, ...boxProps };
               } else {
-                const nowIso = new Date().toISOString();
-                const boxProps = boxName !== undefined ? { boxName: boxName || undefined, boxId: boxId || undefined } : {};
-                if (itemIdx !== -1) {
-                  items[itemIdx] = { ...items[itemIdx], quantity, registeredAt: nowIso, ...boxProps };
-                } else {
-                  items.push({ id: `${Date.now()}`, articleId: cleanArtId, quantity, registeredAt: nowIso, ...boxProps });
-                }
+                items.push({ id: `${Date.now()}`, articleId: cleanArtId, quantity: validQuantity, registeredAt: nowIso, ...boxProps });
               }
               const firstItem = items[0];
               const updatedCell = {

@@ -107,7 +107,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap: _
         const processRack = (rack: any) => {
           if (!rack.cells) return;
           rack.cells.forEach((cell: any) => {
-            const cellItems = cell.items && cell.items.length > 0 ? cell.items : (cell.articleId ? [{ articleId: cell.articleId, quantity: 1 }] : []);
+            const cellItems = cell.items && cell.items.length > 0 ? cell.items : (cell.articleId ? [{ articleId: cell.articleId, quantity: cell.quantity !== undefined ? Number(cell.quantity) : 0 }] : []);
             cellItems.forEach((item: any) => {
               if (!item.articleId) return;
               const articleData = articleMap.get(item.articleId.trim().toUpperCase());
@@ -148,7 +148,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap: _
               }
               
               const group = map.get(key)!;
-              group.totalQuantity += (item.quantity || 1);
+              group.totalQuantity += (item.quantity !== undefined ? Number(item.quantity) : 0);
               group.difference = group.totalQuantity - group.theoreticalQuantity;
               group.locations.push({
                 roomId: room.id,
@@ -157,7 +157,7 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap: _
                 rackId: rack.id,
                 rackName: rack.name,
                 locationLabel: `${rack.name} - F${cell.row + 1} C${cell.col + 1}`,
-                quantity: item.quantity || 1,
+                quantity: item.quantity !== undefined ? Number(item.quantity) : 0,
                 cellRow: cell.row,
                 cellCol: cell.col,
                 registeredAt: item.registeredAt || cell.registeredAt

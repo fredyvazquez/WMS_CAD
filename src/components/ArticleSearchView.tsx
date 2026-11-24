@@ -137,6 +137,21 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     }
   };
 
+  // Escuchar si otros módulos (ej. Resumen 360°) actualizan notas, fotos o medidas
+  useEffect(() => {
+    const handleUpdate = (e: any) => {
+      if (e?.detail?.articleId && selectedArticle && e.detail.articleId.trim().toUpperCase() === selectedArticle.id.trim().toUpperCase()) {
+        if (e.detail.metadata) {
+          setSelectedMetadata(e.detail.metadata);
+        } else {
+          loadMetadata(selectedArticle.id);
+        }
+      }
+    };
+    window.addEventListener('wms:article-metadata-updated', handleUpdate);
+    return () => window.removeEventListener('wms:article-metadata-updated', handleUpdate);
+  }, [selectedArticle]);
+
   // Manejador de selección de artículo
   const handleSelectArticle = (art: Article) => {
     setSelectedArticle(art);
@@ -359,6 +374,9 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     await saveArticleMetadata(updated);
     setSelectedMetadata(updated);
     refreshCoverage();
+    window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', {
+      detail: { articleId: cleanSku, metadata: updated }
+    }));
   };
 
   // Guardar notas, medidas y sustituto
@@ -375,6 +393,9 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     await saveArticleMetadata(updated);
     setSelectedMetadata(updated);
     refreshCoverage();
+    window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', {
+      detail: { articleId: cleanSku, metadata: updated }
+    }));
   };
 
   // Ubicaciones físicas del artículo seleccionado

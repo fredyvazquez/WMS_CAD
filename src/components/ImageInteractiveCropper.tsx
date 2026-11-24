@@ -4,6 +4,7 @@ import {
   Sparkles, Loader2, ZoomIn, ZoomOut
 } from 'lucide-react';
 import { cropImage, rotateImage, optimizeImage } from '../utils/imageOptimizer';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface ImageInteractiveCropperProps {
   imageUrl: string;
@@ -31,6 +32,12 @@ export const ImageInteractiveCropper: React.FC<ImageInteractiveCropperProps> = (
   onApplyCrop,
   onCancel
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'image-interactive-cropper',
+    isOpen: true,
+    onClose: onCancel,
+  });
+
   const [currentUrl, setCurrentUrl] = useState<string>(imageUrl);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -289,8 +296,14 @@ export const ImageInteractiveCropper: React.FC<ImageInteractiveCropperProps> = (
   const cropPixelHeight = naturalSize.height > 0 ? Math.round((crop.height / 100) * naturalSize.height) : 0;
 
   return (
-    <div className="fixed inset-0 z-[200] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-slate-800 text-white rounded-3xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[95vh] overflow-hidden">
+    <div 
+      className="fixed inset-0 z-[220] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-slate-900 border border-slate-800 text-white rounded-3xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[95vh] overflow-hidden"
+        {...contentProps}
+      >
         
         {/* Cabecera */}
         <div className="flex items-center justify-between px-5 py-3.5 bg-slate-950 border-b border-slate-800 shrink-0">

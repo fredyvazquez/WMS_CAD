@@ -6,6 +6,7 @@ import {
   FileSpreadsheet, X, AlertTriangle, 
   ArrowRight, Plus, Trash2, Loader2, Sparkles, Table, ShieldCheck
 } from 'lucide-react';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface ExcelMappingModalProps {
   file: File;
@@ -20,6 +21,12 @@ export const ExcelMappingModal: React.FC<ExcelMappingModalProps> = ({
   onConfirm,
   onCancel
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'excel-mapping-modal',
+    isOpen: true,
+    onClose: onCancel,
+  });
+
   const [mapping, setMapping] = useState<ColumnMapping>(inspection.detectedMapping);
   const [flagNegativeAudits, setFlagNegativeAudits] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -66,8 +73,14 @@ export const ExcelMappingModal: React.FC<ExcelMappingModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-scale-up">
+    <div 
+      className="fixed inset-0 z-[100] bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-scale-up"
+        {...contentProps}
+      >
         {/* Modal Header */}
         <div className="p-5 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">
           <div className="flex items-center gap-3">

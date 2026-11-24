@@ -37,6 +37,7 @@ import {
 import { getPendingPasswordRequestsCount, getBackendUrl, isNativeApp } from './lib/supabase';
 import { subscribeDiscrepancyCount, getSyncDiscrepancyCount, initOfflineQueueManager } from './utils/offlineQueue';
 import type { Article } from './types';
+import { useModalClose } from './hooks/useModalClose';
 
 function App() {
   const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE' | 'SEARCH'>('LAYOUT');
@@ -121,6 +122,12 @@ function App() {
   const [omitTitlesAndDashes, setOmitTitlesAndDashes] = useState(true); // Default true: limpia títulos y guiones
   const [omitNoStockCode, setOmitNoStockCode] = useState(false); // Omitir @ (sin existencia en Edison)
   const [selectedStatusModalInfo, setSelectedStatusModalInfo] = useState<{ symbol: string; def: any; articleId: string; description?: string } | null>(null);
+
+  const { backdropProps: statusModalBackdropProps, contentProps: statusModalContentProps } = useModalClose({
+    id: 'status-info-modal',
+    isOpen: Boolean(selectedStatusModalInfo),
+    onClose: () => setSelectedStatusModalInfo(null),
+  });
   const [articlePage, setArticlePage] = useState(1);
   const [articlePageSize, setArticlePageSize] = useState(50);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
@@ -723,20 +730,20 @@ function App() {
             {/* Descargar APK Android */}
             <div className="pt-2 text-center">
               <a
-                href="/wms_cad_v1.3.1.apk"
-                download="wms_cad_v1.3.1.apk"
+                href="/wms_cad_v1.3.2.apk"
+                download="wms_cad_v1.3.2.apk"
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 hover:text-emerald-800 text-xs font-semibold rounded-lg border border-emerald-200 transition-colors shadow-2xs w-full"
-                title="Descargar instalador APK v1.3.1 para Android"
+                title="Descargar instalador APK v1.3.2 para Android"
               >
                 <Smartphone size={14} className="text-emerald-600" />
-                <span>Descargar App Android (.APK v1.3.1)</span>
+                <span>Descargar App Android (.APK v1.3.2)</span>
               </a>
             </div>
           </div>
 
           <div className="mt-4 pt-3 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.1</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.2</strong>
             </span>
             <div className="mt-1 text-[10px] text-slate-400 font-mono flex items-center justify-center gap-1">
               <span>Servidor:</span>
@@ -946,9 +953,9 @@ function App() {
             type="button"
             onClick={() => setShowSyncDiagnosticsModal(true)}
             className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0 hover:bg-emerald-500/30 transition-colors cursor-pointer" 
-            title="WMS Edison v1.3.1 - Haz clic para ver estado y diagnóstico del sistema"
+            title="WMS Edison v1.3.2 - Haz clic para ver estado y diagnóstico del sistema"
           >
-            v1.3.1
+            v1.3.2
           </button>
 
           {/* Badge informativo de sincronización o cambios pendientes (Solo Admin) */}
@@ -1093,10 +1100,10 @@ function App() {
           {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
           {(moduleConfig.apkDownload ?? true) && (
             <a
-              href="/wms_cad_v1.3.1.apk"
-              download="wms_cad_v1.3.1.apk"
+              href="/wms_cad_v1.3.2.apk"
+              download="wms_cad_v1.3.2.apk"
               className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
-              title="Descargar App Android (APK v1.3.1) para pistolas lectoras y celulares"
+              title="Descargar App Android (APK v1.3.2) para pistolas lectoras y celulares"
             >
               <Smartphone size={20} />
             </a>
@@ -2320,8 +2327,14 @@ function App() {
         />
       )}
       {selectedStatusModalInfo && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 space-y-4 animate-scale-up">
+        <div 
+          className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          {...statusModalBackdropProps}
+        >
+          <div 
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 space-y-4 animate-scale-up"
+            {...statusModalContentProps}
+          >
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-3">
                 <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg font-black border ${selectedStatusModalInfo.def.badgeBg} ${selectedStatusModalInfo.def.badgeBorder}`}>

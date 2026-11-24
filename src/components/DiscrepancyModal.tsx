@@ -16,6 +16,7 @@ import {
   resolveDiscrepancyRecord
 } from '../utils/offlineQueue';
 import type { WmsDiscrepancyRecord } from '../lib/idbStorage';
+import { useModalClose } from '../hooks/useModalClose';
 
 interface DiscrepancyModalProps {
   isOpen: boolean;
@@ -28,6 +29,12 @@ export const DiscrepancyModal: React.FC<DiscrepancyModalProps> = ({
   onClose,
   userRole = 'ADMIN'
 }) => {
+  const { backdropProps, contentProps } = useModalClose({
+    id: 'discrepancy-modal',
+    isOpen,
+    onClose,
+  });
+
   const [discrepancies, setDiscrepancies] = useState<WmsDiscrepancyRecord[]>([]);
   const [filterStatus, setFilterStatus] = useState<'OPEN' | 'RESOLVED' | 'ALL'>('OPEN');
   const [searchQuery, setSearchQuery] = useState('');
@@ -96,8 +103,14 @@ export const DiscrepancyModal: React.FC<DiscrepancyModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl text-slate-100 overflow-hidden">
+    <div 
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in duration-200"
+      {...backdropProps}
+    >
+      <div 
+        className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl text-slate-100 overflow-hidden"
+        {...contentProps}
+      >
         
         {/* Encabezado */}
         <div className="px-6 py-4 bg-slate-800/90 border-b border-slate-700/80 flex items-center justify-between">
