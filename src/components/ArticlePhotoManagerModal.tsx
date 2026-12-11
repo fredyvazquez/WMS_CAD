@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { 
   X, Camera, Upload, Trash2, Check, Sparkles, 
   Eye, AlertCircle, Sliders, SwitchCamera, Loader2, ShieldCheck,
-  RotateCw, Crop, Zap, ZapOff
+  RotateCw, Crop, Zap, ZapOff, ZoomIn, ZoomOut
 } from 'lucide-react';
 import { optimizeImage, removeBackground, formatBytes, rotateImage } from '../utils/imageOptimizer';
 import { ImageInteractiveCropper } from './ImageInteractiveCropper';
@@ -86,21 +86,84 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [videoAspect, setVideoAspect] = useState<number>(4 / 3);
+  const [isCompactLandscape, setIsCompactLandscape] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth > window.innerHeight && window.innerHeight <= 580;
+  });
+  const [cameraZoom, setCameraZoom] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('wms_camera_zoom'));
+      return !isNaN(saved) && saved >= 1 && saved <= 4 ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [hwZoomRange, setHwZoomRange] = useState<{ min: number; max: number; step: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Sincronizar aspect ratio real del stream de video y orientación del celular
+  const syncVideoAspect = () => {
+    const v = videoRef.current;
+    if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+      setVideoAspect(v.videoWidth / v.videoHeight);
+    }
+  };
+
+  useEffect(() => {
+    const handleResizeOrRotate = () => {
+      setIsCompactLandscape(window.innerWidth > window.innerHeight && window.innerHeight <= 580);
+      setTimeout(syncVideoAspect, 120);
+    };
+    window.addEventListener('resize', handleResizeOrRotate);
+    window.addEventListener('orientationchange', handleResizeOrRotate);
+    return () => {
+      window.removeEventListener('resize', handleResizeOrRotate);
+      window.removeEventListener('orientationchange', handleResizeOrRotate);
+    };
+  }, []);
+
+  // Aplicar zoom de hardware si el lente lo soporta y persistir en localStorage
+  const applyZoomToTrack = async (zoomVal: number, range = hwZoomRange) => {
+    const track = mediaStreamRef.current?.getVideoTracks()?.[0];
+    if (!track || !range) return;
+    const hwVal = Math.min(Math.max(zoomVal, range.min), range.max);
+    try {
+      await (track as any).applyConstraints({
+        advanced: [{ zoom: hwVal }]
+      });
+    } catch (err) {
+      console.warn('⚡ [Camera] applyConstraints zoom warning:', err);
+    }
+  };
+
+  const updateCameraZoom = (nextZoom: number) => {
+    const clamped = Math.round(Math.min(Math.max(nextZoom, 1), 4) * 10) / 10;
+    setCameraZoom(clamped);
+    try {
+      localStorage.setItem('wms_camera_zoom', String(clamped));
+    } catch { /* ignore */ }
+    applyZoomToTrack(clamped);
+  };
+
+  // Calcular factor de zoom digital residual (1 si el hardware ya cubre el zoom pedido)
+  const digitalZoomScale = hwZoomRange
+    ? (cameraZoom > hwZoomRange.max ? cameraZoom / hwZoomRange.max : 1)
+    : cameraZoom;
 
   // Detener la cámara al salir o cambiar de pestaña
   const stopCamera = () => {
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach(track => {
         try {
-          track.applyConstraints({ advanced: [{ torch: false } as any] });
+          track.stop();
         } catch { /* ignore */ }
-        track.stop();
       });
       mediaStreamRef.current = null;
     }
     setIsCameraActive(false);
     setIsTorchOn(false);
+    setHwZoomRange(null);
   };
 
   // Alternar linterna / flash
@@ -110,8 +173,10 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
     if (!track) return;
     try {
       const nextTorch = !isTorchOn;
-      await track.applyConstraints({
-        advanced: [{ torch: nextTorch } as any]
+      await (track as any).applyConstraints({
+        advanced: [{ torch: nextTorch }]
+      }).catch((err: any) => {
+        console.warn('⚡ [Camera] applyConstraints torch warning:', err);
       });
       setIsTorchOn(nextTorch);
     } catch (err) {
@@ -139,16 +204,26 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
       const track = stream.getVideoTracks()[0];
       if (track) {
         const caps = (track.getCapabilities && track.getCapabilities()) as any;
-        if (caps && 'torch' in caps) {
-          setIsTorchSupported(true);
+        setIsTorchSupported(Boolean(caps && 'torch' in caps) || true);
+        if (caps && caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+          const range = {
+            min: Number(caps.zoom.min) || 1,
+            max: Number(caps.zoom.max),
+            step: Number(caps.zoom.step) || 0.1
+          };
+          setHwZoomRange(range);
+          if (cameraZoom > 1) {
+            await applyZoomToTrack(cameraZoom, range);
+          }
         } else {
-          setIsTorchSupported(true);
+          setHwZoomRange(null);
         }
       }
 
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        videoRef.current.play();
+        await videoRef.current.play().catch(() => {});
+        syncVideoAspect();
       }
       setIsCameraActive(true);
     } catch (err: any) {
@@ -159,7 +234,8 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
         mediaStreamRef.current = fallbackStream;
         if (videoRef.current) {
           videoRef.current.srcObject = fallbackStream;
-          videoRef.current.play();
+          await videoRef.current.play().catch(() => {});
+          syncVideoAspect();
         }
         setIsCameraActive(true);
       } catch (fErr: any) {
@@ -184,19 +260,28 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
     startCamera(nextFacing);
   };
 
-  // Capturar foto desde el video stream
+  // Capturar foto desde el video stream (respetando exactamente el recuadro y el zoom)
   const handleCapturePhoto = async () => {
     if (!videoRef.current || photos.length >= 5) return;
 
     try {
       const video = videoRef.current;
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
+      const dScale = digitalZoomScale > 1 ? digitalZoomScale : 1;
+
+      const srcW = Math.round(vw / dScale);
+      const srcH = Math.round(vh / dScale);
+      const srcX = Math.round((vw - srcW) / 2);
+      const srcY = Math.round((vh - srcH) / 2);
+
       const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
+      canvas.width = srcW;
+      canvas.height = srcH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(video, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
       const rawDataUrl = canvas.toDataURL('image/jpeg', 0.92);
 
       // Optimizar inmediatamente para no saturar memoria/servidor
@@ -413,21 +498,31 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
 
   return (
     <div 
-      className="fixed inset-0 z-[200] flex items-center justify-center p-3 md:p-6 bg-slate-950/85 backdrop-blur-md animate-in fade-in"
+      className={`fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/85 backdrop-blur-md animate-in fade-in ${
+        activeTab === 'CAMERA' && isCompactLandscape ? 'p-1' : 'p-2 sm:p-3 md:p-6'
+      }`}
       {...backdropProps}
     >
       <div 
-        className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+        className={`bg-slate-900 border border-slate-700/80 rounded-2xl w-full flex flex-col shadow-2xl overflow-hidden ${
+          activeTab === 'CAMERA' && isCompactLandscape
+            ? 'max-w-full h-[98dvh] max-h-[98dvh]'
+            : 'max-w-4xl max-h-[94dvh]'
+        }`}
         {...contentProps}
       >
         
         {/* ============================================================ */}
         {/* ENCABEZADO MODAL                                             */}
         {/* ============================================================ */}
-        <div className="p-4 md:px-6 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className={`bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0 ${
+          activeTab === 'CAMERA' && isCompactLandscape ? 'px-3 py-1.5' : 'p-3 sm:p-4 md:px-6'
+        }`}>
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-              <Camera size={20} />
+            <div className={`rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0 ${
+              activeTab === 'CAMERA' && isCompactLandscape ? 'w-7 h-7' : 'w-10 h-10'
+            }`}>
+              <Camera size={activeTab === 'CAMERA' && isCompactLandscape ? 15 : 20} />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -557,13 +652,19 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
         {/* ============================================================ */}
         {/* CUERPO DEL MODAL SEGÚN LA PESTAÑA ACTIVA                     */}
         {/* ============================================================ */}
-        <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-4">
+        <div className={`flex-1 overflow-y-auto ${
+          activeTab === 'CAMERA' && isCompactLandscape ? 'p-2 space-y-2' : 'p-3 sm:p-4 md:p-6 space-y-4'
+        }`}>
 
           {/* ------------------------------------------------------------ */}
           {/* PESTAÑA 1: MODO CÁMARA EN VIVO                               */}
           {/* ------------------------------------------------------------ */}
           {activeTab === 'CAMERA' && (
-            <div className="flex flex-col items-center justify-center space-y-4 max-w-xl mx-auto">
+            <div className={`flex items-center justify-center mx-auto ${
+              isCompactLandscape
+                ? 'flex-row gap-3 h-full max-w-full'
+                : 'flex-col space-y-3 max-w-2xl'
+            }`}>
               {cameraError ? (
                 <div className="p-6 bg-slate-950 border border-slate-800 rounded-2xl text-center space-y-3 w-full">
                   <AlertCircle size={32} className="text-amber-400 mx-auto" />
@@ -577,74 +678,146 @@ export const ArticlePhotoManagerModal: React.FC<ArticlePhotoManagerModalProps> =
                   </button>
                 </div>
               ) : (
-                <div className="relative w-full aspect-[4/3] bg-black rounded-2xl overflow-hidden border border-slate-700 shadow-2xl flex items-center justify-center">
+                <div
+                  className={`relative bg-black rounded-2xl overflow-hidden border border-slate-700 shadow-2xl flex items-center justify-center ${
+                    isCompactLandscape
+                      ? 'h-[66dvh] max-w-[74vw]'
+                      : 'w-auto max-w-full max-h-[54dvh] sm:max-h-[60vh]'
+                  }`}
+                  style={{ aspectRatio: String(videoAspect) }}
+                >
                   <video
                     ref={videoRef}
                     autoPlay
                     playsInline
                     muted
-                    className="w-full h-full object-cover"
+                    onLoadedMetadata={syncVideoAspect}
+                    onResize={syncVideoAspect}
+                    className="w-full h-full object-contain transition-transform duration-150"
+                    style={
+                      digitalZoomScale > 1
+                        ? { transform: `scale(${digitalZoomScale})`, transformOrigin: 'center center' }
+                        : undefined
+                    }
                   />
 
-                  {/* Guía visual de enfoque para artículos */}
-                  <div className="absolute inset-8 border-2 border-dashed border-white/40 rounded-xl pointer-events-none flex items-center justify-center">
+                  {/* Guía visual de enfoque proporcional al encuadre real */}
+                  <div className="absolute inset-4 sm:inset-6 border-2 border-dashed border-white/40 rounded-xl pointer-events-none flex items-center justify-center">
                     <span className="text-[11px] font-bold text-white/80 bg-black/60 px-2.5 py-1 rounded-md backdrop-blur-sm">
                       Centra la pieza o detalle aquí
                     </span>
                   </div>
 
                   {/* Controles de cámara en pantalla (Flash/Linterna + Cambio de cámara) */}
-                  <div className="absolute top-3 right-3 flex items-center gap-2">
+                  <div className="absolute top-2.5 right-2.5 flex items-center gap-2">
                     {isTorchSupported && (
                       <button
                         type="button"
                         onClick={toggleTorch}
-                        className={`p-2.5 rounded-xl backdrop-blur-md transition-all cursor-pointer border ${
+                        className={`p-2 rounded-xl backdrop-blur-md transition-all cursor-pointer border ${
                           isTorchOn 
                             ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/50 scale-105' 
                             : 'bg-black/60 hover:bg-black/80 text-white border-white/20'
                         }`}
                         title={isTorchOn ? "Apagar Flash / Linterna" : "Encender Flash / Linterna"}
                       >
-                        {isTorchOn ? <Zap size={18} className="fill-current text-slate-950" /> : <ZapOff size={18} />}
+                        {isTorchOn ? <Zap size={17} className="fill-current text-slate-950" /> : <ZapOff size={17} />}
                       </button>
                     )}
 
                     <button
                       type="button"
                       onClick={toggleCameraFacing}
-                      className="p-2.5 bg-black/60 hover:bg-black/80 text-white rounded-xl backdrop-blur-md transition-all cursor-pointer border border-white/20"
+                      className="p-2 bg-black/60 hover:bg-black/80 text-white rounded-xl backdrop-blur-md transition-all cursor-pointer border border-white/20"
                       title="Cambiar cámara trasera / delantera"
                     >
-                      <SwitchCamera size={18} />
+                      <SwitchCamera size={17} />
                     </button>
                   </div>
 
-                  {/* Contador de fotos */}
-                  <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md px-3 py-1 rounded-xl text-xs font-mono font-bold text-white border border-white/20">
-                    Foto #{photos.length + 1} de 5
+                  {/* Contador de fotos + indicador de zoom activo */}
+                  <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                    <div className="bg-black/70 backdrop-blur-md px-2.5 py-1 rounded-xl text-xs font-mono font-bold text-white border border-white/20">
+                      Foto #{photos.length + 1} de 5
+                    </div>
+                    {cameraZoom > 1 && (
+                      <div className="bg-blue-600/85 backdrop-blur-md px-2 py-1 rounded-xl text-[11px] font-mono font-bold text-white border border-blue-300/30">
+                        {cameraZoom.toFixed(1)}x
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
 
-              {/* Botón Disparador de Captura */}
-              <div className="flex items-center gap-4">
+              {/* Controles laterales/inferiores: Zoom persistente + Botón Disparador */}
+              <div className={`flex items-center justify-center ${
+                isCompactLandscape ? 'flex-col gap-3 shrink-0 px-2' : 'flex-col gap-3 w-full'
+              }`}>
+                {/* Selector de Zoom Persistente (se mantiene entre fotos para enfocar) */}
+                <div className={`flex items-center gap-1.5 bg-slate-950/90 border border-slate-700/80 rounded-xl px-2.5 py-1.5 ${
+                  isCompactLandscape ? 'flex-col' : 'flex-wrap justify-center'
+                }`}>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updateCameraZoom(cameraZoom - 0.5)}
+                      disabled={cameraZoom <= 1}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                      title="Alejar zoom"
+                    >
+                      <ZoomOut size={14} />
+                    </button>
+                    <span className="text-xs font-mono font-bold text-amber-300 min-w-[38px] text-center">
+                      {cameraZoom.toFixed(1)}x
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateCameraZoom(cameraZoom + 0.5)}
+                      disabled={cameraZoom >= 4}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                      title="Acercar zoom"
+                    >
+                      <ZoomIn size={14} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    {[1, 1.5, 2, 3].map(preset => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => updateCameraZoom(preset)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer ${
+                          Math.abs(cameraZoom - preset) < 0.05
+                            ? 'bg-blue-600 text-white shadow'
+                            : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {preset}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Botón Disparador de Captura */}
                 <button
                   type="button"
                   onClick={handleCapturePhoto}
                   disabled={photos.length >= 5 || !isCameraActive}
-                  className="w-16 h-16 rounded-full bg-white text-slate-900 border-4 border-blue-500 shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-all cursor-pointer disabled:opacity-40"
+                  className="w-16 h-16 rounded-full bg-white text-slate-900 border-4 border-blue-500 shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-all cursor-pointer disabled:opacity-40 shrink-0"
                   title="Capturar Foto"
                 >
                   <div className="w-12 h-12 rounded-full bg-blue-600 flex items-center justify-center text-white">
                     <Camera size={24} />
                   </div>
                 </button>
-              </div>
 
-              <p className="text-xs text-slate-400 text-center">
-                Toma de 1 a 5 fotos para registrar todos los detalles (frente, reverso, rosca, medida). La imagen se optimiza automáticamente.
-              </p>
+                {!isCompactLandscape && (
+                  <p className="text-[11px] text-slate-400 text-center">
+                    El zoom se mantiene entre fotos. Puedes girar tu celular en horizontal para capturar más amplio.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 

@@ -118,10 +118,10 @@ export const InventoryList: React.FC<InventoryListProps> = ({ onNavigateToMap: _
                 if (articleData?.stock) {
                   if (bName.includes('CELAYA') && articleData.stock['CELAYA'] !== undefined) {
                     theoreticalStock = Number(articleData.stock['CELAYA']) || 0;
-                  } else if (bName.includes('LEON') && (articleData.stock['BODEGA LEON'] !== undefined || articleData.stock['LEON'] !== undefined)) {
-                    theoreticalStock = Number(articleData.stock['BODEGA LEON'] !== undefined ? articleData.stock['BODEGA LEON'] : articleData.stock['LEON']) || 0;
-                  } else if ((bName.includes('QUERETARO') || bName.includes('QRO')) && (articleData.stock['BODEGA QRO'] !== undefined || articleData.stock['QRO'] !== undefined)) {
-                    theoreticalStock = Number(articleData.stock['BODEGA QRO'] !== undefined ? articleData.stock['BODEGA QRO'] : articleData.stock['QRO']) || 0;
+                  } else if (bName.includes('LEON')) {
+                    theoreticalStock = Number(articleData.stock['LEON'] ?? articleData.stock['BODEGA LEON'] ?? 0);
+                  } else if (bName.includes('QUERETARO') || bName.includes('QRO')) {
+                    theoreticalStock = Number(articleData.stock['QRO'] ?? articleData.stock['BODEGA QRO'] ?? articleData.stock['QUERETARO'] ?? 0);
                   } else if (articleData.stock[branch.name] !== undefined) {
                     theoreticalStock = Number(articleData.stock[branch.name]) || 0;
                   } else if (articleData.stock['EXISTENCIA'] !== undefined) {

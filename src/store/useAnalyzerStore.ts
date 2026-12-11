@@ -12,6 +12,7 @@ import {
   performAbcAnalysis,
   calculateProviderMetricsFromTransactions,
   getEffectiveStock,
+  getSalesExits,
   type ComputedProviderMetrics,
   type TransactionInputItem
 } from '../utils/inventoryCalculations';
@@ -141,8 +142,13 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         set((state) => ({
           periodDays: validDays,
           inventoryRecords: state.inventoryRecords.map((r) => {
-            const metrics = calculateInventoryMetrics(r.exits || 0, r.leadTimeDays, validDays);
-            return { ...r, ...metrics };
+            const sales = getSalesExits(r);
+            const metrics = calculateInventoryMetrics(sales, r.leadTimeDays, validDays);
+            const effStock = getEffectiveStock(r);
+            const avgDailyDemand = +(sales / validDays).toFixed(2);
+            const rotation = (effStock > 0 && sales > 0) ? +(sales / effStock).toFixed(2) : 0;
+            const daysOfInventory = avgDailyDemand > 0 ? Math.round(effStock / avgDailyDemand) : (effStock > 0 ? 999 : 0);
+            return { ...r, ...metrics, avgDailyDemand, rotation, daysOfInventory };
           }),
         }));
       },
@@ -247,7 +253,10 @@ export const useAnalyzerStore = create<AnalyzerState>()(
                   rackLocation: a.rackLocation || '',
                   initialStock: a.currentStock ?? a.initialStock ?? 0,
                   entries: a.entries ?? 0,
-                  exits: a.annualSalesUnits ?? a.exits ?? 0,
+                  exits: a.exits ?? a.annualSalesUnits ?? 0,
+                  salesExits: a.salesExits ?? a.annualSalesUnits ?? a.exits ?? 0,
+                  transferExits: a.transferExits ?? 0,
+                  otherExits: a.otherExits ?? 0,
                   theoreticalStock: a.currentStock ?? a.theoreticalStock ?? 0,
                   physicalStock: a.currentStock ?? a.physicalStock ?? 0,
                   stockByBranch: a.stockByBranch || {},
@@ -301,7 +310,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         set((state) => ({
           inventoryRecords: state.inventoryRecords.map((r) => {
             if (r.id === id) {
-              const metrics = calculateInventoryMetrics(r.exits || 0, leadTimeDays, currentPeriod);
+              const metrics = calculateInventoryMetrics(getSalesExits(r), leadTimeDays, currentPeriod);
               return { ...r, leadTimeDays, ...metrics };
             }
             return r;
@@ -423,7 +432,7 @@ export const useAnalyzerStore = create<AnalyzerState>()(
             const m = metricsMap.get(r.provider);
             if (!m || m.avgLeadTimeDays <= 0) return r;
             const newLt = m.avgLeadTimeDays;
-            const newMetrics = calculateInventoryMetrics(r.exits || 0, newLt, currentPeriod);
+            const newMetrics = calculateInventoryMetrics(getSalesExits(r), newLt, currentPeriod);
             return {
               ...r,
               leadTimeDays: newLt,
@@ -578,6 +587,9 @@ export const useAnalyzerStore = create<AnalyzerState>()(
               initialStock: 0,
               entries: 0,
               exits: 0,
+              salesExits: 0,
+              transferExits: 0,
+              otherExits: 0,
               theoreticalStock: 0,
               physicalStock: null,
               leadTimeDays: 7,
@@ -603,14 +615,40 @@ export const useAnalyzerStore = create<AnalyzerState>()(
         });
         exits.forEach(row => {
           const rec = getRecord(row);
-          rec.exits = (rec.exits || 0) + (Number(row.CANTIDAD) || 0);
+          const qty = Number(row.CANTIDAD) || 0;
+          rec.exits = (rec.exits || 0) + qty;
+
+          // Clasificar tipo de salida: Venta (Factura) vs Traspaso vs Otros
+          const doc = String(row.documentType || row['TIPO DOCUMENTO'] || row.TIPO || '').trim().toUpperCase();
+          const dest = String(row.destination || row.DESTINO || '').trim();
+          let exitType = row.exitType;
+          if (!exitType) {
+            if (doc.includes('TRANSF') || doc.includes('TRASPASO') || (!doc && dest !== '')) {
+              exitType = 'TRANSFER';
+            } else if (doc.includes('FABRICACION') || doc.includes('DEV') || doc.includes('VALE')) {
+              exitType = 'OTHER';
+            } else {
+              exitType = 'SALE';
+            }
+          }
+
+          if (exitType === 'TRANSFER') {
+            rec.transferExits = (rec.transferExits || 0) + qty;
+          } else if (exitType === 'OTHER') {
+            rec.otherExits = (rec.otherExits || 0) + qty;
+          } else {
+            rec.salesExits = (rec.salesExits || 0) + qty;
+          }
         });
 
         const currentPeriod = get().periodDays || 30;
         const finalRecords = Array.from(recordsMap.values()).map(rec => {
           rec.theoreticalStock = computeTheoreticalStock(rec.initialStock || 0, rec.entries || 0, rec.exits || 0);
-          rec.rotation = (rec.theoreticalStock || 0) > 0 ? (rec.exits || 0) / rec.theoreticalStock : (rec.exits || 0);
-          const metrics = calculateInventoryMetrics(rec.exits || 0, rec.leadTimeDays, currentPeriod);
+          const sales = rec.salesExits || 0;
+          rec.annualSalesUnits = sales;
+          rec.avgDailyDemand = +(sales / currentPeriod).toFixed(2);
+          rec.rotation = (rec.theoreticalStock || 0) > 0 ? +(sales / rec.theoreticalStock).toFixed(2) : (sales > 0 ? sales : 0);
+          const metrics = calculateInventoryMetrics(sales, rec.leadTimeDays, currentPeriod);
           return { ...rec, ...metrics };
         });
 

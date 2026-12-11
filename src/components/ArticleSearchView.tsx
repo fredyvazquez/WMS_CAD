@@ -3,7 +3,7 @@ import { useStore } from '../store/useStore';
 import { 
   Search, Camera, X, MapPin, Eye, Map as MapIcon, 
   Copy, Check, Building2, Package, Layers, 
-  Tag, AlertCircle, 
+  Tag, AlertCircle, AlertTriangle,
   ArrowRight, Clock, Sparkles, FileText, Ruler, Link2,
   RefreshCw, Warehouse, ChevronLeft, ChevronRight, Maximize2,
   Edit3, Loader2
@@ -22,6 +22,7 @@ import {
   type CoverageStats 
 } from '../utils/articleMetadataDb';
 import { ExchangeRateModal } from './ExchangeRateModal';
+import { ReportShortageModal } from './ReportShortageModal';
 import { 
   getStoredExchangeRates, 
   convertToMxn, 
@@ -62,6 +63,19 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
   const [showCoveragePanel, setShowCoveragePanel] = useState(false);
   const [showExchangeModal, setShowExchangeModal] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [shortageReportData, setShortageReportData] = useState<{
+    articleId: string;
+    articleDescription?: string;
+    physicalQuantity?: number;
+    theoreticalQuantity?: number;
+    branchId: string;
+    branchName?: string;
+    rackName?: string;
+    cellId?: string;
+    cellLabel?: string;
+    cellRow?: number;
+    cellCol?: number;
+  } | null>(null);
 
   // Tipos de cambio (USD / EUR a MXN)
   const [exchangeRates, setExchangeRates] = useState<ExchangeRates>(getStoredExchangeRates);
@@ -93,6 +107,37 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
     }
     return map;
   }, [articles]);
+
+  // Mapa de existencias físicas acumuladas por SKU en toda la bodega
+  const physicalStockMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of (branches || [])) {
+      for (const r of (b.rooms || [])) {
+        const scanRacks = (racks: any[]) => {
+          for (const rk of (racks || [])) {
+            for (const c of (rk.cells || [])) {
+              if (Array.isArray(c.items) && c.items.length > 0) {
+                for (const it of c.items) {
+                  if (it && it.articleId) {
+                    const key = it.articleId.trim().toUpperCase();
+                    map.set(key, (map.get(key) || 0) + (Number(it.quantity) || 0));
+                  }
+                }
+              } else if (c.articleId) {
+                const key = c.articleId.trim().toUpperCase();
+                map.set(key, (map.get(key) || 0) + (Number(c.quantity) || 0));
+              }
+            }
+          }
+        };
+        scanRacks(r.racks);
+        for (const a of (r.areas || [])) {
+          scanRacks(a.racks);
+        }
+      }
+    }
+    return map;
+  }, [branches]);
 
   // Cargar estadísticas iniciales de cobertura fotográfica
   const refreshCoverage = async () => {
@@ -552,19 +597,46 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </button>
 
               {selectedArticle && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedArticle(null);
-                    setSelectedMetadata(null);
-                    setQuery('');
-                    inputRef.current?.focus();
-                  }}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <RefreshCw size={13} />
-                  <span>Nueva Búsqueda</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstLoc = physicalLocations[0];
+                      setShortageReportData({
+                        articleId: selectedArticle.id,
+                        articleDescription: selectedArticle.description || '',
+                        physicalQuantity: stockMetrics.totalPhysical,
+                        theoreticalQuantity: stockMetrics.totalTheoretical,
+                        branchId: firstLoc?.branchId || branches[0]?.id || '',
+                        branchName: firstLoc?.branchName || branches[0]?.name || '',
+                        rackName: firstLoc?.rackName || '',
+                        cellId: firstLoc ? `${firstLoc.rackId}-${firstLoc.row}-${firstLoc.col}` : '',
+                        cellLabel: firstLoc ? `Fila ${firstLoc.row + 1}, Col ${firstLoc.col + 1}` : 'Sin ubicación en racks',
+                        cellRow: firstLoc?.row,
+                        cellCol: firstLoc?.col,
+                      });
+                    }}
+                    className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm active:scale-95"
+                    title="Avisar a Almacén y Administración que no hay material físico de esta pieza"
+                  >
+                    <AlertTriangle size={13} className="text-amber-400" />
+                    <span>Avisar Desabasto</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedArticle(null);
+                      setSelectedMetadata(null);
+                      setQuery('');
+                      inputRef.current?.focus();
+                    }}
+                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw size={13} />
+                    <span>Nueva Búsqueda</span>
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -619,6 +691,10 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               {suggestions.map((art) => {
                 const def = art.codeStatus ? CODE_STATUS_DEFINITIONS[art.codeStatus] : null;
                 const totalStock = art.stock?.EXISTENCIA ?? 0;
+                const physicalStock = physicalStockMap.get(art.id.trim().toUpperCase()) || 0;
+                const isNegative = totalStock < 0;
+                const isOutOfStock = totalStock === 0 && physicalStock === 0;
+
                 return (
                   <button
                     key={art.id}
@@ -645,13 +721,29 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="text-right shrink-0">
-                      <div className="text-xs font-bold text-slate-300 font-mono">
-                        {totalStock} pzas
+                    <div className="text-right shrink-0 flex flex-col items-end gap-0.5">
+                      <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
+                        <span className="text-emerald-400" title="Existencia física total en racks">
+                          Fís: {physicalStock} pz
+                        </span>
+                        <span className="text-slate-600">•</span>
+                        <span className={`${isNegative ? 'text-rose-400 font-black' : totalStock === 0 ? 'text-amber-400' : 'text-blue-400'}`} title="Existencia teórica en ERP">
+                          Teó: {totalStock} pz
+                        </span>
                       </div>
-                      <span className="text-[10px] text-slate-500">
-                        Existencia ERP
-                      </span>
+                      {isNegative ? (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                          ⚠️ Quiebre Negativo
+                        </span>
+                      ) : isOutOfStock ? (
+                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                          ⚠️ Desabasto Total
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-500">
+                          Físico / Teórico
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -808,6 +900,43 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                   </div>
                 </div>
 
+                {/* Resumen Inmediato de Existencias FÍSICAS vs TEÓRICAS y Alerta de Desabasto */}
+                <div className="flex items-center gap-2 flex-wrap py-2 border-b border-slate-800/80">
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-950/50 text-emerald-300 border border-emerald-500/40 rounded-xl shadow-xs">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">Físico Total en Racks:</span>
+                    <strong className="text-sm font-mono font-black text-emerald-300">{stockMetrics.totalPhysical.toLocaleString()} pzas</strong>
+                  </div>
+
+                  <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border shadow-xs ${
+                    stockMetrics.totalTheoretical < 0 
+                      ? 'bg-rose-950/60 text-rose-300 border-rose-500/50' 
+                      : stockMetrics.totalTheoretical === 0 
+                      ? 'bg-amber-950/60 text-amber-300 border-amber-500/50' 
+                      : 'bg-blue-950/50 text-blue-300 border-blue-500/40'
+                  }`}>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Teórico Total ERP:</span>
+                    <strong className="text-sm font-mono font-black">{stockMetrics.totalTheoretical.toLocaleString()} pzas</strong>
+                  </div>
+
+                  {stockMetrics.totalTheoretical < 0 && (
+                    <span className="px-3 py-1.5 rounded-xl text-xs font-black bg-rose-600 text-white flex items-center gap-1.5 shadow-md animate-pulse">
+                      <AlertTriangle size={14} /> Quiebre Negativo ERP
+                    </span>
+                  )}
+
+                  {stockMetrics.totalTheoretical === 0 && (
+                    <span className="px-3 py-1.5 rounded-xl text-xs font-black bg-amber-500 text-slate-950 flex items-center gap-1.5 shadow-md">
+                      <AlertTriangle size={14} /> Desabasto Total ERP (0 pzas)
+                    </span>
+                  )}
+
+                  {stockMetrics.totalPhysical === 0 && stockMetrics.totalTheoretical > 0 && (
+                    <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1.5">
+                      <AlertTriangle size={14} /> Sin Ubicación Física en Racks
+                    </span>
+                  )}
+                </div>
+
                 {/* Observaciones del Estatus ERP si existen */}
                 {codeStatusDef?.observations && (
                   <div className="p-3 bg-amber-950/40 border border-amber-500/30 rounded-xl text-xs text-amber-200 flex items-start gap-2">
@@ -859,190 +988,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 2: FOTOS DE LA PIEZA (1 A 5 FOTOS, QUITAR FONDO)    */}
-              {/* ============================================================ */}
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
-                
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center">
-                      <Camera size={16} />
-                    </div>
-                    <div>
-                      <h2 className="text-sm font-black text-white tracking-wide flex items-center gap-2">
-                        Galería Fotográfica de la Pieza
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                          {articleImages.length} / 5 FOTOS
-                        </span>
-                      </h2>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {/* Botón para tomar o gestionar fotos */}
-                    {canEdit ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowPhotoModal(true)}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
-                        title="Tomar fotos con la cámara o gestionar fotos existentes"
-                      >
-                        <Camera size={13} />
-                        <span>{articleImages.length > 0 ? 'Gestionar Fotos' : 'Tomar Fotos'}</span>
-                      </button>
-                    ) : articleImages.length > 0 ? (
-                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800">
-                        Consulta de Fotos (Ventas)
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-
-                {articleImages.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-                    {articleImages.map((img, idx) => (
-                      <div
-                        key={img.id}
-                        onClick={() => setLightboxIndex(idx)}
-                        className="group relative aspect-square bg-slate-900 rounded-xl overflow-hidden border border-slate-800 hover:border-blue-500 shadow-md cursor-pointer transition-all hover:scale-102"
-                      >
-                        {/* Patrón ajedrezado de transparencia */}
-                        <div className="absolute inset-0 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:8px_8px] bg-slate-950 flex items-center justify-center p-2">
-                          <img
-                            src={img.url}
-                            alt={`Foto ${idx + 1}`}
-                            className="max-w-full max-h-full object-contain"
-                          />
-                        </div>
-
-                        {/* Badges superiores */}
-                        <div className="relative z-10 p-1.5 flex items-center justify-between">
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-black/70 text-white backdrop-blur-sm">
-                            #{idx + 1}
-                          </span>
-
-                          {img.hasBgRemoved && (
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-500/80 text-white flex items-center gap-0.5 shadow">
-                              <Sparkles size={9} /> Sin fondo
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Overlay hover para ampliar */}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10">
-                          <div className="p-2 bg-blue-600/90 text-white rounded-lg shadow-lg flex items-center gap-1 text-xs font-bold">
-                            <Maximize2 size={13} />
-                            <span>Ver detalle</span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  /* Sin fotos registradas */
-                  <div className="p-6 bg-slate-900/40 border border-dashed border-slate-800 rounded-xl text-center space-y-3">
-                    <div className="w-12 h-12 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center mx-auto">
-                      <Camera size={22} />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-white">
-                        Sin Fotos Registradas para este Código
-                      </h3>
-                      <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 leading-relaxed">
-                        Toma de 1 a 5 fotos para documentar el estado, la cuerda, la rosca o las dimensiones físicas de la pieza. Puedes quitar el fondo automáticamente.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowPhotoModal(true)}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow cursor-pointer"
-                    >
-                      <Camera size={14} />
-                      <span>Tomar Fotos Ahora</span>
-                    </button>
-                  </div>
-                )}
-
-              </div>
-
-              {/* ============================================================ */}
-              {/* TARJETA 3: NOTAS TÉCNICAS & MEDIDAS DE LA PIEZA             */}
-              {/* "así como notas (revisar la cuerda) o detalles..."           */}
-              {/* ============================================================ */}
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
-                
-                <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
-                  <div className="flex items-center gap-2">
-                    <FileText size={18} className="text-amber-400" />
-                    <h2 className="text-sm font-black text-white tracking-wide">
-                      Notas Técnicas & Especificaciones Físicas
-                    </h2>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {isLoadingMetadata && (
-                      <Loader2 size={13} className="animate-spin text-slate-400" />
-                    )}
-                    {canEdit ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowEditMetadataModal(true)}
-                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700"
-                        title="Editar notas, medidas o vincular versión nueva"
-                      >
-                        <Edit3 size={13} />
-                        <span>Editar Detalles</span>
-                      </button>
-                    ) : (
-                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800">
-                        Solo Lectura (Ventas)
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  
-                  {/* Notas */}
-                  <div className="p-4 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
-                      <FileText size={14} />
-                      <span>Notas de Inspección / Almacén:</span>
-                    </div>
-                    {selectedMetadata?.notes ? (
-                      <p className="text-sm font-semibold text-white leading-relaxed whitespace-pre-wrap">
-                        {selectedMetadata.notes}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-slate-500 italic">
-                        Sin notas registradas (ej. "revisar la cuerda", "verificar rosca fina").
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Medidas y Dimensiones */}
-                  <div className="p-4 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
-                      <Ruler size={14} />
-                      <span>Medidas & Dimensiones:</span>
-                    </div>
-                    {selectedMetadata?.dimensions ? (
-                      <p className="text-sm font-black text-emerald-400 font-mono">
-                        {selectedMetadata.dimensions}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-slate-500 italic">
-                        Sin medidas registradas (ej. "3/4 pulg x 2 pulg", "diámetro 12mm").
-                      </p>
-                    )}
-                  </div>
-
-                </div>
-
-              </div>
-
-              {/* ============================================================ */}
-              {/* TARJETA 4: PRECIOS DE VENTA Y DATOS TÉCNICOS                 */}
+              {/* TARJETA 2: PRECIOS DE VENTA Y DATOS TÉCNICOS (HASTA ARRIBA)  */}
               {/* ============================================================ */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {/* Precio Venta con Menú Desplegable */}
@@ -1201,7 +1147,82 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 5: CANTIDADES & EXISTENCIAS EN SUCURSALES            */}
+              {/* TARJETA 3: NOTAS TÉCNICAS & MEDIDAS DE LA PIEZA (ENSEGUIDA)  */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                
+                <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-2">
+                    <FileText size={18} className="text-amber-400" />
+                    <h2 className="text-sm font-black text-white tracking-wide">
+                      Notas Técnicas & Especificaciones Físicas
+                    </h2>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isLoadingMetadata && (
+                      <Loader2 size={13} className="animate-spin text-slate-400" />
+                    )}
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowEditMetadataModal(true)}
+                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-slate-700"
+                        title="Editar notas, medidas o vincular versión nueva"
+                      >
+                        <Edit3 size={13} />
+                        <span>Editar Detalles</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800">
+                        Solo Lectura (Ventas)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  
+                  {/* Notas */}
+                  <div className="p-4 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                      <FileText size={14} />
+                      <span>Notas de Inspección / Almacén:</span>
+                    </div>
+                    {selectedMetadata?.notes ? (
+                      <p className="text-sm font-semibold text-white leading-relaxed whitespace-pre-wrap">
+                        {selectedMetadata.notes}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">
+                        Sin notas registradas (ej. "revisar la cuerda", "verificar rosca fina").
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Medidas y Dimensiones */}
+                  <div className="p-4 bg-slate-900 rounded-xl border border-slate-800 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                      <Ruler size={14} />
+                      <span>Medidas & Dimensiones:</span>
+                    </div>
+                    {selectedMetadata?.dimensions ? (
+                      <p className="text-sm font-black text-emerald-400 font-mono">
+                        {selectedMetadata.dimensions}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">
+                        Sin medidas registradas (ej. "3/4 pulg x 2 pulg", "diámetro 12mm").
+                      </p>
+                    )}
+                  </div>
+
+                </div>
+
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 4: CANTIDADES & EXISTENCIAS EN SUCURSALES (DESPUÉS)  */}
               {/* ============================================================ */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
@@ -1310,7 +1331,7 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
               </div>
 
               {/* ============================================================ */}
-              {/* TARJETA 6: UBICACIONES FÍSICAS EN BODEGA                     */}
+              {/* TARJETA 5: UBICACIONES FÍSICAS EN BODEGA                     */}
               {/* ============================================================ */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
                 
@@ -1393,26 +1414,55 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                           </div>
 
                           {/* Botones directos al Mapa 2D y Vista Frontal */}
-                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80">
-                            <button
-                              type="button"
-                              onClick={() => onNavigateToCAD(loc, selectedArticle.id)}
-                              className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
-                              title="Centrar y ver este rack en el plano CAD 2D de la bodega"
-                            >
-                              <MapIcon size={14} />
-                              <span>Ver en Mapa 2D</span>
-                            </button>
+                          <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onNavigateToCAD(loc, selectedArticle.id)}
+                                className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
+                                title="Centrar y ver este rack en el plano CAD 2D de la bodega"
+                              >
+                                <MapIcon size={14} />
+                                <span>Ver en Mapa 2D</span>
+                              </button>
 
-                            <button
-                              type="button"
-                              onClick={() => onOpenFrontal(loc, selectedArticle.id)}
-                              className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
-                              title="Abrir matriz frontal interactiva del rack e iluminar esta celda"
-                            >
-                              <Eye size={14} />
-                              <span>Vista Frontal Rack</span>
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => onOpenFrontal(loc, selectedArticle.id)}
+                                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
+                                title="Abrir matriz frontal interactiva del rack e iluminar esta celda"
+                              >
+                                <Eye size={14} />
+                                <span>Vista Frontal Rack</span>
+                              </button>
+                            </div>
+
+                            {/* Botón de aviso de desabasto específico para esta celda (solo para Vendedores y Operadores, oculto para ADMIN) */}
+                            {currentUserRole !== 'ADMIN' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShortageReportData({
+                                    articleId: selectedArticle.id,
+                                    articleDescription: selectedArticle.description || '',
+                                    physicalQuantity: loc.quantity,
+                                    theoreticalQuantity: stockMetrics.totalTheoretical,
+                                    branchId: loc.branchId,
+                                    branchName: loc.branchName,
+                                    rackName: loc.rackName,
+                                    cellId: `${loc.rackId}-${loc.row}-${loc.col}`,
+                                    cellLabel: `Fila ${loc.row + 1}, Col ${loc.col + 1}`,
+                                    cellRow: loc.row,
+                                    cellCol: loc.col,
+                                  });
+                                }}
+                                className="w-full py-1.5 px-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                                title="Avisar que fuiste a esta celda y no hay material"
+                              >
+                                <AlertTriangle size={13} className="text-amber-400" />
+                                <span>Avisar que no hay material en esta celda</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1428,9 +1478,136 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
                         Sin Ubicación Física Asignada en Racks
                       </h3>
                       <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 leading-relaxed">
-                        Este artículo tiene existencia teórica en el ERP ({stockMetrics.totalTheoretical} piezas), pero aún no ha sido ubicado en ninguna celda física de los racks.
+                        Este artículo tiene existencia teórica en el ERP ({stockMetrics.totalTheoretical} piezas), pero no tiene ubicación física en los racks de bodega.
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShortageReportData({
+                          articleId: selectedArticle.id,
+                          articleDescription: selectedArticle.description || '',
+                          physicalQuantity: 0,
+                          theoreticalQuantity: stockMetrics.totalTheoretical,
+                          branchId: branches[0]?.id || '',
+                          branchName: branches[0]?.name || '',
+                          rackName: '',
+                          cellId: '',
+                          cellLabel: 'Sin ubicación física en racks',
+                        });
+                      }}
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-slate-950 font-black rounded-xl text-xs inline-flex items-center gap-1.5 shadow-md transition-all active:scale-95 cursor-pointer"
+                    >
+                      <AlertTriangle size={14} />
+                      <span>Avisar a Almacén / Admin que no hay material</span>
+                    </button>
+                  </div>
+                )}
+
+              </div>
+
+              {/* ============================================================ */}
+              {/* TARJETA 6: FOTOS DE LA PIEZA (1 A 5 FOTOS, HASTA EL FINAL)  */}
+              {/* ============================================================ */}
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 md:p-6 shadow-xl space-y-4">
+                
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30 flex items-center justify-center">
+                      <Camera size={16} />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-black text-white tracking-wide flex items-center gap-2">
+                        Galería Fotográfica de la Pieza
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                          {articleImages.length} / 5 FOTOS
+                        </span>
+                      </h2>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {/* Botón para tomar o gestionar fotos */}
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowPhotoModal(true)}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition-all active:scale-95 cursor-pointer"
+                        title="Tomar fotos con la cámara o gestionar fotos existentes"
+                      >
+                        <Camera size={13} />
+                        <span>{articleImages.length > 0 ? 'Gestionar Fotos' : 'Tomar Fotos'}</span>
+                      </button>
+                    ) : articleImages.length > 0 ? (
+                      <span className="text-[11px] font-semibold text-slate-400 bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-800">
+                        Consulta de Fotos (Ventas)
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                {articleImages.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+                    {articleImages.map((img, idx) => (
+                      <div
+                        key={img.id}
+                        onClick={() => setLightboxIndex(idx)}
+                        className="group relative aspect-square bg-slate-900 rounded-xl overflow-hidden border border-slate-800 hover:border-blue-500 shadow-md cursor-pointer transition-all hover:scale-102"
+                      >
+                        {/* Patrón ajedrezado de transparencia */}
+                        <div className="absolute inset-0 bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:8px_8px] bg-slate-950 flex items-center justify-center p-2">
+                          <img
+                            src={img.url}
+                            alt={`Foto ${idx + 1}`}
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+
+                        {/* Badges superiores */}
+                        <div className="relative z-10 p-1.5 flex items-center justify-between">
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-black/70 text-white backdrop-blur-sm">
+                            #{idx + 1}
+                          </span>
+
+                          {img.hasBgRemoved && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-500/80 text-white flex items-center gap-0.5 shadow">
+                              <Sparkles size={9} /> Sin fondo
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Overlay hover para ampliar */}
+                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10">
+                          <div className="p-2 bg-blue-600/90 text-white rounded-lg shadow-lg flex items-center gap-1 text-xs font-bold">
+                            <Maximize2 size={13} />
+                            <span>Ver detalle</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  /* Sin fotos registradas */
+                  <div className="p-6 bg-slate-900/40 border border-dashed border-slate-800 rounded-xl text-center space-y-3">
+                    <div className="w-12 h-12 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center mx-auto">
+                      <Camera size={22} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white">
+                        Sin Fotos Registradas para este Código
+                      </h3>
+                      <p className="text-xs text-slate-400 max-w-md mx-auto mt-1 leading-relaxed">
+                        Toma de 1 a 5 fotos para documentar el estado, la cuerda, la rosca o las dimensiones físicas de la pieza. Puedes quitar el fondo automáticamente.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPhotoModal(true)}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow cursor-pointer"
+                    >
+                      <Camera size={14} />
+                      <span>Tomar Fotos Ahora</span>
+                    </button>
                   </div>
                 )}
 
@@ -1601,6 +1778,19 @@ export const ArticleSearchView: React.FC<ArticleSearchViewProps> = ({
         rates={exchangeRates}
         onRatesUpdated={(newRates) => setExchangeRates(newRates)}
       />
+
+      {/* Modal de Aviso de Desabasto Físico para Vendedores */}
+      {shortageReportData && (
+        <ReportShortageModal
+          isOpen={Boolean(shortageReportData)}
+          onClose={() => setShortageReportData(null)}
+          initialData={shortageReportData}
+          currentUser={{
+            name: currentUserRole === 'VENTAS' ? 'Vendedor' : 'Operador',
+            role: currentUserRole || 'VENTAS'
+          }}
+        />
+      )}
 
     </div>
   );

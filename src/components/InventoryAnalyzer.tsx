@@ -379,7 +379,7 @@ export const InventoryAnalyzer: React.FC = () => {
                     <div>
                       <span className="text-xs sm:text-sm font-bold text-slate-800">Período de Análisis de Consumo:</span>
                       <p className="text-[11px] text-slate-500">
-                        Ajusta el cálculo del consumo promedio diario y rotación.
+                        Ajusta el consumo diario, rotación y ABC sobre Ventas Reales (Facturas), excluyendo Traspasos.
                       </p>
                     </div>
                   </div>

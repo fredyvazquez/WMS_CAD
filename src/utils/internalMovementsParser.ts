@@ -17,7 +17,10 @@ export const parseInternalDate = (val: any, fallbackDate: string): string => {
   if (!val) return fallbackDate;
 
   if (val instanceof Date && !isNaN(val.getTime())) {
-    return val.toISOString().split('T')[0];
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
 
   if (typeof val === 'number') {
@@ -37,16 +40,16 @@ export const parseInternalDate = (val: any, fallbackDate: string): string => {
   const s = String(val).trim();
   if (!s) return fallbackDate;
 
-  // Formato YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
-    return s.substring(0, 10);
-  }
-
-  // Formato DD/MM/YYYY o DD-MM-YYYY
+  // Formato DD/MM/YYYY o DD-MM-YYYY (ej. 04/11/2026)
   const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (dmyMatch) {
     const [, day, month, year] = dmyMatch;
     return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  }
+
+  // Formato YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    return s.substring(0, 10);
   }
 
   return fallbackDate;
@@ -163,6 +166,14 @@ export async function parseInternalMovementsFile(
     if (rawClave === undefined || rawClave === null || String(rawClave).trim() === '') continue;
 
     const clave = String(rawClave).trim();
+    if (clave === '-' || clave.toUpperCase().startsWith('TOTAL')) continue;
+
+    const rawRef = refIdx >= 0 && row[refIdx] !== undefined ? String(row[refIdx]).trim() : '';
+    if (rawRef.toUpperCase().startsWith('TOTAL')) continue;
+
+    const rawDesc = descIdx >= 0 && row[descIdx] !== undefined ? String(row[descIdx]).trim() : '';
+    if (rawDesc.toUpperCase().startsWith('TOTAL')) continue;
+
     const rawSerie = serieIdx >= 0 && row[serieIdx] !== undefined ? String(row[serieIdx]).trim().toUpperCase() : 'E';
     const serie = rawSerie || 'E';
 
@@ -170,21 +181,24 @@ export async function parseInternalMovementsFile(
       continue;
     }
 
-    const referencia = refIdx >= 0 && row[refIdx] !== undefined ? String(row[refIdx]).trim() : `INT-${r}`;
+    const referencia = rawRef || `INT-${r}`;
     const documento = docIdx >= 0 && row[docIdx] !== undefined ? String(row[docIdx]).trim() : 'MOVIMIENTO INTERNO';
     const agente = agenteIdx >= 0 && row[agenteIdx] !== undefined ? String(row[agenteIdx]).trim() : '-';
-    const description = descIdx >= 0 && row[descIdx] !== undefined ? String(row[descIdx]).trim() : '';
+    const description = rawDesc;
     const cantidad = cantIdx >= 0 ? Math.abs(Number(row[cantIdx]) || 1) : 1;
     const rowDate = fechaIdx >= 0 ? parseInternalDate(row[fechaIdx], defaultDate) : defaultDate;
     const destino = destinoIdx >= 0 && row[destinoIdx] !== undefined ? String(row[destinoIdx]).trim() : '';
 
     // Determinar la dirección del movimiento en el almacén:
-    // 'ENTRADA A FABRICACION', 'SALIDA A TALLER', etc. representan una SALIDA del inventario del almacén
+    // 'ENTRADA A FABRICACION', 'SALIDA A TALLER', 'REQUISICION', etc. representan una SALIDA del inventario del almacén
     const docNorm = normalizeStr(documento);
-    const isWarehouseEntry = docNorm.includes('devolucion') || 
+    const isWarehouseEntry = (docNorm.includes('entrada') && !docNorm.includes('fabricacion') && !docNorm.includes('taller') && !docNorm.includes('produccion')) ||
+                            docNorm.includes('devolucion') || 
                             docNorm.includes('retorno') || 
                             docNorm.includes('sobrante') || 
-                            docNorm.includes('cancelacion');
+                            docNorm.includes('cancelacion') ||
+                            docNorm.includes('recepcion') ||
+                            docNorm.includes('compra');
 
     const movementDirection: 'SALIDA_ALMACEN' | 'ENTRADA_ALMACEN' = isWarehouseEntry ? 'ENTRADA_ALMACEN' : 'SALIDA_ALMACEN';
 

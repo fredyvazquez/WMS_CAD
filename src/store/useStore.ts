@@ -123,6 +123,8 @@ interface WMSStore extends LayoutState {
   isCloudLoading: boolean;
   lastSyncError: string | null;
   hasPendingLocalChanges: boolean;
+  isRealtimePaused: boolean;
+  setRealtimePaused: (paused: boolean) => void;
   offlineQueueCount: number;
   setOfflineQueueCount: (count: number) => void;
   flushOfflineQueueNow: () => Promise<{ processed: number; errors: number }>;
@@ -139,7 +141,8 @@ interface WMSStore extends LayoutState {
     splitType?: string,
     disabled?: boolean,
     colSpan?: number,
-    rowSpan?: number
+    rowSpan?: number,
+    layoutTree?: import('../types').CellLayoutNode
   ) => void;
   applyRackMutation: (payload: any) => void;
   adjustCellStockAtomic: (cellId: string, articleId: string, delta: number, type?: string, notes?: string) => Promise<{ success: boolean; error?: string; newQuantity?: number; isOffline?: boolean }>;
@@ -160,6 +163,13 @@ interface WMSStore extends LayoutState {
   isMultiLocationApproved: (branchId: string, articleId: string) => boolean;
   consolidateSyncStatus: () => void;
   getPendingDiffDetails: () => import('../types').PendingSyncAnalysis;
+  undoStack: Branch[][];
+  redoStack: Branch[][];
+  canUndo: boolean;
+  canRedo: boolean;
+  pushHistorySnapshot: () => void;
+  undo: () => void;
+  redo: () => void;
 }
 
 const mockBranch: Branch = {
@@ -202,6 +212,10 @@ let queuedSaveNeeded = false;
 let lastSavedTimestamp = 0;
 
 export const scheduleAutoSave = (delayMs: number = 1200) => {
+  const currentRole = useStore.getState().currentUserRole;
+  if (currentRole === 'VENTAS') {
+    return;
+  }
   useStore.setState({ hasPendingLocalChanges: true, syncStatus: 'idle' });
   if (autoSaveTimeout) clearTimeout(autoSaveTimeout);
   autoSaveTimeout = setTimeout(() => {
@@ -209,6 +223,27 @@ export const scheduleAutoSave = (delayMs: number = 1200) => {
       console.warn('⚡ [AutoSave] Error en guardado automático debounced:', err);
     });
   }, delayMs);
+};
+
+const MAX_HISTORY = 30;
+
+export const cloneBranchesSnapshot = (branches: Branch[]): Branch[] => {
+  try {
+    return JSON.parse(JSON.stringify(branches));
+  } catch (err) {
+    console.warn('⚡ [cloneBranchesSnapshot] Error clonando ramas:', err);
+    return branches;
+  }
+};
+
+const recordSnapshotState = (state: { undoStack?: Branch[][]; branches: Branch[] }) => {
+  const current = cloneBranchesSnapshot(state.branches);
+  return {
+    undoStack: [...(state.undoStack || []).slice(-MAX_HISTORY + 1), current],
+    redoStack: [] as Branch[][],
+    canUndo: true,
+    canRedo: false
+  };
 };
 
 /**
@@ -233,10 +268,12 @@ const sanitizeRack = (rack: Rack): Rack => {
       if (!it || !it.articleId) continue;
       const cleanArtId = String(it.articleId).trim().toUpperCase();
       const boxKey = it.boxName ? String(it.boxName).trim() : (it.boxId ? String(it.boxId).trim() : '');
-      const itemKey = `${cleanArtId}:::${boxKey}`;
+      const subSlotKey = it.subSlot ? String(it.subSlot).trim().toUpperCase() : '';
+      const itemKey = `${cleanArtId}:::${boxKey}:::${subSlotKey}`;
       const existing = itemsMap.get(itemKey);
+      const incomingQty = (it.quantity !== undefined && it.quantity !== null && !isNaN(Number(it.quantity))) ? Number(it.quantity) : 0;
       if (existing) {
-        existing.quantity = Math.max(Number(existing.quantity) || 0, Number(it.quantity) || 0);
+        existing.quantity = incomingQty;
         if (!existing.subSlot && it.subSlot) existing.subSlot = it.subSlot;
         if (!existing.boxName && it.boxName) existing.boxName = it.boxName;
         if (!existing.boxId && it.boxId) existing.boxId = it.boxId;
@@ -245,7 +282,7 @@ const sanitizeRack = (rack: Rack): Rack => {
         itemsMap.set(itemKey, {
           ...it,
           articleId: cleanArtId,
-          quantity: Number(it.quantity) || 0
+          quantity: incomingQty
         });
       }
     }
@@ -263,8 +300,10 @@ const sanitizeRack = (rack: Rack): Rack => {
     }
 
     const firstItem = sanitizedItems[0];
+    const canonicalCellId = `${rack.id}-${cell.row}-${cell.col}`;
     uniqueCells.push({
       ...cell,
+      id: canonicalCellId,
       subdivisions: numSubs > 1 ? numSubs : cell.subdivisions,
       splitType: numSubs > 1 ? (cell.splitType || 'vertical') : cell.splitType,
       items: sanitizedItems,
@@ -333,9 +372,69 @@ export const useStore = create<WMSStore>()(
   articles: [],
   searchQuery: '',
   isEditMode: true,
+  isRealtimePaused: typeof window !== 'undefined' ? localStorage.getItem('wms_realtime_paused') === 'true' : false,
+  setRealtimePaused: (paused: boolean) => {
+    if (typeof window !== 'undefined') {
+      try { localStorage.setItem('wms_realtime_paused', paused ? 'true' : 'false'); } catch {}
+    }
+    set({ isRealtimePaused: paused });
+  },
   currentUserRole: null,
   userBranchScope: null,
   viewMode: 'DEFAULT',
+  undoStack: [] as Branch[][],
+  redoStack: [] as Branch[][],
+  canUndo: false,
+  canRedo: false,
+  pushHistorySnapshot: () => {
+    const branches = get().branches;
+    if (!branches || branches.length === 0) return;
+    const current = cloneBranchesSnapshot(branches);
+    set(state => ({
+      undoStack: [...(state.undoStack || []).slice(-MAX_HISTORY + 1), current],
+      redoStack: [],
+      canUndo: true,
+      canRedo: false
+    }));
+  },
+  undo: () => {
+    const { undoStack, redoStack, branches } = get();
+    if (!undoStack || undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    const newUndoStack = undoStack.slice(0, undoStack.length - 1);
+    const current = cloneBranchesSnapshot(branches);
+    const newRedoStack = [...(redoStack || []).slice(-MAX_HISTORY + 1), current];
+
+    set({
+      branches: previous,
+      undoStack: newUndoStack,
+      redoStack: newRedoStack,
+      canUndo: newUndoStack.length > 0,
+      canRedo: true,
+      hasPendingLocalChanges: true,
+    });
+    scheduleAutoSave();
+    window.dispatchEvent(new CustomEvent('wms:history-change', { detail: { type: 'undo', count: newUndoStack.length } }));
+  },
+  redo: () => {
+    const { undoStack, redoStack, branches } = get();
+    if (!redoStack || redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    const newRedoStack = redoStack.slice(0, redoStack.length - 1);
+    const current = cloneBranchesSnapshot(branches);
+    const newUndoStack = [...(undoStack || []).slice(-MAX_HISTORY + 1), current];
+
+    set({
+      branches: next,
+      undoStack: newUndoStack,
+      redoStack: newRedoStack,
+      canUndo: true,
+      canRedo: newRedoStack.length > 0,
+      hasPendingLocalChanges: true,
+    });
+    scheduleAutoSave();
+    window.dispatchEvent(new CustomEvent('wms:history-change', { detail: { type: 'redo', count: newRedoStack.length } }));
+  },
   targetInspectionArticleId: null,
   targetInspectionCell: null,
   targetArticleLocations: [],
@@ -771,7 +870,7 @@ export const useStore = create<WMSStore>()(
   setUserBranchScope: (branchId) => set({ userBranchScope: branchId }),
   setIsEditMode: (isEditMode) => set({ isEditMode }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
-  setBranches: (branches) => set({ branches }),
+  setBranches: (branches) => set((state) => ({ ...recordSnapshotState(state), branches, hasPendingLocalChanges: true })),
   setActiveBranch: (activeBranchId) => set({ activeBranchId }),
   setActiveRoom: (activeRoomId) => set({ activeRoomId }),
   setActiveRack: (activeRackId) => set({
@@ -791,6 +890,7 @@ export const useStore = create<WMSStore>()(
     }
   }),
   duplicateRack: (rackId) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -815,7 +915,7 @@ export const useStore = create<WMSStore>()(
             a.racks.push(newRack);
             scheduleAutoSave();
             broadcastRackMutation({ type: 'ADD', rackId: newRack.id, branchId: b.id, roomId: r.id, areaId: a.id, rack: newRack });
-            return { branches: newBranches, selectedShapeId: newRack.id, selectedShapeIds: [newRack.id] };
+            return { ...historyUpdate, branches: newBranches, selectedShapeId: newRack.id, selectedShapeIds: [newRack.id], hasPendingLocalChanges: true };
           }
         }
         // Try to find in room
@@ -838,13 +938,14 @@ export const useStore = create<WMSStore>()(
             r.racks.push(newRack);
             scheduleAutoSave();
             broadcastRackMutation({ type: 'ADD', rackId: newRack.id, branchId: b.id, roomId: r.id, rack: newRack });
-            return { branches: newBranches, selectedShapeId: newRack.id, selectedShapeIds: [newRack.id] };
+            return { ...historyUpdate, branches: newBranches, selectedShapeId: newRack.id, selectedShapeIds: [newRack.id], hasPendingLocalChanges: true };
         }
       }
     }
     return state;
   }),
   updateCellItemQuantity: (rackId, cellRow, cellCol, articleId, delta) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -858,7 +959,7 @@ export const useStore = create<WMSStore>()(
         if (rack && rack.cells) {
           const cell = rack.cells.find(c => c.row === cellRow && c.col === cellCol);
           if (cell) {
-            const cellId = cell.id || `${rackId}-r${cellRow}-c${cellCol}`;
+            const cellId = cell.id || `${rackId}-${cellRow}-${cellCol}`;
             cell.id = cellId;
 
             if (!cell.items) {
@@ -915,13 +1016,14 @@ export const useStore = create<WMSStore>()(
               });
             }
           }
-          return { branches: newBranches };
+          return { ...historyUpdate, branches: newBranches, hasPendingLocalChanges: true };
         }
       }
     }
     return state;
   }),
   removeCellItem: (rackId, cellRow, cellCol, articleId) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -935,7 +1037,7 @@ export const useStore = create<WMSStore>()(
         if (rack && rack.cells) {
           const cell = rack.cells.find(c => c.row === cellRow && c.col === cellCol);
           if (cell) {
-            const cellId = cell.id || `${rackId}-r${cellRow}-c${cellCol}`;
+            const cellId = cell.id || `${rackId}-${cellRow}-${cellCol}`;
             cell.id = cellId;
             const existingItem = cell.items?.find((i: any) => i.articleId === articleId);
             const qtyToRemove = existingItem ? -(existingItem.quantity || 0) : -(cell.quantity || 0);
@@ -987,13 +1089,14 @@ export const useStore = create<WMSStore>()(
               });
             }
           }
-          return { branches: newBranches };
+          return { ...historyUpdate, branches: newBranches, hasPendingLocalChanges: true };
         }
       }
     }
     return state;
   }),
   moveShapesByDelta: (ids, dx, dy) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -1022,7 +1125,7 @@ export const useStore = create<WMSStore>()(
       }
     }
     scheduleAutoSave();
-    return { branches: newBranches };
+    return { ...historyUpdate, branches: newBranches, hasPendingLocalChanges: true };
   }),
   setArticles: (articles) => set({ articles }),
   applyImportedTheoreticalStock: async (importedArticles: Article[]) => {
@@ -1193,6 +1296,7 @@ export const useStore = create<WMSStore>()(
     return state;
   }),
   addRack: (branchId, roomId) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     const room = newBranches.find(b => b.id === branchId)?.rooms.find(r => r.id === roomId);
     if (room) {
@@ -1228,11 +1332,12 @@ export const useStore = create<WMSStore>()(
           })
           .catch((err: any) => console.warn('⚡ [addRack] Excepción create_rack_atomic:', err));
       }
-      return { branches: newBranches, selectedShapeId: newRack.id };
+      return { ...historyUpdate, branches: newBranches, selectedShapeId: newRack.id, hasPendingLocalChanges: true };
     }
     return state;
   }),
   updateRackProperties: (rackId, updates) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -1270,7 +1375,7 @@ export const useStore = create<WMSStore>()(
           if ('notes' in updates && (updates.notes === undefined || updates.notes === '')) {
             delete rack.notes;
           }
-          return { branches: newBranches };
+          return { ...historyUpdate, branches: newBranches, hasPendingLocalChanges: true };
         }
       }
     }
@@ -1352,6 +1457,7 @@ export const useStore = create<WMSStore>()(
     return state;
   }),
   updateCellItems: (rackId: string, row: number, col: number, items: any[], cellExtras?: any) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     const newBranches = [...state.branches];
     for (const b of newBranches) {
       for (const r of b.rooms) {
@@ -1376,6 +1482,7 @@ export const useStore = create<WMSStore>()(
             if (cellExtras.disabled !== undefined) cell.disabled = cellExtras.disabled;
             if (cellExtras.colSpan !== undefined) cell.colSpan = cellExtras.colSpan;
             if (cellExtras.rowSpan !== undefined) cell.rowSpan = cellExtras.rowSpan;
+            if (cellExtras.layoutTree !== undefined) cell.layoutTree = cellExtras.layoutTree;
           }
           // Sync backward compat
           if (items.length > 0) {
@@ -1400,7 +1507,8 @@ export const useStore = create<WMSStore>()(
             cell.splitType,
             cell.disabled,
             cell.colSpan,
-            cell.rowSpan
+            cell.rowSpan,
+            cell.layoutTree
           );
 
           if (items && items.length > 0) {
@@ -1431,27 +1539,10 @@ export const useStore = create<WMSStore>()(
               .catch((err: any) => console.warn('⚡ [updateCellItems] Excepción save_cell_boxes_atomic:', err));
           }
 
-          // Actualizar baselineState en memoria para que no haya falsos conflictos posteriores
-          if (baselineState && baselineState.branches) {
-            for (const bb of baselineState.branches) {
-              for (const rr of bb.rooms) {
-                const checkRk = (rk: Rack) => {
-                  if (rk.id === rackId && rk.cells) {
-                    const idx = rk.cells.findIndex(c => c.row === row && c.col === col);
-                    if (idx !== -1) {
-                      rk.cells[idx] = JSON.parse(JSON.stringify(cell));
-                    } else {
-                      rk.cells.push(JSON.parse(JSON.stringify(cell)));
-                    }
-                  }
-                };
-                (rr.racks || []).forEach(checkRk);
-                (rr.areas || []).forEach(a => (a.racks || []).forEach(checkRk));
-              }
-            }
-          }
+          // Programar guardado automático a la nube (layout_state) para que no se pierdan cambios
+          scheduleAutoSave(1500);
 
-          return { branches: newBranches, syncStatus: 'idle' };
+          return { ...historyUpdate, branches: newBranches, hasPendingLocalChanges: true, syncStatus: 'idle' };
         }
       }
     }
@@ -1554,6 +1645,7 @@ export const useStore = create<WMSStore>()(
     return { branches: newBranches };
   }),
   deleteRack: (rackId) => set((state) => {
+    const historyUpdate = recordSnapshotState(state);
     scheduleAutoSave();
     broadcastRackMutation({ type: 'DELETE', rackId });
     if (supabase) {
@@ -1576,9 +1668,11 @@ export const useStore = create<WMSStore>()(
         if (rackIndex !== -1) { 
           r.racks.splice(rackIndex, 1); 
           return { 
+            ...historyUpdate,
             branches: newBranches, 
             selectedShapeId: state.selectedShapeId === rackId ? null : state.selectedShapeId,
-            activeRackId: state.activeRackId === rackId ? null : state.activeRackId
+            activeRackId: state.activeRackId === rackId ? null : state.activeRackId,
+            hasPendingLocalChanges: true
           }; 
         }
         for (const a of r.areas) {
@@ -1586,9 +1680,11 @@ export const useStore = create<WMSStore>()(
           if (areaRackIndex !== -1) { 
             a.racks.splice(areaRackIndex, 1); 
             return { 
+              ...historyUpdate,
               branches: newBranches, 
               selectedShapeId: state.selectedShapeId === rackId ? null : state.selectedShapeId,
-              activeRackId: state.activeRackId === rackId ? null : state.activeRackId
+              activeRackId: state.activeRackId === rackId ? null : state.activeRackId,
+              hasPendingLocalChanges: true
             }; 
           }
         }
@@ -1694,25 +1790,47 @@ export const useStore = create<WMSStore>()(
             let rackChanged = false;
             const newCells = rk.cells.map(c => {
               const curCellId = (c.id || '').trim().toUpperCase();
+              const canonicalId = `${rk.id}-${c.row}-${c.col}`.trim().toUpperCase();
               const curCoordId = `${rk.id}-r${c.row}-c${c.col}`.trim().toUpperCase();
               const curBarcode = ((c as any).barcode_location || '').trim().toUpperCase();
-              const matches = curCellId === cleanCellId || curCoordId === cleanCellId || curBarcode === cleanCellId;
+              const matches = curCellId === cleanCellId || canonicalId === cleanCellId || curCoordId === cleanCellId || curBarcode === cleanCellId;
               if (!matches) return c;
-              rackChanged = true;
-              found = true;
               let items = c.items ? [...c.items] : (c.articleId ? [{ id: `${Date.now()}`, articleId: c.articleId, quantity: c.quantity !== undefined ? c.quantity : 0 }] : []);
-              const itemIdx = items.findIndex(it => (it.articleId || '').trim().toUpperCase() === cleanArtId);
+              const targetBoxName = boxName !== undefined ? (boxName || undefined) : undefined;
+              const targetBoxId = boxId !== undefined ? (boxId || undefined) : undefined;
+              const itemIdx = items.findIndex(it => {
+                const matchArt = (it.articleId || '').trim().toUpperCase() === cleanArtId;
+                if (!matchArt) return false;
+                if (targetBoxName !== undefined) {
+                  return (it.boxName || undefined) === targetBoxName;
+                }
+                return true;
+              });
               const nowIso = new Date().toISOString();
               const boxProps = boxName !== undefined ? { boxName: boxName || undefined, boxId: boxId || undefined } : {};
               const validQuantity = Math.max(0, quantity);
               if (itemIdx !== -1) {
+                const existing = items[itemIdx];
+                const finalBoxName = targetBoxName !== undefined ? targetBoxName : existing.boxName;
+                const finalBoxId = targetBoxId !== undefined ? targetBoxId : existing.boxId;
+                if (existing.quantity === validQuantity && existing.boxName === finalBoxName && existing.boxId === finalBoxId) {
+                  return c;
+                }
+                rackChanged = true;
+                found = true;
                 items[itemIdx] = { ...items[itemIdx], quantity: validQuantity, registeredAt: nowIso, ...boxProps };
               } else {
+                if (validQuantity === 0) {
+                  return c;
+                }
+                rackChanged = true;
+                found = true;
                 items.push({ id: `${Date.now()}`, articleId: cleanArtId, quantity: validQuantity, registeredAt: nowIso, ...boxProps });
               }
               const firstItem = items[0];
               const updatedCell = {
                 ...c,
+                id: `${rk.id}-${c.row}-${c.col}`,
                 items,
                 articleId: firstItem ? firstItem.articleId : null,
                 quantity: firstItem ? firstItem.quantity : 0,
@@ -1773,7 +1891,8 @@ export const useStore = create<WMSStore>()(
     splitType?: string,
     disabled?: boolean,
     colSpan?: number,
-    rowSpan?: number
+    rowSpan?: number,
+    layoutTree?: any
   ) => {
     set((state) => {
       let found = false;
@@ -1796,7 +1915,8 @@ export const useStore = create<WMSStore>()(
               splitType: splitType !== undefined ? splitType : (prevCell?.splitType ?? 'none'),
               disabled: disabled !== undefined ? disabled : (prevCell?.disabled ?? false),
               colSpan: colSpan !== undefined ? colSpan : (prevCell?.colSpan ?? 1),
-              rowSpan: rowSpan !== undefined ? rowSpan : (prevCell?.rowSpan ?? 1)
+              rowSpan: rowSpan !== undefined ? rowSpan : (prevCell?.rowSpan ?? 1),
+              layoutTree: layoutTree !== undefined ? layoutTree : prevCell?.layoutTree
             };
             lastUpdatedCell = updatedCell;
             if (cellIndex !== -1) {
@@ -2125,6 +2245,11 @@ export const useStore = create<WMSStore>()(
       set({ syncStatus: 'saving', lastSyncError: null });
       try {
         const state = useStore.getState();
+        if (state.currentUserRole === 'VENTAS') {
+          console.log('⚡ [saveToCloud] El rol VENTAS es de solo lectura. Omitiendo guardado en base de datos.');
+          set({ hasPendingLocalChanges: false, syncStatus: 'saved' });
+          return { success: false, error: 'Rol VENTAS es solo lectura' };
+        }
         let finalBranches = sanitizeBranches(state.branches);
         let finalArticles = state.articles;
 
@@ -2193,10 +2318,15 @@ export const useStore = create<WMSStore>()(
             const ex = baseMap.get(id);
             if (ex) {
               baseMap.set(id, {
+                ...ca,
                 ...ex,
-                description: ex.description && ex.description !== '-' ? ex.description : (ca.description || ex.description),
-                stock: (ca.stock && Object.keys(ca.stock).length > 0) ? { ...ex.stock, ...ca.stock } : ex.stock,
-                status: ca.status || ex.status,
+                description: (ex.description && ex.description !== '-' && ex.description !== ex.id) 
+                  ? ex.description 
+                  : (ca.description || ex.description),
+                stock: (ex.stock && Object.keys(ex.stock).length > 0) 
+                  ? { ...(ca.stock || {}), ...ex.stock } 
+                  : (ca.stock || ex.stock || {}),
+                status: ex.status || ca.status || 'ACTIVE',
               });
             } else {
               baseMap.set(id, ca as Article);
@@ -2337,8 +2467,16 @@ export const useStore = create<WMSStore>()(
   loadFromCloud: async (options?: { force?: boolean }): Promise<{ success: boolean; error?: string }> => {
     // PROTECT LOCAL CHANGES: Never overwrite if user has pending unsaved local edits or saved very recently unless forced
     const current = useStore.getState();
+    const isVentas = current.currentUserRole === 'VENTAS';
+    const isForced = Boolean(options?.force || isVentas);
+
+    // Si es VENTAS, limpiar cualquier bandera residual que pudiera haber quedado en localStorage
+    if (isVentas && current.hasPendingLocalChanges) {
+      set({ hasPendingLocalChanges: false });
+    }
+
     const timeSinceLastSave = Date.now() - lastSavedTimestamp;
-    if (!options?.force && (current.hasPendingLocalChanges || current.syncStatus === 'saving' || timeSinceLastSave < 3000)) {
+    if (!isForced && (current.hasPendingLocalChanges || current.syncStatus === 'saving' || timeSinceLastSave < 3000)) {
       console.log('⚡ [loadFromCloud] Protegiendo cambios locales recientes/pendientes, omitiendo sobreescritura.');
       return { success: false, error: 'Hay cambios locales pendientes' };
     }
@@ -2390,7 +2528,7 @@ export const useStore = create<WMSStore>()(
         if (!lsError && lsData?.state) {
           const remoteUpdatedAt = lsData.state.updated_at;
           const currentStore = useStore.getState();
-          if (!options?.force && !currentStore.hasPendingLocalChanges && remoteUpdatedAt && remoteUpdatedAt === lastLoadedUpdatedAt && currentStore.branches.length > 0) {
+          if (!isForced && !currentStore.hasPendingLocalChanges && remoteUpdatedAt && remoteUpdatedAt === lastLoadedUpdatedAt && currentStore.branches.length > 0) {
             return { success: true };
           }
           lastLoadedUpdatedAt = remoteUpdatedAt || null;
@@ -2587,8 +2725,8 @@ export const useStore = create<WMSStore>()(
         }
       }
 
-      // 4. Superponer celdas e inventario fresco relacional desde PostgreSQL (fuente de verdad atómica)
-      if (supabase && loadedBranches.length > 0) {
+      // 4. Superponer celdas e inventario fresco relacional desde PostgreSQL (únicamente como fallback si no provino de layout_state)
+      if (supabase && loadedBranches.length > 0 && !loadedFromLayoutState) {
         try {
           const { data: cellsData, error: cellsError } = await supabase.rpc('get_warehouse_cells');
           if (!cellsError && Array.isArray(cellsData) && cellsData.length > 0) {
@@ -2614,6 +2752,8 @@ export const useStore = create<WMSStore>()(
                         if (!cell) {
                           cell = { id: liveCell.id, row: rIdx, col: cIdx, articleId: null, quantity: 0, items: [] };
                           rk.cells.push(cell);
+                        } else {
+                          cell.id = liveCell.id || `${rk.id}-${rIdx}-${cIdx}`;
                         }
                         cell.subdivisions = liveCell.subdivisions ?? cell.subdivisions ?? 1;
                         cell.splitType = liveCell.splitType ?? cell.splitType ?? 'none';
@@ -2681,10 +2821,12 @@ export const useStore = create<WMSStore>()(
         let finalBranchesToSet = sanitizeBranches(loadedBranches);
 
         // PROTECT LOCAL CHANGES: Fusión inteligente anti-pérdida de datos.
-        // Si hay baseline en memoria o si la app se recargó y los datos locales de branches difieren de loadedBranches,
-        // fusionar semánticamente para NO sobreescribir el stock capturado en la terminal móvil.
-        if (currentBranches && currentBranches.length > 0 && !options?.force) {
-          const baseline = baselineState?.branches || loadedBranches;
+        // Solo fusionar si NO es forzado, NO es VENTAS, existe baseline en memoria y hay cambios locales pendientes activos.
+        // Un navegador recién abierto o un usuario de ventas NUNCA debe sobreescribir la nube con datos desactualizados de localStorage.
+        const shouldMerge = !isForced && !isVentas && Boolean(baselineState?.branches) && Boolean(useStore.getState().hasPendingLocalChanges);
+
+        if (shouldMerge && currentBranches && currentBranches.length > 0) {
+          const baseline = baselineState!.branches;
           // Merge local modifications against loaded branches
           const merged = sanitizeBranches(threeWayMerge(baseline, loadedBranches, currentBranches));
           
@@ -2702,7 +2844,7 @@ export const useStore = create<WMSStore>()(
         set({ 
           branches: finalBranchesToSet,
           articles: finalArticles,
-          hasPendingLocalChanges: Boolean(JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches)),
+          hasPendingLocalChanges: isVentas ? false : Boolean(JSON.stringify(finalBranchesToSet) !== JSON.stringify(loadedBranches)),
           lastSyncError: null
         });
         return { success: true };
@@ -2844,8 +2986,14 @@ export const useStore = create<WMSStore>()(
     name: 'wms-cad-storage',
     storage: createJSONStorage(() => safePersistStorage),
     onRehydrateStorage: () => (state) => {
-      if (state && Array.isArray(state.branches)) {
-        state.branches = sanitizeBranches(state.branches);
+      if (state) {
+        if (Array.isArray(state.branches)) {
+          state.branches = sanitizeBranches(state.branches);
+        }
+        // Al rehidratar desde almacenamiento local, iniciar limpio sin bloqueos de sincronización
+        state.hasPendingLocalChanges = false;
+        state.syncStatus = 'idle';
+        state.isCloudLoading = false;
       }
     },
     partialize: (state) => ({
@@ -2861,7 +3009,6 @@ export const useStore = create<WMSStore>()(
       userBranchScope: state.userBranchScope,
       viewMode: state.viewMode,
       approvedMultiLocations: state.approvedMultiLocations,
-      hasPendingLocalChanges: state.hasPendingLocalChanges,
     }),
   }
 ));

@@ -81,7 +81,7 @@ self.onmessage = async (e: MessageEvent<WorkerAction>) => {
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
         const rawJson: any[] = asMatrix
-          ? (XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][])
+          ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' }) as any[][])
           : XLSX.utils.sheet_to_json(worksheet, { defval: '' });
 
         (self as any).postMessage({
@@ -101,7 +101,7 @@ self.onmessage = async (e: MessageEvent<WorkerAction>) => {
         const selectedSheet = targetSheet && sheetNames.includes(targetSheet) ? targetSheet : sheetNames[0];
         const worksheet = workbook.Sheets[selectedSheet];
         const rawRows = worksheet
-          ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false }) as any[][])
+          ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' }) as any[][])
           : [];
 
         (self as any).postMessage({

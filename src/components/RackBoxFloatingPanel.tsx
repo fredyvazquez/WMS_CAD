@@ -94,7 +94,7 @@ export const RackBoxFloatingPanel: React.FC<RackBoxFloatingPanelProps> = ({
   }, [primaryMatchCode, isMinimized, rack.id]);
 
   return (
-    <div className={`absolute right-4 bottom-4 w-64 ${isMinimized ? 'h-auto' : 'max-h-64 md:max-h-[calc(100vh-6rem)]'} bg-slate-50 shadow-2xl border border-slate-200 rounded-xl pointer-events-auto flex flex-col z-20 overflow-hidden transition-all duration-300`}>
+    <div className={`absolute right-4 bottom-4 w-72 sm:w-80 md:w-96 ${isMinimized ? 'h-auto' : 'max-h-72 md:max-h-[calc(100vh-6rem)]'} bg-slate-50 shadow-2xl border border-slate-200 rounded-xl pointer-events-auto flex flex-col z-20 overflow-hidden transition-all duration-300`}>
       <div 
         className="bg-slate-800 text-white p-2 md:p-3 font-bold text-sm flex justify-between items-center shadow-sm cursor-pointer select-none" 
         onClick={onToggleMinimize}
@@ -132,7 +132,7 @@ export const RackBoxFloatingPanel: React.FC<RackBoxFloatingPanelProps> = ({
                 <button 
                   key={code} 
                   ref={isPrimary ? matchedItemRef : undefined}
-                  className={`w-full text-left text-xs md:text-sm border px-2 py-1 rounded md:rounded-lg font-mono shadow-sm cursor-pointer transition-colors flex items-center justify-between gap-1 ${
+                  className={`w-full text-left text-xs md:text-sm border p-2 rounded-lg font-mono shadow-sm cursor-pointer transition-colors flex flex-col gap-1 ${
                     isPrimary 
                       ? 'bg-purple-100 border-purple-400 text-purple-900 font-bold ring-2 ring-purple-500 shadow-sm'
                       : isMatch 
@@ -145,10 +145,17 @@ export const RackBoxFloatingPanel: React.FC<RackBoxFloatingPanelProps> = ({
                   }}
                   title="Abrir vista frontal"
                 >
-                  <span className="truncate">{code}</span>
-                  {matchedItemNote && (
-                    <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-bold bg-amber-100 text-amber-900 border border-amber-300 px-1 py-0.2 rounded truncate max-w-[100px]" title={matchedItemNote}>
-                      <StickyNote size={8} /> {matchedItemNote}
+                  <div className="flex items-center justify-between gap-1 w-full">
+                    <span className="font-bold">{code}</span>
+                    {matchedItemNote && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-bold bg-amber-100 text-amber-900 border border-amber-300 px-1 py-0.2 rounded" title={matchedItemNote}>
+                        <StickyNote size={8} /> {matchedItemNote}
+                      </span>
+                    )}
+                  </div>
+                  {art?.description && (
+                    <span className="text-[11px] font-sans text-slate-600 break-words whitespace-normal leading-tight font-normal">
+                      {art.description}
                     </span>
                   )}
                 </button>

@@ -908,7 +908,7 @@ export const FindingsView: React.FC<FindingsViewProps> = ({ onImportTheoreticalS
                     </div>
 
                     {/* Descripción */}
-                    <p className="text-xs font-semibold text-slate-900 leading-snug line-clamp-2 mb-2">
+                    <p className="text-xs font-semibold text-slate-900 leading-snug break-words whitespace-normal mb-2">
                       {item.description || <span className="text-slate-400 italic">Sin descripción</span>}
                     </p>
 

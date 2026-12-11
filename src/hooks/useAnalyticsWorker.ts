@@ -108,7 +108,7 @@ export async function parseExcelWorker(buffer: ArrayBuffer, asMatrix = false): P
     const firstSheetName = workbook.SheetNames[0];
     const worksheet = workbook.Sheets[firstSheetName];
     return asMatrix
-      ? (XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][])
+      ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' }) as any[][])
       : XLSX.utils.sheet_to_json(worksheet, { defval: '' });
   }
 
@@ -148,7 +148,7 @@ export async function parseWorkbookWorker(
     const selectedSheet = targetSheet && sheetNames.includes(targetSheet) ? targetSheet : sheetNames[0];
     const worksheet = workbook.Sheets[selectedSheet];
     const rawRows = worksheet
-      ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false }) as any[][])
+      ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' }) as any[][])
       : [];
     return { sheetNames, activeSheet: selectedSheet, rawRows };
   }

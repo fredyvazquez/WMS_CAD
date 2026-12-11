@@ -11,7 +11,7 @@ import { useStore } from '../store/useStore';
 import { getRealtimeTelemetry, initRealtimeSync, disconnectRealtimeSync } from '../lib/realtime';
 import { checkRealConnectivity } from '../utils/offlineQueue';
 import { idbGetAllArticleMetadata } from '../lib/idbStorage';
-import { syncLocalMetadataToCloud } from '../utils/articleMetadataDb';
+import { syncLocalMetadataToCloudWithProgress, reconcileLocalMetadataWithCloud, type MetadataSyncProgress } from '../utils/articleMetadataDb';
 import type { PendingSyncAnalysis, SystemLog, LogLevel, ArticleMetadata } from '../types';
 import { logger } from '../lib/logger';
 import { useModalClose } from '../hooks/useModalClose';
@@ -19,9 +19,14 @@ import { useModalClose } from '../hooks/useModalClose';
 interface SyncDiagnosticsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenColorCatalog?: () => void;
 }
 
-export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOpen, onClose }) => {
+export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ 
+  isOpen, 
+  onClose,
+  onOpenColorCatalog
+}) => {
   const { backdropProps, contentProps } = useModalClose({
     id: 'sync-diagnostics-modal',
     isOpen,
@@ -57,6 +62,9 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   const [localPhotos, setLocalPhotos] = useState<ArticleMetadata[]>([]);
   const [changesFilter, setChangesFilter] = useState<'ALL' | 'CELLS' | 'RACKS' | 'PHOTOS' | 'QUEUE'>('ALL');
   const [changesSearch, setChangesSearch] = useState('');
+  const [photoSyncProgress, setPhotoSyncProgress] = useState<MetadataSyncProgress | null>(null);
+  const [photoSyncLog, setPhotoSyncLog] = useState<MetadataSyncProgress[]>([]);
+
 
   // Suscribirse al logger central para inspección en tiempo real
   useEffect(() => {
@@ -94,9 +102,12 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   useEffect(() => {
     if (isOpen) {
       measureHttpPing();
-      refreshLocalPhotos();
+      reconcileLocalMetadataWithCloud()
+        .then(() => refreshLocalPhotos())
+        .catch(() => refreshLocalPhotos());
     }
   }, [isOpen]);
+
 
   const measureHttpPing = async () => {
     setIsPinging(true);
@@ -115,14 +126,45 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   const handleSyncNow = async () => {
     setIsSyncing(true);
     setActionFeedback(null);
+    setPhotoSyncProgress(null);
+    setPhotoSyncLog([]);
     try {
-      const photosSynced = await syncLocalMetadataToCloud();
+      // 1. Sincronizar fotos con progreso por artículo
+      let photosSynced = 0;
+      let photosSkipped = 0;
+      let photosError = 0;
+      await syncLocalMetadataToCloudWithProgress({
+        onProgress: (progress: MetadataSyncProgress) => {
+          setPhotoSyncProgress(progress);
+          setPhotoSyncLog(prev => {
+            // Solo agregar al log cuando tiene articleId (es un artículo específico, no fase global)
+            if (progress.currentArticleId && progress.status !== 'reconciling') {
+              const last = prev[prev.length - 1];
+              // Reemplazar la entrada previa del mismo artículo si existe al final
+              if (last?.currentArticleId === progress.currentArticleId) {
+                return [...prev.slice(0, -1), progress];
+              }
+              return [...prev, progress];
+            }
+            return prev;
+          });
+          if (progress.status === 'completed') {
+            photosSynced = progress.syncedCount;
+            photosSkipped = progress.skippedSyncedCount;
+            photosError = progress.failedCount;
+          }
+        }
+      });
+
+
+      // 2. Cola offline y guardado en nube
       const queueRes = await flushOfflineQueueNow();
       const cloudRes = await saveToCloud();
+
       if (cloudRes.success) {
         setActionFeedback({
           type: 'success',
-          message: `¡Sincronización completada! ${queueRes.processed > 0 ? `(${queueRes.processed} transacciones) ` : ''}${photosSynced > 0 ? `(${photosSynced} fotos) ` : ''}Datos guardados en PostgreSQL.`
+          message: `¡Sincronización completada! ${queueRes.processed > 0 ? `${queueRes.processed} transacción(es) · ` : ''}${photosSynced > 0 ? `${photosSynced} foto(s) subidas · ` : ''}${photosSkipped > 0 ? `${photosSkipped} ya respaldadas · ` : ''}${photosError > 0 ? `${photosError} error(es) · ` : ''}Datos guardados en PostgreSQL.`
         });
         setAnalysis(getPendingDiffDetails());
         setTelemetry(getRealtimeTelemetry());
@@ -130,7 +172,7 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
       } else {
         setActionFeedback({
           type: 'error',
-          message: `Error al guardar: ${cloudRes.error || 'Fallo desconocido'}`
+          message: `Error al guardar layout: ${cloudRes.error || 'Fallo desconocido'}`
         });
       }
     } catch (e: any) {
@@ -140,8 +182,10 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
       });
     } finally {
       setIsSyncing(false);
+      setPhotoSyncProgress(null);
     }
   };
+
 
   const handleExportPendingJson = () => {
     const payload = {
@@ -230,7 +274,18 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   const modifiedRacks = analysis?.modifiedRacks || [];
   const pendingCellDiffs = analysis?.pendingCellDiffs || [];
   const offlineTxs = analysis?.offlineTransactions || [];
-  const totalPendingChanges = modifiedRacks.length + offlineTxs.length + pendingCellDiffs.length + localPhotos.length;
+
+  // Separar fotos pendientes de fotos ya respaldadas en la nube
+  const pendingPhotos = useMemo(() => {
+    return localPhotos.filter(p => p.syncStatus === 'PENDING' || p.syncStatus === 'ERROR' || !p.syncStatus);
+  }, [localPhotos]);
+
+  const syncedPhotos = useMemo(() => {
+    return localPhotos.filter(p => p.syncStatus === 'SYNCED');
+  }, [localPhotos]);
+
+  // Solo las fotos PENDIENTES cuentan como cambios pendientes por aplicar
+  const totalPendingChanges = modifiedRacks.length + offlineTxs.length + pendingCellDiffs.length + pendingPhotos.length;
 
   const isWsConnected = telemetry.state === 'CONNECTED';
   const isSyncInProgress = syncStatus === 'saving' || isCloudLoading;
@@ -269,13 +324,17 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
   }, [modifiedRacks, qLower]);
 
   const filteredPhotos = useMemo(() => {
-    if (!qLower) return localPhotos;
-    return localPhotos.filter(p => 
+    // En vista 'ALL' solo mostramos fotos PENDIENTES para no saturar con fotos ya guardadas.
+    // En vista 'PHOTOS' mostramos todas las fotos locales (respaldadas y pendientes) para inspección.
+    const baseList = changesFilter === 'ALL' ? pendingPhotos : localPhotos;
+    if (!qLower) return baseList;
+    return baseList.filter(p => 
       p.article_id.toLowerCase().includes(qLower) ||
       (p.notes && p.notes.toLowerCase().includes(qLower)) ||
       (p.physical_audit?.notes && p.physical_audit.notes.toLowerCase().includes(qLower))
     );
-  }, [localPhotos, qLower]);
+  }, [changesFilter, pendingPhotos, localPhotos, qLower]);
+
 
   const filteredOfflineTxs = useMemo(() => {
     if (!qLower) return offlineTxs;
@@ -340,13 +399,26 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
               </p>
             </div>
           </div>
-          <button 
-            onClick={onClose}
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-            title="Cerrar ventana"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenColorCatalog && (
+              <button
+                type="button"
+                onClick={onOpenColorCatalog}
+                className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                title="Ver guía y catálogo de colores del foco de estado"
+              >
+                <Radio size={13} className="text-blue-400" />
+                <span className="hidden sm:inline">Catálogo de Colores</span>
+              </button>
+            )}
+            <button 
+              onClick={onClose}
+              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              title="Cerrar ventana"
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         {/* Barra de Pestañas de Navegación */}
@@ -537,13 +609,13 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   </div>
                 </div>
                 <a
-                  href="/wms_cad_v1.3.2.apk"
-                  download="wms_cad_v1.3.2.apk"
+                  href="/wms_cad_v1.3.7.apk"
+                  download="wms_cad_v1.3.7.apk"
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shrink-0 shadow-sm"
-                  title="Descargar instalador APK v1.3.2 para Android"
+                  title="Descargar instalador APK v1.3.7 para Android"
                 >
                   <Download size={14} />
-                  <span>Descargar APK v1.3.2</span>
+                  <span>Descargar APK v1.3.7</span>
                 </a>
               </div>
 
@@ -742,8 +814,9 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   <p className="text-xs text-slate-400 mt-0.5">
                     {totalPendingChanges > 0
                       ? `${totalPendingChanges} modificación(es) en memoria local listas para consolidar en la base de datos.`
-                      : 'Todo sincronizado. No hay cambios pendientes en este dispositivo.'}
+                      : `Todo sincronizado. No hay cambios pendientes en este dispositivo.${syncedPhotos.length > 0 ? ` (${syncedPhotos.length} fotos respaldadas en PostgreSQL)` : ''}`}
                   </p>
+
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
@@ -828,11 +901,16 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                     }`}
                   >
                     <Camera size={13} />
-                    <span>Fotos Locales</span>
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-900/60 font-mono">
-                      {localPhotos.length}
+                    <span>Fotos</span>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                      pendingPhotos.length > 0
+                        ? 'bg-amber-500/30 text-amber-300 font-bold'
+                        : 'bg-slate-900/60 text-slate-400'
+                    }`}>
+                      {pendingPhotos.length > 0 ? `${pendingPhotos.length} pend` : `${localPhotos.length} ok`}
                     </span>
                   </button>
+
 
                   <button
                     onClick={() => setChangesFilter('QUEUE')}
@@ -1037,17 +1115,90 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   <div className="px-4 py-2.5 bg-slate-800/90 border-b border-slate-700 font-semibold text-xs text-slate-200 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Camera size={15} className="text-purple-400" />
-                      <span>Fotos y Fichas Locales (IndexedDB)</span>
+                      <span>
+                        Fotos y Fichas Locales{' '}
+                        {pendingPhotos.length > 0
+                          ? `(${pendingPhotos.length} pendientes de subir)`
+                          : `(${localPhotos.length} respaldadas en PostgreSQL)`}
+                      </span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 font-bold font-mono text-[11px] border border-purple-500/30">
+                    <span className={`px-2 py-0.5 rounded-full font-bold font-mono text-[11px] border ${
+                      pendingPhotos.length > 0
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                    }`}>
                       {filteredPhotos.length}
                     </span>
                   </div>
+
+
+                  {/* Panel de progreso en tiempo real */}
+                  {(isSyncing || photoSyncLog.length > 0) && (
+                    <div className="px-3 py-2 border-b border-slate-700/60 bg-slate-900/60">
+                      {/* Fase actual */}
+                      {isSyncing && photoSyncProgress && (
+                        <div className="mb-2">
+                          <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                            <span className="flex items-center gap-1.5">
+                              <RefreshCw size={11} className="animate-spin text-purple-400" />
+                              {photoSyncProgress.status === 'reconciling'
+                                ? 'Verificando fotos ya respaldadas en PostgreSQL...'
+                                : photoSyncProgress.status === 'uploading'
+                                  ? `Subiendo ${photoSyncProgress.currentArticleId || ''}...`
+                                  : photoSyncProgress.message || 'Sincronizando...'}
+                            </span>
+                            <span className="font-mono text-purple-300">
+                              {photoSyncProgress.currentIndex}/{photoSyncProgress.total}
+                            </span>
+                          </div>
+                          {photoSyncProgress.total > 0 && (
+                            <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-purple-500 rounded-full transition-all duration-300"
+                                style={{ width: `${Math.round((photoSyncProgress.currentIndex / photoSyncProgress.total) * 100)}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Log por artículo */}
+                      {photoSyncLog.length > 0 && (
+                        <div className="max-h-28 overflow-y-auto space-y-0.5">
+                          {photoSyncLog.map((entry, i) => (
+                            <div key={i} className="flex items-center gap-1.5 text-[10px] font-mono">
+                              {entry.status === 'error' ? (
+                                <AlertCircle size={10} className="text-rose-400 shrink-0" />
+                              ) : entry.status === 'synced' ? (
+                                <CheckCircle2 size={10} className="text-emerald-400 shrink-0" />
+                              ) : entry.status === 'completed' ? (
+                                <Check size={10} className="text-emerald-400 shrink-0" />
+                              ) : (
+                                <RefreshCw size={10} className="animate-spin text-purple-400 shrink-0" />
+                              )}
+                              <span className={entry.status === 'error' ? 'text-rose-300' : entry.status === 'uploading' ? 'text-purple-300' : 'text-slate-400'}>
+                                {entry.currentArticleId}
+                              </span>
+                              {entry.status === 'error' ? (
+                                <span className="text-rose-400 truncate">{entry.message || 'Error'}</span>
+                              ) : entry.status === 'synced' ? (
+                                <span className="text-emerald-400">→ subido ✓</span>
+                              ) : (
+                                <span className="text-slate-500">{entry.message || 'procesando...'}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
 
                   <div className="divide-y divide-slate-700/50 max-h-60 overflow-y-auto">
                     {filteredPhotos.map((meta, idx) => {
                       const photoUrl = (meta.images && meta.images.length > 0) ? meta.images[0].url : '';
                       const displayNotes = meta.notes || meta.physical_audit?.notes || '';
+                      const syncSt = meta.syncStatus;
 
                       return (
                         <div key={idx} className="p-3 text-xs flex items-center justify-between gap-3 hover:bg-slate-800/40 transition-colors">
@@ -1085,9 +1236,23 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                           </div>
 
                           <div className="text-right shrink-0">
-                            <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-slate-900 text-slate-400 border border-slate-700">
-                              En IndexedDB
-                            </span>
+                            {syncSt === 'SYNCED' ? (
+                              <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-emerald-950/60 text-emerald-300 border border-emerald-800/50 flex items-center gap-1">
+                                <CheckCircle2 size={10} />Respaldado
+                              </span>
+                            ) : syncSt === 'ERROR' ? (
+                              <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-rose-950/60 text-rose-300 border border-rose-800/50 flex items-center gap-1">
+                                <AlertCircle size={10} />Error
+                              </span>
+                            ) : syncSt === 'PENDING' ? (
+                              <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-amber-950/60 text-amber-300 border border-amber-800/50 flex items-center gap-1">
+                                <CloudUpload size={10} />Pendiente
+                              </span>
+                            ) : (
+                              <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-slate-900 text-slate-400 border border-slate-700">
+                                En IndexedDB
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
@@ -1095,6 +1260,7 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
                   </div>
                 </div>
               )}
+
 
               {/* 4. SECCIÓN: TRANSACCIONES EN COLA OFFLINE */}
               {(changesFilter === 'ALL' || changesFilter === 'QUEUE') && filteredOfflineTxs.length > 0 && (
@@ -1517,8 +1683,9 @@ export const SyncDiagnosticsModal: React.FC<SyncDiagnosticsModalProps> = ({ isOp
               {isWsConnected ? 'WebSocket conectado' : 'WebSocket desconectado'}
             </span>
             <span className="text-slate-600">•</span>
-            <span>Versión v1.3.0</span>
+            <span>Versión v1.3.7</span>
           </div>
+
 
           <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
             {isPending && (

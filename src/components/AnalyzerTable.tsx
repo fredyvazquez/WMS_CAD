@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { useStore } from '../store/useStore';
-import { getEffectiveStock } from '../utils/inventoryCalculations';
+import { getEffectiveStock, getSalesExits } from '../utils/inventoryCalculations';
 import { 
   Search, AlertTriangle, ArrowDownUp, Info, 
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, 
@@ -15,6 +15,8 @@ type SortField =
   | 'initialStock' 
   | 'entries' 
   | 'exits' 
+  | 'salesExits'
+  | 'transferExits'
   | 'theoreticalStock' 
   | 'physicalStock' 
   | 'leadTimeDays' 
@@ -95,6 +97,12 @@ export const AnalyzerTable: React.FC = () => {
         const effB = getEffectiveStock(b);
         const overQtyB = Math.max(0, effB - b.maxStock);
         valB = overQtyB * b.unitCost;
+      } else if (sortField === 'salesExits') {
+        valA = getSalesExits(a);
+        valB = getSalesExits(b);
+      } else if (sortField === 'transferExits') {
+        valA = a.transferExits || 0;
+        valB = b.transferExits || 0;
       } else {
         valA = a[sortField];
         valB = b[sortField];
@@ -336,8 +344,19 @@ export const AnalyzerTable: React.FC = () => {
               <th className="px-3 py-3 text-center text-emerald-700 font-bold cursor-pointer hover:bg-slate-200" onClick={() => handleSort('entries')}>
                 <div className="flex items-center justify-center gap-1">Entradas <ArrowDownUp size={11} className="text-slate-400" /></div>
               </th>
-              <th className="px-3 py-3 text-center text-rose-700 font-bold cursor-pointer hover:bg-slate-200" onClick={() => handleSort('exits')}>
-                <div className="flex items-center justify-center gap-1">Salidas <ArrowDownUp size={11} className="text-slate-400" /></div>
+              <th
+                className="px-3 py-3 text-center text-rose-700 font-bold cursor-pointer hover:bg-slate-200"
+                onClick={() => handleSort('salesExits')}
+                title="Salidas por Factura (Venta real). Base para Rotación, ABC y Punto de Reorden."
+              >
+                <div className="flex items-center justify-center gap-1">Ventas (Fact.) <ArrowDownUp size={11} className={sortField === 'salesExits' ? 'text-rose-600' : 'text-slate-400'} /></div>
+              </th>
+              <th
+                className="px-3 py-3 text-center text-indigo-700 font-bold cursor-pointer hover:bg-slate-200"
+                onClick={() => handleSort('transferExits')}
+                title="Salidas por Traspaso entre sucursales (excluidas de Rotación y ABC)."
+              >
+                <div className="flex items-center justify-center gap-1">Traspasos <ArrowDownUp size={11} className={sortField === 'transferExits' ? 'text-indigo-600' : 'text-slate-400'} /></div>
               </th>
               <th className="px-3.5 py-3 text-center bg-blue-100/60 font-black text-blue-900 cursor-pointer hover:bg-blue-100" onClick={() => handleSort('theoreticalStock')}>
                 <div className="flex items-center justify-center gap-1">Stock Teórico <ArrowDownUp size={12} className={sortField === 'theoreticalStock' ? 'text-blue-700' : 'text-slate-400'} /></div>
@@ -351,7 +370,7 @@ export const AnalyzerTable: React.FC = () => {
               <th className="px-3.5 py-3 text-right font-bold text-amber-700 cursor-pointer hover:bg-slate-200" title="Valor monetario de la mercancía que excede el Máximo" onClick={() => handleSort('overstockValue')}>
                 <div className="flex items-center justify-end gap-1">Exc. $ <ArrowDownUp size={11} className="text-slate-400" /></div>
               </th>
-              <th className="px-3 py-3 text-center cursor-pointer hover:bg-slate-200" onClick={() => handleSort('rotation')}>
+              <th className="px-3 py-3 text-center cursor-pointer hover:bg-slate-200" title="Rotación anual calculada sobre Ventas (Facturas)" onClick={() => handleSort('rotation')}>
                 <div className="flex items-center justify-center gap-1">Rotación <ArrowDownUp size={12} className={sortField === 'rotation' ? 'text-blue-600' : 'text-slate-400'} /></div>
               </th>
             </tr>
@@ -359,7 +378,7 @@ export const AnalyzerTable: React.FC = () => {
           <tbody className="divide-y divide-slate-200">
             {paginatedRecords.length === 0 ? (
               <tr>
-                <td colSpan={16} className="p-8 text-center text-slate-500">
+                <td colSpan={17} className="p-8 text-center text-slate-500">
                   No se encontraron artículos con los filtros aplicados.
                 </td>
               </tr>
@@ -420,7 +439,24 @@ export const AnalyzerTable: React.FC = () => {
                     </td>
                     <td className="px-3 py-2.5 text-center text-slate-600 font-mono">{record.initialStock.toLocaleString()}</td>
                     <td className="px-3 py-2.5 text-center text-emerald-700 font-medium font-mono">+{record.entries.toLocaleString()}</td>
-                    <td className="px-3 py-2.5 text-center text-rose-700 font-medium font-mono">-{record.exits.toLocaleString()}</td>
+                    <td
+                      className="px-3 py-2.5 text-center text-rose-700 font-medium font-mono"
+                      title={`Ventas Facturadas: ${getSalesExits(record).toLocaleString()} | Salidas Totales (incl. traspasos/otros): ${record.exits.toLocaleString()}`}
+                    >
+                      -{getSalesExits(record).toLocaleString()}
+                    </td>
+                    <td
+                      className="px-3 py-2.5 text-center font-mono text-indigo-700"
+                      title="Salidas por Traspaso entre sucursales (no cuentan como venta)"
+                    >
+                      {(record.transferExits || 0) > 0 ? (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-medium text-[11px]">
+                          -{(record.transferExits || 0).toLocaleString()}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300">-</span>
+                      )}
+                    </td>
                     <td className="px-3.5 py-2.5 text-center font-black font-mono bg-blue-50/50 text-blue-900">
                       {record.theoreticalStock.toLocaleString()}
                     </td>

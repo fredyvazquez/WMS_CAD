@@ -5,6 +5,7 @@ import {
   Clock, Check, Sparkles, TrendingUp, TrendingDown,
   Layers3, Filter, Hash, Search
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { useStore } from '../store/useStore';
 import { parseWorkbookWorker } from '../hooks/useAnalyticsWorker';
 import { 
@@ -19,6 +20,7 @@ export interface KardexMovementRow {
   fecha: string;          // ISO string completo
   fechaOnly: string;      // YYYY-MM-DD
   folio: string;          // Folio / Documento ERP
+  inventarioId?: string;  // ID interno ERP (INVENTARIOID)
   serie: string;          // Serie ERP
   origen: string;
   destino: string;
@@ -174,26 +176,40 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
     }
     if (val instanceof Date) {
       if (!isNaN(val.getTime())) {
-        return { iso: val.toISOString(), dateOnly: val.toISOString().slice(0, 10), timeMs: val.getTime() };
+        const y = val.getFullYear();
+        const m = String(val.getMonth() + 1).padStart(2, '0');
+        const d = String(val.getDate()).padStart(2, '0');
+        const dateOnly = `${y}-${m}-${d}`;
+        return { iso: val.toISOString(), dateOnly, timeMs: val.getTime() };
       }
     }
     if (typeof val === 'number') {
       // Serial date de Excel (días desde 1899-12-30)
+      try {
+        const parsed = XLSX.SSF.parse_date_code(val);
+        if (parsed) {
+          const y = String(parsed.y).padStart(4, '0');
+          const m = String(parsed.m).padStart(2, '0');
+          const d = String(parsed.d).padStart(2, '0');
+          const dateOnly = `${y}-${m}-${d}`;
+          const dt = new Date(parsed.y, parsed.m - 1, parsed.d, 12, 0, 0);
+          return { iso: dt.toISOString(), dateOnly, timeMs: dt.getTime() };
+        }
+      } catch {
+        // fallback
+      }
       const d = new Date(Math.round((val - 25569) * 86400 * 1000));
       if (!isNaN(d.getTime())) {
-        return { iso: d.toISOString(), dateOnly: d.toISOString().slice(0, 10), timeMs: d.getTime() };
+        const y = d.getUTCFullYear();
+        const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const day = String(d.getUTCDate()).padStart(2, '0');
+        const dateOnly = `${y}-${m}-${day}`;
+        return { iso: d.toISOString(), dateOnly, timeMs: d.getTime() };
       }
     }
     if (typeof val === 'string') {
       const trimmed = val.trim();
-      // Formato YYYY-MM-DD
-      if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-        const d = new Date(trimmed);
-        if (!isNaN(d.getTime())) {
-          return { iso: d.toISOString(), dateOnly: trimmed.slice(0, 10), timeMs: d.getTime() };
-        }
-      }
-      // Formato DD/MM/YYYY o DD-MM-YYYY
+      // Formato DD/MM/YYYY o DD-MM-YYYY (ej. 03/11/2026)
       const parts = trimmed.split(/[\/\-]/);
       if (parts.length === 3) {
         const p0 = parseInt(parts[0], 10);
@@ -208,6 +224,13 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
               return { iso: d.toISOString(), dateOnly, timeMs: d.getTime() };
             }
           }
+        }
+      }
+      // Formato YYYY-MM-DD
+      if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+        const d = new Date(trimmed);
+        if (!isNaN(d.getTime())) {
+          return { iso: d.toISOString(), dateOnly: trimmed.slice(0, 10), timeMs: d.getTime() };
         }
       }
       const d = new Date(trimmed);
@@ -304,6 +327,7 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
       let destIdx = -1;
       let docTypeIdx = -1;
       let folioIdx = -1;
+      let inventarioIdIdx = -1;
       let serieIdx = -1;
       let claveIdx = -1;
       let descIdx = -1;
@@ -311,21 +335,39 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
       let salidasIdx = -1;
       let saldoIdx = -1;
 
+      // 1. Detección prioritaria de FOLIO vs INVENTARIOID
+      // (Garantiza que la columna comercial FOLIO tenga precedencia sobre el ID interno ERP)
+      headers.forEach((h, idx) => {
+        const norm = normalizeStr(h);
+        if (norm === 'inventarioid' || norm === 'idmovimiento' || norm === 'id') {
+          inventarioIdIdx = idx;
+        }
+        if (folioIdx === -1 && (
+          norm === 'folio' || norm === 'foliodocto' || norm === 'numdocto' || 
+          norm === 'nodocto' || norm === 'docto' || norm === 'foliofiscal'
+        )) {
+          folioIdx = idx;
+        }
+      });
+
+      // Fallback para folio si no hubo match exacto
+      if (folioIdx === -1) {
+        headers.forEach((h, idx) => {
+          const norm = normalizeStr(h);
+          if (folioIdx === -1 && (
+            norm.includes('folio') || norm === 'referencia' || 
+            norm === 'nodocumento' || (norm === 'inventarioid' && inventarioIdIdx === idx)
+          )) {
+            folioIdx = idx;
+          }
+        });
+      }
+
       const ignored: string[] = [];
 
       headers.forEach((h, idx) => {
+        if (idx === folioIdx || idx === inventarioIdIdx) return;
         const norm = normalizeStr(h);
-
-        // 1. Detectar Folio / Documento
-        if (folioIdx === -1 && (
-          norm === 'folio' || norm.includes('folio') || 
-          norm === 'docto' || norm === 'nodocto' || norm === 'numdocto' || norm === 'numerodocto' ||
-          norm === 'foliofiscal' || norm === 'inventarioid' || norm === 'idmovimiento' ||
-          norm === 'referencia' || norm === 'nodocumento'
-        )) {
-          folioIdx = idx;
-          return;
-        }
 
         // 2. Detectar Serie
         if (serieIdx === -1 && (norm === 'serie' || norm === 'series')) {
@@ -426,7 +468,8 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
         const docTypeStr = docTypeIdx !== -1 ? String(row[docTypeIdx] || 'MOVIMIENTO').trim().toUpperCase() : 'MOVIMIENTO';
         const descStr = descIdx !== -1 ? String(row[descIdx] || '').trim() : '';
 
-        // Extracción y estandarización de Folio y Serie
+        // Extracción y estandarización de Folio, Serie e InventarioId
+        const rawInvId = inventarioIdIdx !== -1 ? String(row[inventarioIdIdx] ?? '').trim() : '';
         const rawFolio = folioIdx !== -1 ? String(row[folioIdx] ?? '').trim() : '';
         const rawSerie = serieIdx !== -1 ? String(row[serieIdx] ?? '').trim() : '';
         const cleanFolio = rawFolio.toUpperCase().replace(/[^A-Z0-9_\-\/]/g, '');
@@ -440,15 +483,16 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
         const branchId = resolveBranchId(originStr);
         const delta = entradas > 0 ? entradas : (salidas > 0 ? -salidas : 0);
 
-        // Firma completa con folio
+        // Firma completa con folio e inventarioId si existe
         const signature = [
+          rawInvId ? `ID:${rawInvId}` : '',
           dateParsed.dateOnly,
           branchId.toLowerCase(),
           clave,
           fullFolio || 'SIN_FOLIO',
           Number(delta).toFixed(2),
           Number(saldo).toFixed(2)
-        ].join('|');
+        ].filter(Boolean).join('|');
 
         // Firma base sin folio
         const baseSignature = [
@@ -463,6 +507,7 @@ export const KardexUploaderModal: React.FC<KardexUploaderModalProps> = ({
           fecha: dateParsed.iso,
           fechaOnly: dateParsed.dateOnly,
           folio: fullFolio,
+          inventarioId: rawInvId || undefined,
           serie: cleanSerie,
           origen: originStr || branchKey,
           destino: destStr,

@@ -149,6 +149,20 @@ export const DataUploader: React.FC = () => {
             if (match) yearsFound.add(parseInt(match[1]));
           }
 
+          // Check document type and destination to differentiate Facturas (ventas) vs Traspasos
+          const tipoDoc = String(
+            norm['TIPO DOCUMENTO'] || norm.TIPO_DOC || norm.DOCUMENTO || norm.TIPO || norm.TIPO_MOV || norm.CONCEPTO || norm.MOVIMIENTO || ''
+          ).toUpperCase().trim();
+          const destino = String(norm.DESTINO || norm.DESTINATION || '').trim();
+
+          const classifyExitType = (): 'SALE' | 'TRANSFER' | 'OTHER' => {
+            if (tipoDoc.includes('TRANSF') || tipoDoc.includes('TRASPASO')) return 'TRANSFER';
+            if (tipoDoc.includes('FABRICACION') || tipoDoc.includes('DEV') || tipoDoc.includes('VALE')) return 'OTHER';
+            if (tipoDoc.includes('FACTURA') || tipoDoc.includes('VENTA') || tipoDoc.includes('DESPACHO')) return 'SALE';
+            if (destino !== '') return 'TRANSFER';
+            return 'SALE';
+          };
+
           // Check if explicit Entradas / Salidas columns exist
           const hasEntradaCol = norm.ENTRADA !== undefined || norm.ENTRADAS !== undefined || norm.CANT_ENT !== undefined || norm.CANTIDAD_ENTRADA !== undefined;
           const hasSalidaCol = norm.SALIDA !== undefined || norm.SALIDAS !== undefined || norm.CANT_SAL !== undefined || norm.CANTIDAD_SALIDA !== undefined;
@@ -158,21 +172,46 @@ export const DataUploader: React.FC = () => {
             const salVal = Number(norm.SALIDA || norm.SALIDAS || norm.CANT_SAL || norm.CANTIDAD_SALIDA || 0);
 
             if (entVal > 0) {
-              entriesRows.push({ Clave: clave, Descripción: desc, Cantidad: entVal, Costo: costo });
+              entriesRows.push({ Clave: clave, Descripción: desc, Cantidad: entVal, Costo: costo, documentType: tipoDoc });
             }
             if (salVal > 0) {
-              exitsRows.push({ Clave: clave, Descripción: desc, Cantidad: salVal, Costo: costo });
+              exitsRows.push({
+                Clave: clave,
+                Descripción: desc,
+                Cantidad: salVal,
+                Costo: costo,
+                exitType: classifyExitType(),
+                documentType: tipoDoc,
+                destination: destino
+              });
             }
           } else {
             // Check Tipo Movimiento column
-            const tipo = String(norm.TIPO || norm.TIPO_MOV || norm.CONCEPTO || norm.MOVIMIENTO || '').toUpperCase().trim();
             const cantidad = Number(norm.CANTIDAD || norm.EXISTENCIA || norm.QTY || 0);
 
-            if (tipo.startsWith('E') || tipo.includes('COMPRA') || tipo.includes('ENTRADA') || tipo.includes('RECEPCION')) {
-              entriesRows.push({ Clave: clave, Descripción: desc, Cantidad: cantidad, Costo: costo });
-            } else if (tipo.startsWith('S') || tipo.includes('VENTA') || tipo.includes('SALIDA') || tipo.includes('DESPACHO')) {
-              exitsRows.push({ Clave: clave, Descripción: desc, Cantidad: cantidad, Costo: costo });
-            } else if (tipo.includes('INICIAL') || tipo.includes('SALDO')) {
+            if (tipoDoc.startsWith('E') || tipoDoc.includes('COMPRA') || tipoDoc.includes('ENTRADA') || tipoDoc.includes('RECEPCION')) {
+              entriesRows.push({ Clave: clave, Descripción: desc, Cantidad: cantidad, Costo: costo, documentType: tipoDoc });
+            } else if (
+              tipoDoc.startsWith('S') ||
+              tipoDoc.includes('VENTA') ||
+              tipoDoc.includes('FACTURA') ||
+              tipoDoc.includes('SALIDA') ||
+              tipoDoc.includes('DESPACHO') ||
+              tipoDoc.includes('TRANSF') ||
+              tipoDoc.includes('TRASPASO') ||
+              tipoDoc.includes('DEV') ||
+              tipoDoc.includes('VALE')
+            ) {
+              exitsRows.push({
+                Clave: clave,
+                Descripción: desc,
+                Cantidad: cantidad,
+                Costo: costo,
+                exitType: classifyExitType(),
+                documentType: tipoDoc,
+                destination: destino
+              });
+            } else if (tipoDoc.includes('INICIAL') || tipoDoc.includes('SALDO')) {
               initialRows.push({ Clave: clave, Descripción: desc, Cantidad: cantidad, Costo: costo });
             } else {
               // Default to entries if positive

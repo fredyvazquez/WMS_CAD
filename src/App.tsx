@@ -1,21 +1,24 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { LayoutEditor } from './components/LayoutEditor';
-import { RackFrontalView } from './components/RackFrontalView';
-import { InventoryAnalyzer } from './components/InventoryAnalyzer';
-import { InventoryList } from './components/InventoryList';
-import { CameraScanner } from './components/CameraScanner';
-import { QuickScanOperatorView } from './components/QuickScanOperatorView';
+const RackFrontalView = lazy(() => import('./components/RackFrontalView').then(m => ({ default: m.RackFrontalView })));
+const InventoryAnalyzer = lazy(() => import('./components/InventoryAnalyzer').then(m => ({ default: m.InventoryAnalyzer })));
+const InventoryList = lazy(() => import('./components/InventoryList').then(m => ({ default: m.InventoryList })));
+const CameraScanner = lazy(() => import('./components/CameraScanner').then(m => ({ default: m.CameraScanner })));
+const QuickScanOperatorView = lazy(() => import('./components/QuickScanOperatorView').then(m => ({ default: m.QuickScanOperatorView })));
 import { ExcelMappingModal } from './components/ExcelMappingModal';
-import { PickingRouteModal } from './components/PickingRouteModal';
-import { KardexView } from './components/KardexView';
-import { DailyCycleCount } from './components/DailyCycleCount';
+const PickingRouteModal = lazy(() => import('./components/PickingRouteModal').then(m => ({ default: m.PickingRouteModal })));
+const KardexView = lazy(() => import('./components/KardexView').then(m => ({ default: m.KardexView })));
+const DailyCycleCount = lazy(() => import('./components/DailyCycleCount').then(m => ({ default: m.DailyCycleCount })));
 import { RackBoxFloatingPanel } from './components/RackBoxFloatingPanel';
-import { FindingsView } from './components/FindingsView';
-import { ValleysAndSpecialOrdersView } from './components/ValleysAndSpecialOrdersView';
-import { KardexTimelineView } from './components/KardexTimelineView';
-import { Article360Modal } from './components/Article360Modal';
-import { ArticleSearchView } from './components/ArticleSearchView';
+const FindingsView = lazy(() => import('./components/FindingsView').then(m => ({ default: m.FindingsView })));
+const ValleysAndSpecialOrdersView = lazy(() => import('./components/ValleysAndSpecialOrdersView').then(m => ({ default: m.ValleysAndSpecialOrdersView })));
+const KardexTimelineView = lazy(() => import('./components/KardexTimelineView').then(m => ({ default: m.KardexTimelineView })));
+const Article360Modal = lazy(() => import('./components/Article360Modal').then(m => ({ default: m.Article360Modal })));
+const ArticleSearchView = lazy(() => import('./components/ArticleSearchView').then(m => ({ default: m.ArticleSearchView })));
+const StockoutAlertsView = lazy(() => import('./components/StockoutAlertsView').then(m => ({ default: m.StockoutAlertsView })));
+const ErpBridgeView = lazy(() => import('./components/ErpBridgeView').then(m => ({ default: m.ErpBridgeView })));
 import { useStore, scheduleAutoSave } from './store/useStore';
+import { UndoRedoControls } from './components/UndoRedoControls';
 import { initRealtimeSync, disconnectRealtimeSync, subscribeRealtimeStatus } from './lib/realtime';
 import type { RealtimeConnectionState } from './lib/realtime';
 import { 
@@ -23,12 +26,14 @@ import {
   X, Activity, User, Copy, List, Camera, RefreshCw, ChevronLeft, ChevronRight, 
   ChevronsLeft, ChevronsRight, Loader2, Filter, StickyNote, ScanBarcode,
   ShieldAlert, WifiOff, History, ClipboardCheck, Smartphone, Calculator, Clock,
-  Download, Upload, Settings, LayoutGrid, Table as TableIcon, Eye, EyeOff, KeyRound
+  Download, Upload, Settings, LayoutGrid, Table as TableIcon, Eye, EyeOff, KeyRound,
+  AlertTriangle, Database, Route
 } from 'lucide-react';
 import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from './utils/codeStatus';
 import { ModuleSettingsModal, getStoredModuleConfig, type ModuleConfig } from './components/ModuleSettingsModal';
 import { DiscrepancyModal } from './components/DiscrepancyModal';
 import { SyncDiagnosticsModal } from './components/SyncDiagnosticsModal';
+import { SystemStatusColorCatalogModal } from './components/SystemStatusColorCatalogModal';
 import { 
   RequestPasswordModal, 
   AdminPasswordRequestsModal, 
@@ -36,14 +41,17 @@ import {
 } from './components/PasswordManagementModal';
 import { getPendingPasswordRequestsCount, getBackendUrl, isNativeApp } from './lib/supabase';
 import { subscribeDiscrepancyCount, getSyncDiscrepancyCount, initOfflineQueueManager } from './utils/offlineQueue';
+import { AdminShortageReportsModal } from './components/AdminShortageReportsModal';
+import { fetchPendingShortageCount } from './utils/shortageReportsDb';
 import type { Article } from './types';
 import { useModalClose } from './hooks/useModalClose';
 
 function App() {
-  const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE' | 'SEARCH'>('LAYOUT');
+  const [view, setView] = useState<'LAYOUT' | 'DATA' | 'ANALYZER' | 'INVENTORY' | 'SCANNER' | 'KARDEX' | 'COUNT' | 'FINDINGS' | 'SPECIAL_AUDIT' | 'TIMELINE' | 'SEARCH' | 'DESABASTO' | 'ERP_BRIDGE'>('LAYOUT');
   const [moduleConfig, setModuleConfig] = useState<ModuleConfig>(() => getStoredModuleConfig());
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSyncDiagnosticsModal, setShowSyncDiagnosticsModal] = useState(false);
+  const [showColorCatalogModal, setShowColorCatalogModal] = useState(false);
   const [showDiscrepancyModal, setShowDiscrepancyModal] = useState(false);
   const [discrepancyCount, setDiscrepancyCount] = useState(() => getSyncDiscrepancyCount());
   const [showPanel, setShowPanel] = useState(window.innerWidth >= 768);
@@ -53,6 +61,8 @@ function App() {
   const [showAdminPasswordModal, setShowAdminPasswordModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [pendingPasswordRequestsCount, setPendingPasswordRequestsCount] = useState(0);
+  const [showAdminShortageModal, setShowAdminShortageModal] = useState(false);
+  const [pendingShortageCount, setPendingShortageCount] = useState(0);
   const [realtimeState, setRealtimeState] = useState<RealtimeConnectionState>('CONNECTING');
   const articles = useStore(state => state.articles);
   const branches = useStore(state => state.branches);
@@ -106,6 +116,7 @@ function App() {
       DATA: 'data',
       ANALYZER: 'analyzer',
       SCANNER: 'scanner',
+      ERP_BRIDGE: 'erpBridge',
     };
     const currentKey = viewMapping[view];
     if (currentKey && !newCfg[currentKey]) {
@@ -257,15 +268,39 @@ function App() {
           updatedCount++;
           const mergedStock = { ...(curr.stock || {}), ...(imp.stock || {}) };
 
-          // Recalcular saldo total de existencia si se mapearon sucursales
+          // Sincronizar alias de sucursales para que no difieran entre LEON y BODEGA LEON
+          if (imp.stock?.['LEON'] !== undefined) {
+            mergedStock['BODEGA LEON'] = imp.stock['LEON'];
+          } else if (imp.stock?.['BODEGA LEON'] !== undefined) {
+            mergedStock['LEON'] = imp.stock['BODEGA LEON'];
+          }
+
+          if (imp.stock?.['QRO'] !== undefined) {
+            mergedStock['BODEGA QRO'] = imp.stock['QRO'];
+          } else if (imp.stock?.['BODEGA QRO'] !== undefined) {
+            mergedStock['QRO'] = imp.stock['BODEGA QRO'];
+          }
+
+          // Recalcular saldo total de existencia sumando cada sucursal física una sola vez
           let totalEx = 0;
           let hasMultiBranch = false;
-          for (const b of ['CELAYA', 'LEON', 'QRO', 'NOVOPARK', 'BODEGA LEON', 'BODEGA QRO']) {
-            if (mergedStock[b] !== undefined) {
-              hasMultiBranch = true;
-              totalEx += Number(mergedStock[b]) || 0;
-            }
+          if (mergedStock['CELAYA'] !== undefined) {
+            hasMultiBranch = true;
+            totalEx += Number(mergedStock['CELAYA']) || 0;
           }
+          if (mergedStock['LEON'] !== undefined || mergedStock['BODEGA LEON'] !== undefined) {
+            hasMultiBranch = true;
+            totalEx += Number(mergedStock['LEON'] ?? mergedStock['BODEGA LEON']) || 0;
+          }
+          if (mergedStock['QRO'] !== undefined || mergedStock['BODEGA QRO'] !== undefined) {
+            hasMultiBranch = true;
+            totalEx += Number(mergedStock['QRO'] ?? mergedStock['BODEGA QRO']) || 0;
+          }
+          if (mergedStock['NOVOPARK'] !== undefined) {
+            hasMultiBranch = true;
+            totalEx += Number(mergedStock['NOVOPARK']) || 0;
+          }
+
           if (hasMultiBranch) {
             mergedStock['EXISTENCIA'] = totalEx;
           } else if (imp.stock?.['EXISTENCIA'] !== undefined) {
@@ -424,6 +459,11 @@ function App() {
       if (profile.branch_id) {
         setActiveBranch(profile.branch_id);
       }
+      // Forzar recarga limpia y directa desde la nube al iniciar sesión
+      // para descartar cualquier caché local obsoleta y asegurar sincronización idéntica
+      useStore.getState().loadFromCloud({ force: true }).catch((e) => {
+        console.warn('Error al forzar recarga en login:', e);
+      });
     } catch (err: any) {
       setLoginError(err?.message || 'Error de autenticación.');
     } finally {
@@ -442,8 +482,26 @@ function App() {
       }
       setCurrentUserRole(null);
       setUserBranchScope(null);
+      useStore.setState({ hasPendingLocalChanges: false, syncStatus: 'idle' });
     }
   };
+
+  // Sondeo periódico de avisos de desabasto reportados por vendedores
+  useEffect(() => {
+    let isMounted = true;
+    const updateShortageCount = async () => {
+      try {
+        const count = await fetchPendingShortageCount();
+        if (isMounted) setPendingShortageCount(count);
+      } catch {}
+    };
+    updateShortageCount();
+    const interval = setInterval(updateShortageCount, 12000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, []);
 
   // Carga única de catálogo estático y detector de nuevas versiones del bundle
   useEffect(() => {
@@ -471,6 +529,38 @@ function App() {
     return () => {
       clearInterval(versionCheckInterval);
     };
+  }, []);
+
+  // Atajos de teclado globales: Ctrl+Z (Deshacer) y Ctrl+Y / Ctrl+Shift+Z (Rehacer)
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const tagName = target?.tagName?.toLowerCase();
+      if (
+        tagName === 'input' || 
+        tagName === 'textarea' || 
+        tagName === 'select' || 
+        target?.isContentEditable ||
+        Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'))
+      ) {
+        return;
+      }
+      const isCtrl = e.ctrlKey || e.metaKey;
+      if (!isCtrl) return;
+      if (e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          useStore.getState().redo();
+        } else {
+          useStore.getState().undo();
+        }
+      } else if (e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        useStore.getState().redo();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, []);
 
   // Realtime WebSocket & Cloud Synchronization Hook (Solo con sesión autenticada y JWT válido)
@@ -730,20 +820,20 @@ function App() {
             {/* Descargar APK Android */}
             <div className="pt-2 text-center">
               <a
-                href="/wms_cad_v1.3.2.apk"
-                download="wms_cad_v1.3.2.apk"
+                href="/wms_cad_v1.3.7.apk"
+                download="wms_cad_v1.3.7.apk"
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 hover:text-emerald-800 text-xs font-semibold rounded-lg border border-emerald-200 transition-colors shadow-2xs w-full"
-                title="Descargar instalador APK v1.3.2 para Android"
+                title="Descargar instalador APK v1.3.7 para Android"
               >
                 <Smartphone size={14} className="text-emerald-600" />
-                <span>Descargar App Android (.APK v1.3.2)</span>
+                <span>Descargar App Android (.APK v1.3.7)</span>
               </a>
             </div>
           </div>
 
           <div className="mt-4 pt-3 border-t border-slate-100 w-full text-center">
             <span className="text-[11px] text-slate-400 font-mono">
-              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.2</strong>
+              Producción segura RLS • <strong className="text-emerald-600">wms_cad v1.3.7</strong>
             </span>
             <div className="mt-1 text-[10px] text-slate-400 font-mono flex items-center justify-center gap-1">
               <span>Servidor:</span>
@@ -810,6 +900,20 @@ function App() {
             <MapIcon size={20} />
           </button>
         )}
+
+        {/* Ruta de Picking / Surtido de Pedidos (Para Ventas, Almacén y Administración) */}
+        <button 
+          className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all relative ${
+            showPickingModal 
+              ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-400/50' 
+              : 'hover:bg-slate-800 text-indigo-400 hover:text-white'
+          }`} 
+          title="Ruta de Picking & Recolección Óptima (Surtido de Pedidos con Guía Visual)" 
+          onClick={() => setShowPickingModal(true)}
+        >
+          <Route size={20} />
+        </button>
+
         {!isVentas && (
           <>
             {moduleConfig.scanner && (
@@ -879,12 +983,25 @@ function App() {
             <Activity size={20} />
           </button>
         )}
+        {!isVentas && moduleConfig.erpBridge && (
+          <button 
+            className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 transition-all relative ${view === 'ERP_BRIDGE' ? 'bg-violet-600 text-white shadow-sm' : 'hover:bg-slate-800 text-violet-400 hover:text-violet-300'}`} 
+            title="Enlace ERP & Comparativa Teórico vs Físico" 
+            onClick={() => setView('ERP_BRIDGE')}
+          >
+            <Database size={20} />
+          </button>
+        )}
         {view === 'LAYOUT' && isAdmin && (
           <button className={`hidden md:flex w-10 h-10 items-center justify-center rounded-lg flex-shrink-0 hover:bg-slate-800 transition-all ${showPanel ? 'text-blue-400' : 'text-slate-400'}`} title="Mostrar/Ocultar Panel Lateral" onClick={() => setShowPanel(!showPanel)}>
             <Layers size={20} />
           </button>
         )}
         <div className="hidden md:block flex-grow min-h-2"></div>
+        {/* Controles Globales Deshacer / Rehacer (Accesibles en todas las vistas) */}
+        <div className="flex flex-row md:flex-col gap-1 items-center my-0.5">
+          <UndoRedoControls variant="dark" size="md" className="flex flex-row md:flex-col gap-1" />
+        </div>
         <div className="flex flex-row md:flex-col gap-1 md:my-1 md:border-t md:border-b md:border-slate-800 md:py-1.5 border-l md:border-l-0 pl-1.5 md:pl-0 border-slate-700 items-center w-full">
           {offlineQueueCount > 0 && (
             <button 
@@ -905,7 +1022,7 @@ function App() {
           )}
 
           {/* Bandeja de Discrepancias Físicas */}
-          {(discrepancyCount > 0 || isAdmin) && (
+          {(moduleConfig.discrepancies ?? true) && (discrepancyCount > 0 || isAdmin) && (
             <button 
               className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 relative active:scale-95 transition-all ${
                 discrepancyCount > 0 
@@ -924,59 +1041,129 @@ function App() {
             </button>
           )}
 
-          {/* Indicador de WebSocket En Vivo (Visible para todos los usuarios) */}
-          <button 
-            type="button"
-            onClick={() => setShowSyncDiagnosticsModal(true)}
-            className="w-10 h-6 flex items-center justify-center relative cursor-pointer flex-shrink-0 bg-transparent border-0 p-0 hover:scale-125 transition-transform group"
-            title="⚡ Estado de Sincronización y Red. Haz clic para ver detalles del sistema, cambios pendientes y telemetría."
-          >
-            <span className="relative flex h-3.5 w-3.5 items-center justify-center">
-              {realtimeState === 'CONNECTED' ? (
-                <>
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.9)]"></span>
-                </>
-              ) : realtimeState === 'CONNECTING' ? (
-                <>
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
-                </>
-              ) : (
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500"></span>
-              )}
-            </span>
-          </button>
-
-          {/* Badge de versión actual (Visible para todos los usuarios) */}
-          <button 
-            type="button"
-            onClick={() => setShowSyncDiagnosticsModal(true)}
-            className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-center tracking-tighter flex-shrink-0 hover:bg-emerald-500/30 transition-colors cursor-pointer" 
-            title="WMS Edison v1.3.2 - Haz clic para ver estado y diagnóstico del sistema"
-          >
-            v1.3.2
-          </button>
-
-          {/* Badge informativo de sincronización o cambios pendientes (Solo Admin) */}
-          {isAdmin && (hasPendingLocalChanges || syncStatus === 'saving' || isCloudLoading) && (
+          {/* Bandeja de Avisos de Desabasto Físico (Para ADMIN y ALMACEN) */}
+          {(isAdmin || currentUserRole === 'ALMACEN' || pendingShortageCount > 0) && (
             <button 
               type="button"
-              onClick={() => setShowSyncDiagnosticsModal(true)}
-              className={`px-1.5 py-0.5 rounded text-[9px] font-bold border text-center leading-none max-w-[85px] truncate flex-shrink-0 transition-colors cursor-pointer ${
-                (syncStatus === 'saving' || isCloudLoading)
-                  ? 'bg-blue-500/20 text-blue-300 border-blue-500/40 animate-pulse hover:bg-blue-500/35'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse hover:bg-amber-500/35'
-              }`} 
-              title={
-                (syncStatus === 'saving' || isCloudLoading)
-                  ? "Sincronizando datos con PostgreSQL..."
-                  : "Tus modificaciones están guardadas en este dispositivo. Haz clic para ver el detalle de qué está pendiente."
-              }
+              className={`w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 relative active:scale-95 transition-all cursor-pointer ${
+                pendingShortageCount > 0 
+                  ? 'bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 border border-amber-500/40 animate-pulse' 
+                  : 'hover:bg-slate-800 text-slate-400 hover:text-white'
+              }`}
+              title={`Avisos de Desabasto Físico: ${pendingShortageCount} reportes de vendedores sin atender. Clic para ver ubicación y ficha 360°.`}
+              onClick={() => setShowAdminShortageModal(true)}
             >
-              {(syncStatus === 'saving' || isCloudLoading) ? 'Sincronizando...' : 'Pendiente'}
+              <AlertTriangle size={19} />
+              {pendingShortageCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-amber-500 text-slate-950 font-black text-[9px] w-4 h-4 rounded-full flex items-center justify-center">
+                  {pendingShortageCount}
+                </span>
+              )}
             </button>
           )}
+
+          {/* Botón de Recarga Forzada desde la Nube (Anti-desincronización) */}
+          {(moduleConfig.cloudReload ?? true) && (
+            <button
+              type="button"
+              className="w-10 h-10 flex items-center justify-center rounded-lg flex-shrink-0 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-all cursor-pointer active:scale-95"
+              title="Recargar datos limpios desde la nube (descarga authoritative de PostgreSQL)"
+              onClick={async () => {
+                const res = await useStore.getState().loadFromCloud({ force: true });
+                if (res.success) {
+                  alert('✔ Sincronización exitosa: Se descargaron los datos más recientes desde PostgreSQL.');
+                } else {
+                  alert('Error al descargar: ' + (res.error || 'Error'));
+                }
+              }}
+            >
+              <RefreshCw size={17} />
+            </button>
+          )}
+
+          {/* Indicador de WebSocket y Sincronización en Vivo (Foco de Estado y Catálogo de Colores) */}
+          {(() => {
+            const isSyncInProgress = syncStatus === 'saving' || isCloudLoading;
+            const hasPendingChanges = hasPendingLocalChanges || offlineQueueCount > 0;
+            const isWsConnecting = realtimeState === 'CONNECTING';
+
+            const systemStatusState = isSyncInProgress
+              ? 'SYNCING'
+              : hasPendingChanges
+              ? 'PENDING'
+              : (realtimeState === 'DISCONNECTED' || syncStatus === 'error')
+              ? 'DISCONNECTED'
+              : isWsConnecting
+              ? 'CONNECTING'
+              : 'CONNECTED';
+
+            return (
+              <>
+                <button 
+                  type="button"
+                  onClick={() => setShowColorCatalogModal(true)}
+                  className="w-10 h-6 flex items-center justify-center relative cursor-pointer flex-shrink-0 bg-transparent border-0 p-0 hover:scale-125 transition-transform group"
+                  title={
+                    systemStatusState === 'SYNCING'
+                      ? "🔵 Sincronizando con PostgreSQL... Haz clic para ver el catálogo de colores."
+                      : systemStatusState === 'PENDING'
+                      ? "🟠 Cambios pendientes guardados en este dispositivo. Haz clic para ver el catálogo de colores."
+                      : systemStatusState === 'DISCONNECTED'
+                      ? "🔴 Desconectado o error de red. Haz clic para ver el catálogo de colores."
+                      : systemStatusState === 'CONNECTING'
+                      ? "🟡 Conectando con el servidor... Haz clic para ver el catálogo de colores."
+                      : "🟢 En línea y 100% sincronizado. Haz clic para ver el catálogo de colores."
+                  }
+                >
+                  <span className="relative flex h-3.5 w-3.5 items-center justify-center">
+                    {systemStatusState === 'SYNCING' ? (
+                      <>
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.95)]"></span>
+                      </>
+                    ) : systemStatusState === 'PENDING' ? (
+                      <>
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-orange-500 shadow-[0_0_12px_rgba(249,115,22,0.95)]"></span>
+                      </>
+                    ) : systemStatusState === 'DISCONNECTED' ? (
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]"></span>
+                    ) : systemStatusState === 'CONNECTING' ? (
+                      <>
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-yellow-400 shadow-[0_0_10px_rgba(250,204,21,0.8)]"></span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.9)]"></span>
+                      </>
+                    )}
+                  </span>
+                </button>
+
+                {/* Badge de versión actual (Visible para todos los usuarios) */}
+                <button 
+                  type="button"
+                  onClick={() => setShowColorCatalogModal(true)}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border text-center tracking-tighter flex-shrink-0 transition-colors cursor-pointer ${
+                    systemStatusState === 'SYNCING'
+                      ? 'bg-blue-500/20 text-blue-300 border-blue-500/40 hover:bg-blue-500/30'
+                      : systemStatusState === 'PENDING'
+                      ? 'bg-orange-500/20 text-orange-300 border-orange-500/40 hover:bg-orange-500/30'
+                      : systemStatusState === 'DISCONNECTED'
+                      ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
+                      : systemStatusState === 'CONNECTING'
+                      ? 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40 hover:bg-yellow-500/30'
+                      : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/30'
+                  }`} 
+                  title="WMS Edison v1.3.7 - Haz clic para ver el catálogo de colores y estado del sistema"
+                >
+                  v1.3.7
+                </button>
+              </>
+            );
+          })()}
 
           {/* Botón Guardar en la Nube (Solo Administrador) */}
           {isAdmin && moduleConfig.cloudActions && (
@@ -1100,10 +1287,10 @@ function App() {
           {/* Botón Descargar APK Android (Visible para todos los usuarios) */}
           {(moduleConfig.apkDownload ?? true) && (
             <a
-              href="/wms_cad_v1.3.2.apk"
-              download="wms_cad_v1.3.2.apk"
+              href="/wms_cad_v1.3.7.apk"
+              download="wms_cad_v1.3.7.apk"
               className="w-10 h-10 flex items-center justify-center hover:bg-slate-800 rounded-lg flex-shrink-0 text-slate-400 hover:text-emerald-400 transition-colors"
-              title="Descargar App Android (APK v1.3.2) para pistolas lectoras y celulares"
+              title="Descargar App Android (APK v1.3.7) para pistolas lectoras y celulares"
             >
               <Smartphone size={20} />
             </a>
@@ -1994,7 +2181,7 @@ function App() {
                           </div>
 
                           {/* Description */}
-                          <div className="text-xs text-slate-700 font-medium leading-snug line-clamp-2">
+                          <div className="text-xs text-slate-800 font-medium leading-snug break-words whitespace-normal">
                             {String(art?.description || art?.id || '-')}
                           </div>
 
@@ -2127,7 +2314,7 @@ function App() {
 
                               {/* Descripción y Detalles */}
                               <td className="p-2.5 text-xs text-slate-800 font-medium">
-                                <div className="line-clamp-2 leading-snug">
+                                <div className="break-words whitespace-normal leading-snug">
                                   {String(art?.description || art?.id || '-')}
                                 </div>
                                 <div className="flex items-center gap-2 mt-0.5 text-[10px] text-slate-400 font-normal">
@@ -2262,59 +2449,106 @@ function App() {
                 </div>
               </div>
           </div>
-        ) : view === 'SCANNER' ? (
-          <QuickScanOperatorView />
-        ) : view === 'INVENTORY' ? (
-          <InventoryList onNavigateToMap={() => setView('LAYOUT')} />
-        ) : view === 'COUNT' ? (
-          <DailyCycleCount />
-        ) : view === 'ANALYZER' ? (
-          <InventoryAnalyzer />
-        ) : view === 'KARDEX' ? (
-          <KardexView />
-        ) : view === 'FINDINGS' ? (
-          <FindingsView onImportTheoreticalStock={handleExcelImport} />
-        ) : view === 'SPECIAL_AUDIT' ? (
-          <ValleysAndSpecialOrdersView />
-        ) : view === 'TIMELINE' ? (
-          <KardexTimelineView standalone />
-        ) : view === 'SEARCH' ? (
-          <ArticleSearchView
-            initialSku={searchQuery}
-            onNavigateToCAD={(location, articleId) => {
-              setSearchQuery(articleId);
-              setActiveBranch(location.branchId);
-              setActiveRoom(location.roomId);
-              setActiveLevel(location.level);
-              useStore.getState().setSelectedShapeId(location.rackId);
-              useStore.getState().setActiveRack(null);
-              setView('LAYOUT');
-            }}
-            onOpenFrontal={(location, articleId) => {
-              useStore.getState().openRackWithArticleInspection({
-                rackId: location.rackId,
-                articleId: articleId,
-                cellRow: location.row,
-                cellCol: location.col,
-                branchId: location.branchId,
-                roomId: location.roomId,
-                roomLevel: location.level
-              });
-            }}
-          />
-        ) : null}
+        ) : (
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center p-8 text-slate-500 text-sm font-medium">Cargando módulo...</div>}>
+            {view === 'SCANNER' ? (
+              <QuickScanOperatorView />
+            ) : view === 'INVENTORY' ? (
+              <InventoryList onNavigateToMap={() => setView('LAYOUT')} />
+            ) : view === 'COUNT' ? (
+              <DailyCycleCount />
+            ) : view === 'ANALYZER' ? (
+              <InventoryAnalyzer />
+            ) : view === 'KARDEX' ? (
+              <KardexView />
+            ) : view === 'FINDINGS' ? (
+              <FindingsView onImportTheoreticalStock={handleExcelImport} />
+            ) : view === 'SPECIAL_AUDIT' ? (
+              <ValleysAndSpecialOrdersView />
+            ) : view === 'TIMELINE' ? (
+              <KardexTimelineView standalone />
+            ) : view === 'SEARCH' ? (
+              <ArticleSearchView
+                initialSku={searchQuery}
+                onNavigateToCAD={(location, articleId) => {
+                  setSearchQuery(articleId);
+                  setActiveBranch(location.branchId);
+                  setActiveRoom(location.roomId);
+                  setActiveLevel(location.level);
+                  useStore.getState().setSelectedShapeId(location.rackId);
+                  useStore.getState().setActiveRack(null);
+                  setView('LAYOUT');
+                }}
+                onOpenFrontal={(location, articleId) => {
+                  useStore.getState().openRackWithArticleInspection({
+                    rackId: location.rackId,
+                    articleId: articleId,
+                    cellRow: location.row,
+                    cellCol: location.col,
+                    branchId: location.branchId,
+                    roomId: location.roomId,
+                    roomLevel: location.level
+                  });
+                }}
+              />
+            ) : view === 'DESABASTO' ? (
+              <StockoutAlertsView
+                onNavigateToCAD={(location, articleId) => {
+                  setSearchQuery(articleId);
+                  setActiveBranch(location.branchId);
+                  setActiveRoom(location.roomId);
+                  setActiveLevel(location.level);
+                  useStore.getState().setSelectedShapeId(location.rackId);
+                  useStore.getState().setActiveRack(null);
+                  setView('LAYOUT');
+                }}
+                onOpenFrontal={(location, articleId) => {
+                  useStore.getState().openRackWithArticleInspection({
+                    rackId: location.rackId,
+                    articleId: articleId,
+                    cellRow: location.row,
+                    cellCol: location.col,
+                    branchId: location.branchId,
+                    roomId: location.roomId,
+                    roomLevel: location.level
+                  });
+                }}
+                onOpenArticleSearch={(sku) => {
+                  setSearchQuery(sku);
+                  setView('SEARCH');
+                }}
+              />
+            ) : view === 'ERP_BRIDGE' ? (
+              <ErpBridgeView
+                onNavigateToCAD={(location, articleId) => {
+                  setSearchQuery(articleId);
+                  if (location.branchId) setActiveBranch(location.branchId);
+                  if (location.roomId) setActiveRoom(location.roomId);
+                  if (location.level !== undefined) setActiveLevel(location.level);
+                  if (location.rackId) {
+                    useStore.getState().setSelectedShapeId(location.rackId);
+                    useStore.getState().setActiveRack(null);
+                  }
+                  setView('LAYOUT');
+                }}
+              />
+            ) : null}
+          </Suspense>
+        )}
       </div>
-      <RackFrontalView />
-      {showGlobalScanner && (
-        <CameraScanner
-          title="Buscar Artículo por Código de Barras"
-          onScan={(code) => {
-            setSearchQuery(code);
-            setShowGlobalScanner(false);
-          }}
-          onClose={() => setShowGlobalScanner(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        <RackFrontalView />
+        {showGlobalScanner && (
+          <CameraScanner
+            title="Buscar Artículo por Código de Barras"
+            onScan={(code) => {
+              setSearchQuery(code);
+              setShowGlobalScanner(false);
+            }}
+            onClose={() => setShowGlobalScanner(false)}
+          />
+        )}
+      </Suspense>
       {pendingExcelFile && excelInspection && (
         <ExcelMappingModal
           file={pendingExcelFile}
@@ -2391,10 +2625,14 @@ function App() {
       )}
 
       {/* Picking Route Optimizer Modal */}
-      <PickingRouteModal
-        isOpen={showPickingModal}
-        onClose={() => setShowPickingModal(false)}
-      />
+      {showPickingModal && (
+        <Suspense fallback={null}>
+          <PickingRouteModal
+            isOpen={showPickingModal}
+            onClose={() => setShowPickingModal(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Panel de Configuración de Módulos, Matriz, Seguridad y Solicitudes */}
       <ModuleSettingsModal
@@ -2414,32 +2652,64 @@ function App() {
         userRole={currentUserRole || 'ADMIN'}
       />
 
-      {/* Ficha Conectada 360° para cualquier artículo de cualquier módulo */}
-      <Article360Modal
-        onNavigateToCAD={(loc) => {
+      {/* Modal Administrador de Avisos de Desabasto Físico */}
+      <AdminShortageReportsModal
+        isOpen={showAdminShortageModal}
+        onClose={() => {
+          setShowAdminShortageModal(false);
+          fetchPendingShortageCount().then(c => setPendingShortageCount(c));
+        }}
+        onNavigateToCAD={(branchId, rackName) => {
           setView('LAYOUT');
-          if (loc?.branchId) setActiveBranch(loc.branchId);
-          if (loc?.roomId) setActiveRoom(loc.roomId);
-          if (loc?.level !== undefined) setActiveLevel(loc.level);
-          if (loc?.rackId) {
-            const current360Sku = useStore.getState().openedArticle360Id;
-            if (current360Sku) {
-              useStore.getState().openRackWithArticleInspection({
-                rackId: loc.rackId,
-                articleId: current360Sku,
-                cellRow: loc.row,
-                cellCol: loc.col,
-                branchId: loc.branchId,
-                roomId: loc.roomId,
-                roomLevel: loc.level
-              });
-            } else {
-              useStore.getState().setSelectedShapeId(loc.rackId);
-              useStore.getState().setActiveRack(loc.rackId);
+          setActiveBranch(branchId);
+          const br = branches.find(b => b.id === branchId);
+          if (br) {
+            const rack = br.rooms?.flatMap(r => r.racks || []).find(rk => rk.name === rackName);
+            if (rack) {
+              useStore.getState().setSelectedShapeId(rack.id);
+            }
+          }
+        }}
+        onOpenFrontal={(branchId, rackName, _cellRow, _cellCol) => {
+          setActiveBranch(branchId);
+          const br = branches.find(b => b.id === branchId);
+          if (br) {
+            const rack = br.rooms?.flatMap(r => r.racks || []).find(rk => rk.name === rackName);
+            if (rack) {
+              useStore.getState().setActiveRack(rack.id);
             }
           }
         }}
       />
+
+      {/* Ficha Conectada 360° para cualquier artículo de cualquier módulo */}
+      <Suspense fallback={null}>
+        <Article360Modal
+          onNavigateToCAD={(loc) => {
+            setView('LAYOUT');
+            if (loc?.branchId) setActiveBranch(loc.branchId);
+            if (loc?.roomId) setActiveRoom(loc.roomId);
+            if (loc?.level !== undefined) setActiveLevel(loc.level);
+            if (loc?.rackId) {
+              const current360Sku = useStore.getState().openedArticle360Id;
+              if (current360Sku) {
+                useStore.getState().openRackWithArticleInspection({
+                  rackId: loc.rackId,
+                  articleId: current360Sku,
+                  cellRow: loc.row,
+                  cellCol: loc.col,
+                  branchId: loc.branchId,
+                  roomId: loc.roomId,
+                  roomLevel: loc.level
+                });
+              } else {
+                useStore.getState().setSelectedShapeId(loc.rackId);
+                useStore.getState().setActiveRack(loc.rackId);
+              }
+            }
+          }}
+        />
+      </Suspense>
 
       {/* Panel Administrador de Solicitudes de Contraseña (Solo Admin) */}
       <AdminPasswordRequestsModal
@@ -2458,6 +2728,20 @@ function App() {
       <SyncDiagnosticsModal
         isOpen={showSyncDiagnosticsModal}
         onClose={() => setShowSyncDiagnosticsModal(false)}
+        onOpenColorCatalog={() => {
+          setShowSyncDiagnosticsModal(false);
+          setShowColorCatalogModal(true);
+        }}
+      />
+
+      {/* Catálogo de Colores del Foco de Estado (Sincronización, Red y Telemetría) */}
+      <SystemStatusColorCatalogModal
+        isOpen={showColorCatalogModal}
+        onClose={() => setShowColorCatalogModal(false)}
+        onOpenAdvancedDiagnostics={() => {
+          setShowColorCatalogModal(false);
+          setShowSyncDiagnosticsModal(true);
+        }}
       />
     </div>
   );

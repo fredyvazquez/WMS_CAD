@@ -51,6 +51,51 @@ export const parseCleanNumber = (val: any): number => {
 };
 
 /**
+ * Convierte formatos numéricos seriales de Excel (ej: 45879) o Date objects
+ * a un string de fecha formateado 'DD/MM/YYYY'.
+ */
+export const formatExcelDate = (val: any): string => {
+  if (val === null || val === undefined || val === '') return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${d}/${m}/${y}`;
+  }
+  if (typeof val === 'number' && val > 30000 && val < 60000) {
+    try {
+      const parsed = XLSX.SSF.parse_date_code(val);
+      if (parsed) {
+        const y = String(parsed.y).padStart(4, '0');
+        const m = String(parsed.m).padStart(2, '0');
+        const d = String(parsed.d).padStart(2, '0');
+        return `${d}/${m}/${y}`;
+      }
+    } catch {
+      // fallback
+    }
+  }
+  const str = String(val).trim();
+  if (/^\d{5}$/.test(str)) {
+    const num = Number(str);
+    if (num > 30000 && num < 60000) {
+      try {
+        const parsed = XLSX.SSF.parse_date_code(num);
+        if (parsed) {
+          const y = String(parsed.y).padStart(4, '0');
+          const m = String(parsed.m).padStart(2, '0');
+          const d = String(parsed.d).padStart(2, '0');
+          return `${d}/${m}/${y}`;
+        }
+      } catch {
+        // fallback
+      }
+    }
+  }
+  return str;
+};
+
+/**
  * Inspecciona rápidamente la estructura y encabezados del archivo Excel
  * sin bloquear el hilo principal.
  */
@@ -83,7 +128,7 @@ export const inspectExcelStructure = async (file: File): Promise<ExcelInspection
           throw new Error(`No se pudo leer la hoja "${targetSheet}".`);
         }
 
-        const rawData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+        const rawData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' }) as any[][];
         if (rawData.length === 0) {
           throw new Error('La hoja seleccionada no contiene filas.');
         }
@@ -120,7 +165,7 @@ export const inspectExcelStructure = async (file: File): Promise<ExcelInspection
           headers = (rawData[0] || []).map((h, idx) => String(h || `Columna_${idx + 1}`).trim().toUpperCase());
         }
 
-        // 3. Extraer filas de muestra (hasta 5)
+        // 3. Extraer filas de muestra (hasta 5) garantizando mapeo posicional 1 a 1 con headers
         const sampleRows: string[][] = [];
         for (let i = headerRowIndex + 1; i < Math.min(headerRowIndex + 6, rawData.length); i++) {
           const r = rawData[i];
@@ -128,7 +173,11 @@ export const inspectExcelStructure = async (file: File): Promise<ExcelInspection
           if (isPipe && typeof r[0] === 'string') {
             sampleRows.push(r[0].split('|').map(v => v.trim()));
           } else {
-            sampleRows.push(r.map(v => (v !== null && v !== undefined ? String(v).trim() : '')));
+            const rowPadded = headers.map((_, colIdx) => {
+              const val = r[colIdx];
+              return val !== null && val !== undefined ? String(val).trim() : '';
+            });
+            sampleRows.push(rowPadded);
           }
         }
 
@@ -232,11 +281,15 @@ export const parseExcelWithCustomMapping = async (
           if (isPipe && typeof row[0] === 'string') {
             values = row[0].split('|').map(v => v.trim());
           } else {
-            values = row.map(v => (v !== null && v !== undefined ? String(v).trim() : ''));
+            const maxCols = Math.max(row.length, 30);
+            values = Array.from({ length: maxCols }, (_, idx) => {
+              const v = row[idx];
+              return v !== null && v !== undefined ? String(v).trim() : '';
+            });
           }
 
           const clave = values[mapping.claveCol]?.trim();
-          if (!clave || clave === '-' || clave === 'null') continue;
+          if (!clave || clave === '-' || clave === 'null' || clave.toUpperCase().startsWith('TOTAL')) continue;
 
           // Estatus de código del ERP (preservando símbolo original)
           let codeStatus: string | undefined = undefined;
@@ -268,7 +321,8 @@ export const parseExcelWithCustomMapping = async (
           const provider = mapping.providerCol !== undefined ? values[mapping.providerCol]?.trim() : undefined;
           const almacenCode = mapping.almacenCol !== undefined ? values[mapping.almacenCol]?.trim().toUpperCase() : undefined;
           const dpto = mapping.dptoCol !== undefined ? values[mapping.dptoCol]?.trim().toUpperCase() : undefined;
-          const lastRevision = mapping.lastRevisionCol !== undefined ? values[mapping.lastRevisionCol]?.trim() : undefined;
+          const rawLastRevision = mapping.lastRevisionCol !== undefined ? values[mapping.lastRevisionCol]?.trim() : undefined;
+          const lastRevision = rawLastRevision ? formatExcelDate(rawLastRevision) : undefined;
 
           const warehouseType = getWarehouseType({
             dpto,

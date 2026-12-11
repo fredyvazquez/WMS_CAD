@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { ColumnMapping, ExcelInspectionResult } from '../utils/excelParser';
-import { parseExcelWithCustomMapping } from '../utils/excelParser';
+import { parseExcelWithCustomMapping, formatExcelDate } from '../utils/excelParser';
 import type { Article } from '../types';
 import { 
   FileSpreadsheet, X, AlertTriangle, 
@@ -167,11 +167,20 @@ export const ExcelMappingModal: React.FC<ExcelMappingModalProps> = ({
                   {inspection.sampleRows.map((row, rIdx) => (
                     <tr key={rIdx} className="hover:bg-slate-50">
                       <td className="p-2 border-r border-slate-200 text-center font-bold text-slate-400">{rIdx + 1}</td>
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="p-2 border-r border-slate-200 whitespace-nowrap max-w-xs truncate">
-                          {cell || <span className="text-slate-300 italic">vacío</span>}
-                        </td>
-                      ))}
+                      {inspection.headers.map((h, cIdx) => {
+                        const cell = row[cIdx];
+                        const isDateCol = cIdx === mapping.lastRevisionCol || h.includes('FECHA') || h.includes('REVISION');
+                        const displayVal = isDateCol && cell ? formatExcelDate(cell) : cell;
+                        return (
+                          <td key={cIdx} className="p-2 border-r border-slate-200 whitespace-nowrap max-w-xs truncate">
+                            {displayVal !== undefined && displayVal !== null && displayVal !== '' ? (
+                              displayVal
+                            ) : (
+                              <span className="text-slate-300 italic">vacío</span>
+                            )}
+                          </td>
+                        );
+                      })}
                     </tr>
                   ))}
                 </tbody>

@@ -136,7 +136,12 @@ export const QuickScanOperatorView: React.FC = () => {
       for (const r of b.rooms || []) {
         const scanRacks = [...(r.racks || []), ...(r.areas || []).flatMap(a => a.racks || [])];
         for (const rk of scanRacks) {
-          const c = rk.cells?.find(cl => cl.id === resolvedCell.id || `${rk.id}-r${cl.row}-c${cl.col}` === resolvedCell.id || (cl as any).barcode_location === resolvedCell.barcode);
+          const c = rk.cells?.find(cl => 
+            cl.id === resolvedCell.id || 
+            `${rk.id}-${cl.row}-${cl.col}` === resolvedCell.id || 
+            `${rk.id}-r${cl.row}-c${cl.col}` === resolvedCell.id || 
+            (cl as any).barcode_location === resolvedCell.barcode
+          );
           if (c) {
             if (Array.isArray(c.items) && c.items.length > 0) {
               const it = c.items.find(i => i.articleId.trim().toUpperCase() === clean);
@@ -164,7 +169,7 @@ export const QuickScanOperatorView: React.FC = () => {
           const cell = rk.cells?.find(c => c.row === loc.row && c.col === loc.col);
           if (cell) {
             const barcode = (cell as any).barcode_location || `LOC-${branch.id}-${rk.name}-R${cell.row + 1}-C${cell.col + 1}`;
-            const cellId = cell.id || `${rk.id}-r${cell.row}-c${cell.col}`;
+            const cellId = cell.id || `${rk.id}-${cell.row}-${cell.col}`;
             return {
               id: cellId,
               barcode,
@@ -192,11 +197,13 @@ export const QuickScanOperatorView: React.FC = () => {
           if (!rk.cells) continue;
           for (const c of rk.cells) {
             const barcode = (c as any).barcode_location || `LOC-${b.id}-${rk.name}-R${c.row + 1}-C${c.col + 1}`;
-            const cellId = c.id || `${rk.id}-r${c.row}-c${c.col}`;
+            const cellId = c.id || `${rk.id}-${c.row}-${c.col}`;
+            const legacyCoordId = `${rk.id}-r${c.row}-c${c.col}`;
             
             if (
               barcode.toUpperCase() === code || 
               cellId.toUpperCase() === code ||
+              legacyCoordId.toUpperCase() === code ||
               code === `LOC-${b.id}-${rk.name}-R${c.row}-C${c.col}`.toUpperCase() ||
               code === `${rk.name}-R${c.row + 1}-C${c.col + 1}`.toUpperCase() ||
               code === `${rk.name}-R${c.row}-C${c.col}`.toUpperCase()
@@ -723,7 +730,7 @@ export const QuickScanOperatorView: React.FC = () => {
                       Catálogo
                     </span>
                   </div>
-                  <p className="text-xs text-slate-300 font-medium mt-1 leading-snug line-clamp-2">
+                  <p className="text-xs text-slate-200 font-medium mt-1 leading-snug break-words whitespace-normal">
                     {currentArticle?.description}
                   </p>
                 </div>

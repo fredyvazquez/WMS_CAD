@@ -119,7 +119,7 @@ export function findArticleLocationsInBranch(
         if (isPresent && cellQty > 0) {
           const barcode = (cell as any).barcode_location || `LOC-${branch.id}-${rack.name}-R${cell.row}-C${cell.col}`;
           matches.push({
-            cellId: cell.id || `${rack.id}-r${cell.row}-c${cell.col}`,
+            cellId: cell.id || `${rack.id}-${cell.row}-${cell.col}`,
             cellBarcode: barcode,
             rackId: rack.id,
             rackName: rack.name,
@@ -161,7 +161,7 @@ export function findArticleLocationsInBranch(
           if (isPresent && cellQty > 0) {
             const barcode = (cell as any).barcode_location || `LOC-${branch.id}-${rack.name}-R${cell.row}-C${cell.col}`;
             matches.push({
-              cellId: cell.id || `${rack.id}-r${cell.row}-c${cell.col}`,
+              cellId: cell.id || `${rack.id}-${cell.row}-${cell.col}`,
               cellBarcode: barcode,
               rackId: rack.id,
               rackName: rack.name,

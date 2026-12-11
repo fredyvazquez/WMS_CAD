@@ -4,7 +4,8 @@ import {
   ShieldAlert, Calculator, Clock, Package, Activity, 
   ScanBarcode, CloudUpload, Download, Smartphone, 
   Check, RotateCcw, Sparkles, SlidersHorizontal, Box,
-  ShieldCheck, KeyRound, Lock, MessageSquare
+  ShieldCheck, KeyRound, Lock, MessageSquare, Database,
+  RefreshCw
 } from 'lucide-react';
 import { UserRoleAreaMatrix } from './UserRoleAreaMatrix';
 import { AdminPasswordRequestsView, ChangeMyPasswordView } from './PasswordManagementModal';
@@ -23,6 +24,9 @@ export interface ModuleConfig {
   data: boolean;          // Catálogo Maestro
   analyzer: boolean;      // Analítica de Demanda & ABC
   scanner: boolean;       // Modo Pistola / Escáner
+  erpBridge: boolean;     // Enlace ERP & Comparativa (Solo Lectura)
+  discrepancies: boolean; // Discrepancias Físicas
+  cloudReload: boolean;   // Recarga de Datos desde la Nube
 
   // Botones y Herramientas de la Barra
   cloudActions: boolean;  // Guardar y Cargar desde la Nube (CloudUpload / CloudDownload)
@@ -41,6 +45,9 @@ export const DEFAULT_MODULE_CONFIG: ModuleConfig = {
   data: true,
   analyzer: true,
   scanner: false,
+  erpBridge: false, // Deshabilitado por defecto hasta que el usuario lo active
+  discrepancies: true,
+  cloudReload: true,
   cloudActions: true,
   jsonActions: true,
   apkDownload: true,
@@ -148,6 +155,9 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
       data: false,
       analyzer: false,
       scanner: false,
+      erpBridge: false,
+      discrepancies: false,
+      cloudReload: false,
       cloudActions: false, // oculta nube para no distraer
       jsonActions: false,  // oculta json para no distraer
       apkDownload: false,
@@ -166,6 +176,9 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
       data: true,
       analyzer: false,
       scanner: false,
+      erpBridge: false,
+      discrepancies: true,
+      cloudReload: true,
       cloudActions: true,
       jsonActions: true,
       apkDownload: true,
@@ -184,6 +197,9 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
       data: true,
       analyzer: true,
       scanner: true,
+      erpBridge: true,
+      discrepancies: true,
+      cloudReload: true,
       cloudActions: true,
       jsonActions: true,
       apkDownload: true,
@@ -270,6 +286,27 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
       description: 'Pantalla optimizada de alto contraste para lectores de códigos de barra.',
       icon: ScanBarcode,
       color: 'text-orange-500 bg-orange-50 border-orange-200'
+    },
+    {
+      key: 'erpBridge',
+      label: 'Enlace ERP & Comparativa Teórico vs Físico',
+      description: 'Lectura directa de existencias y movimientos del ERP (Solo lectura) para evitar carga manual de archivos y cuadrar diferencias.',
+      icon: Database,
+      color: 'text-violet-500 bg-violet-50 border-violet-200'
+    },
+    {
+      key: 'discrepancies',
+      label: 'Discrepancias Físicas',
+      description: 'Bandeja de auditoría y conciliación de diferencias físicas vs stock lógico en celdas.',
+      icon: ShieldAlert,
+      color: 'text-rose-500 bg-rose-50 border-rose-200'
+    },
+    {
+      key: 'cloudReload',
+      label: 'Recarga de Datos (Nube)',
+      description: 'Botón de recarga forzada para sincronizar la base de datos authoritative desde PostgreSQL.',
+      icon: RefreshCw,
+      color: 'text-cyan-500 bg-cyan-50 border-cyan-200'
     }
   ];
 
@@ -280,6 +317,20 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
       description: 'Muestra u oculta los botones "Subir a la nube" y "Cargar de la nube" en la barra lateral.',
       icon: CloudUpload,
       color: 'text-blue-500 bg-blue-50 border-blue-200'
+    },
+    {
+      key: 'cloudReload',
+      label: 'Recarga de Datos desde la Nube',
+      description: 'Muestra u oculta el botón de recarga limpia desde PostgreSQL en la barra lateral.',
+      icon: RefreshCw,
+      color: 'text-cyan-500 bg-cyan-50 border-cyan-200'
+    },
+    {
+      key: 'discrepancies',
+      label: 'Bandeja de Discrepancias Físicas',
+      description: 'Muestra u oculta el botón de acceso a la bandeja de discrepancias físicas en la barra lateral.',
+      icon: ShieldAlert,
+      color: 'text-rose-500 bg-rose-50 border-rose-200'
     },
     {
       key: 'jsonActions',
@@ -298,7 +349,7 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
   ];
 
   const activeModulesCount = Object.entries(localConfig)
-    .filter(([k, v]) => ['layout','inventory','count','kardex','findings','specialAudit','timeline','data','analyzer','scanner'].includes(k) && v)
+    .filter(([k, v]) => ['layout','inventory','count','kardex','findings','specialAudit','timeline','data','analyzer','scanner','erpBridge','discrepancies','cloudReload'].includes(k) && v)
     .length;
 
   return (
@@ -312,6 +363,8 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
             ? 'max-w-6xl'
             : activeTab === 'SECURITY'
             ? 'max-w-xl'
+            : activeTab === 'WHATSAPP'
+            ? 'max-w-4xl'
             : 'max-w-2xl'
         } max-h-[92vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200 transition-all duration-200 animate-in fade-in zoom-in-95`}
         {...contentProps}
@@ -334,6 +387,8 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
                     ? 'Seguridad y Cambio de Mi Contraseña'
                     : activeTab === 'MODULES'
                     ? 'Personalizar Módulos y Pantallas'
+                    : activeTab === 'WHATSAPP'
+                    ? 'Alertas WhatsApp en Tiempo Real (Baileys)'
                     : 'Botones y Acciones de la Barra'}
                 </h2>
                 {activeTab === 'MODULES' && (
@@ -356,6 +411,8 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
                   ? 'Actualiza tu contraseña personal de forma segura en PostgreSQL.'
                   : activeTab === 'MODULES'
                   ? 'Oculta o muestra secciones para mantener tu espacio de trabajo enfocado.'
+                  : activeTab === 'WHATSAPP'
+                  ? 'Vincula tu WhatsApp mediante código QR para recibir alertas críticas de stock y fallas del sistema.'
                   : 'Configura botones de sincronización, respaldos JSON y descarga de la app móvil.'}
               </p>
             </div>
@@ -608,14 +665,14 @@ export const ModuleSettingsModal: React.FC<ModuleSettingsModalProps> = ({
                   <div className="ml-3 flex-shrink-0 flex items-center gap-2">
                     {item.key === 'apkDownload' && (
                       <a
-                        href="/wms_cad_v1.3.2.apk"
-                        download="wms_cad_v1.3.2.apk"
+                        href="/wms_cad_v1.3.7.apk"
+                        download="wms_cad_v1.3.7.apk"
                         onClick={(e) => e.stopPropagation()}
                         className="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1 shrink-0"
-                        title="Descargar APK v1.3.2 directamente"
+                        title="Descargar APK v1.3.7 directamente"
                       >
                         <Download size={13} />
-                        <span>Bajar v1.3.2</span>
+                        <span>Bajar v1.3.7</span>
                       </a>
                     )}
                     <div 

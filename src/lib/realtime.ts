@@ -146,11 +146,50 @@ export const updateRealtimeAuth = (token: string) => {
 const handleIncomingPayload = (event: string, payload: any) => {
   if (!payload) return;
 
+  // 0. Actualizaciones visuales de fotos / fichas técnicas (seguro aplicarlo siempre sin afectar stock/layout)
+  if (event === 'broadcast' && payload.event === 'metadata_updated') {
+    const data = payload.payload;
+    if (data && data.senderId !== CLIENT_ID && data.articleId) {
+      console.log('📷 [WS Broadcast] Nueva foto/ficha sincronizada:', data.articleId);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', {
+          detail: { articleId: data.articleId, fromRemote: true, updatedAt: data.updatedAt }
+        }));
+      }
+    }
+    return;
+  }
+
+  if (event === 'postgres_changes') {
+    const cdcMeta = payload.data || payload;
+    if (cdcMeta?.table === 'article_metadata' && cdcMeta?.article_id) {
+      console.log('📷 [WS Postgres CDC] article_metadata actualizado en servidor:', cdcMeta.article_id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', {
+          detail: { articleId: cdcMeta.article_id, fromRemote: true, updatedAt: cdcMeta.updated_at }
+        }));
+      }
+      return;
+    }
+  }
+
+  const currentStore = useStore.getState();
+
+  // Si el operador pausó la sincronización en vivo (Modo Seguro / Manual), no procesar ningún cambio remoto de stock/CAD
+  if (currentStore.isRealtimePaused) {
+    return;
+  }
+
   // 1. Mensajes Broadcast emitidos por otros clientes WMS
   if (event === 'broadcast') {
     const broadcastEvent = payload.event;
     const data = payload.payload;
     if (!data || data.senderId === CLIENT_ID) return;
+
+    // Si hay cambios locales pendientes o guardando, protegerlos de cualquier broadcast
+    if (currentStore.hasPendingLocalChanges || currentStore.syncStatus === 'saving') {
+      return;
+    }
 
     if (broadcastEvent === 'inventory_delta') {
       console.log('⚡ [WS Broadcast] Delta de inventario recibido:', data.cellId, data.articleId, data.quantity, data.boxName);
@@ -168,7 +207,8 @@ const handleIncomingPayload = (event: string, payload: any) => {
         data.splitType,
         data.disabled,
         data.colSpan,
-        data.rowSpan
+        data.rowSpan,
+        data.layoutTree
       );
     } else if (broadcastEvent === 'rack_mutation') {
       console.log('⚡ [WS Broadcast] Mutación de rack recibida:', data.type, data.rackId);
@@ -192,13 +232,23 @@ const handleIncomingPayload = (event: string, payload: any) => {
     const table = cdcData?.table;
     const eventType = cdcData?.eventType;
 
+    // Si el usuario tiene cambios locales pendientes, NO aplicar mutaciones externas que puedan pisar su trabajo
+    if (currentStore.hasPendingLocalChanges || currentStore.syncStatus === 'saving') {
+      return;
+    }
+
     // Mutación granular atómica de celdas
-    if (table === 'cells' || eventType === 'CELL_MUTATION') {
-      console.log('⚡ [WS Postgres CDC] CELL_MUTATION recibida:', cdcData.rack_id, cdcData.row, cdcData.col, 'subs:', cdcData.subdivisions);
+    if (eventType === 'CELL_MUTATION' || (table === 'cells' && cdcData.eventType === 'CELL_MUTATION')) {
+      const rackId = cdcData.rack_id || cdcData.new?.rack_id;
+      const row = cdcData.row !== undefined ? Number(cdcData.row) : (cdcData.new?.row !== undefined ? Number(cdcData.new.row) : undefined);
+      const col = cdcData.col !== undefined ? Number(cdcData.col) : (cdcData.new?.col !== undefined ? Number(cdcData.new.col) : undefined);
+      if (!rackId || row === undefined || col === undefined) return;
+
+      console.log('⚡ [WS Postgres CDC] CELL_MUTATION recibida:', rackId, row, col, 'subs:', cdcData.subdivisions);
       useStore.getState().applyCellMutation(
-        cdcData.rack_id,
-        cdcData.row,
-        cdcData.col,
+        rackId,
+        row,
+        col,
         cdcData.items || [],
         cdcData.items?.[0]?.articleId || null,
         Number(cdcData.items?.[0]?.quantity) || 0,
@@ -226,7 +276,6 @@ const handleIncomingPayload = (event: string, payload: any) => {
         );
       } else if (eventType === 'BOX_MUTATION') {
         console.log('⚡ [WS Postgres CDC] Mutación de cajas en celda recibida:', cdcData.cell_id, cdcData.boxes_count);
-        // Las mutaciones de celda individuales aplican cambios en memoria sin destruir el estado de los operadores
       }
     } else if (table === 'layout_state') {
       console.log('⚡ [WS Postgres CDC] layout_state modificado en base de datos.');
@@ -242,8 +291,8 @@ const handleIncomingPayload = (event: string, payload: any) => {
  * Inicia la conexión WebSocket en tiempo real
  */
 export const initRealtimeSync = () => {
-  // Si ya está conectado y suscrito, no hacer nada
-  if (isSubscribed && nativeWs && nativeWs.readyState === WebSocket.OPEN) {
+  // Si ya está conectado o en proceso de conexión, no interrumpir para evitar abortos espurios
+  if (nativeWs && (nativeWs.readyState === WebSocket.OPEN || nativeWs.readyState === WebSocket.CONNECTING)) {
     return nativeWs;
   }
 
@@ -528,7 +577,8 @@ export const broadcastCellMutation = (
   splitType?: string,
   disabled?: boolean,
   colSpan?: number,
-  rowSpan?: number
+  rowSpan?: number,
+  layoutTree?: any
 ) => {
   sendBroadcastMessage('cell_mutation', {
     senderId: CLIENT_ID,
@@ -543,7 +593,8 @@ export const broadcastCellMutation = (
     splitType: splitType || 'none',
     disabled: disabled || false,
     colSpan: colSpan || 1,
-    rowSpan: rowSpan || 1
+    rowSpan: rowSpan || 1,
+    layoutTree
   });
 };
 
@@ -588,4 +639,14 @@ export const broadcastLayoutUpdate = (branches: any[], articles: any[]) => {
     console.warn('⚠️ [Realtime] Error serializando layout completo:', err);
     broadcastCloudSyncNotify();
   }
+};
+
+// Notifica en vivo cuando se guarda una foto o ficha técnica (< 120 bytes)
+export const broadcastMetadataUpdate = (articleId: string, updatedAt?: string) => {
+  sendBroadcastMessage('metadata_updated', {
+    senderId: CLIENT_ID,
+    timestamp: Date.now(),
+    articleId: articleId.trim().toUpperCase(),
+    updatedAt: updatedAt || new Date().toISOString()
+  });
 };

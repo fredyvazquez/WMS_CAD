@@ -151,10 +151,11 @@ export function processArticleKardexMovements(
       const e = Number(x.e) || 0;
       const s = Number(x.s) || 0;
 
-      // Transferencia saliente: hay destino especificado (ej. LEON, QUERETARO, NOVOPARK)
-      const isTransOut = s > 0 && !!(x.dest && x.dest.trim() !== '');
+      const doc = String(x.doc || '').trim().toUpperCase();
+      // Transferencia saliente: documento TRANSFERENCIA, o sin doc pero con destino especificado (ej. LEON, QUERETARO, NOVOPARK)
+      const isTransOut = s > 0 && (doc === 'TRANSFERENCIA' || (!doc && !!(x.dest && x.dest.trim() !== '')));
       // Transferencia entrante: proviene de otra sucursal
-      const isTransIn = e > 0 && !!(x.orig && x.dest && x.orig !== x.dest || (x.dest === 'CELAYA' && x.orig));
+      const isTransIn = e > 0 && (doc === 'TRANSFERENCIA' || !!(x.orig && x.dest && x.orig !== x.dest || (x.dest === 'CELAYA' && x.orig)));
 
       totalEntradas += e;
       totalSalidas += s;

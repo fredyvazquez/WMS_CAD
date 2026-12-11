@@ -75,6 +75,19 @@ class WmsLogger {
       const message = reason instanceof Error ? reason.message : String(reason || 'Promesa rechazada no controlada');
       const stack = reason instanceof Error ? reason.stack : undefined;
 
+      // Filtrar excepciones benignas del hardware de cámara/audio o cancelaciones de red al navegar
+      const isBenignBrowserRejection = 
+        message.includes('setPhotoOptions') ||
+        message.includes('The play() request was interrupted') ||
+        message.includes('AbortError') ||
+        message.includes('ResizeObserver') ||
+        message.includes('cancelled');
+
+      if (isBenignBrowserRejection) {
+        this.warn('BROWSER_BENIGN', message, { reasonType: typeof reason });
+        return;
+      }
+
       this.error(
         'PROMISE_UNHANDLED',
         message,

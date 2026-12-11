@@ -70,7 +70,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
             const existingCell = (rk.cells || []).find((cl: any) => cl.row === r && cl.col === c);
             if (existingCell?.disabled) continue;
 
-            const cellId = existingCell?.id || `${rk.id}-r${r}-c${c}`;
+            const cellId = existingCell?.id || `${rk.id}-${r}-${c}`;
             const barcode = (existingCell as any)?.barcode_location || `LOC-${currentBranch.id}-${rk.name}-R${r + 1}-C${c + 1}`;
             const items = existingCell?.items && existingCell.items.length > 0
               ? existingCell.items.map((it: any) => ({ articleId: it.articleId, quantity: it.quantity }))

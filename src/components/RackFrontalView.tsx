@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useStore } from '../store/useStore';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { 
@@ -8,19 +8,23 @@ import {
   AlertTriangle, Check, StickyNote, ShieldAlert, Printer,
   ArrowRightLeft, Tag, Layers, ChevronDown, Clock, Maximize2, Minimize2,
   ChevronLeft, ChevronRight, MapPin, Split, PackagePlus,
-  ArrowLeftRight, MoveHorizontal, Settings2, EyeOff, ZoomIn, ZoomOut
+  ArrowLeftRight, MoveHorizontal, Settings2, EyeOff, ZoomIn, ZoomOut, Loader2
 } from 'lucide-react';
 import { CameraScanner } from './CameraScanner';
 import { TransferModal } from './TransferModal';
 import { RackBoxManagerModal } from './RackBoxManagerModal';
 import { CellConfigurationModal } from './CellConfigurationModal';
+import { ReportShortageModal } from './ReportShortageModal';
 import { WarehouseMiniMap } from './WarehouseMiniMap';
+import { UndoRedoControls } from './UndoRedoControls';
 import { getCellCssGradient } from '../utils/rackColors';
 import { CODE_STATUS_DEFINITIONS, WAREHOUSE_TYPE_LABELS } from '../utils/codeStatus';
 import { printLocationLabels, printRackHeaderLabel, downloadLabelsZpl } from '../utils/barcodeGenerator';
-import { fetchAllArticleMetadataSummaries } from '../utils/articleMetadataDb';
-import type { CellItem } from '../types';
+import { fetchAllArticleMetadataSummaries, getArticleMetadata, saveArticleMetadata } from '../utils/articleMetadataDb';
+import type { CellItem, CellLayoutNode } from '../types';
 import { useModalClose } from '../hooks/useModalClose';
+import { parseSubSlot, matchesSubSlot } from '../utils/subSlot';
+import { getLeafSlots } from '../utils/cellLayoutTree';
 
 // Helper to check if an article is unknown (no description / missing)
 export const isArticleUnknown = (articleId?: string, art?: any) => {
@@ -83,12 +87,34 @@ export const RackFrontalView: React.FC = () => {
     targetLocationIndex,
     setTargetLocationIndex,
     setTargetInspectionCell,
-    clearTargetInspection
+    clearTargetInspection,
+    saveToCloud,
+    loadFromCloud,
+    syncStatus,
+    hasPendingLocalChanges,
+    isRealtimePaused,
+    setRealtimePaused
   } = useStore();
   const [showMiniMap, setShowMiniMap] = useState<boolean>(true);
   const [isMiniMapExpanded, setIsMiniMapExpanded] = useState<boolean>(false);
   const isVentas = currentUserRole === 'VENTAS';
   const inventoryRecords = useAnalyzerStore(state => state.inventoryRecords);
+
+  // Atajo de teclado Ctrl + S / Cmd + S para guardar instantáneamente cambios
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveToCloud().then(res => {
+          if (res?.success) {
+            showToastNotification('💾 Cambios guardados en la nube con éxito.');
+          }
+        });
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [saveToCloud]);
 
   const maxExits = useMemo(() => {
     return inventoryRecords.reduce((max, r) => Math.max(max, r.exits || 0), 0);
@@ -126,12 +152,16 @@ export const RackFrontalView: React.FC = () => {
   const [editingModalItem, setEditingModalItem] = useState<{
     id: string; 
     articleId: string; 
+    originalArticleId?: string;
+    movePhotosOnSave?: boolean;
     quantity: number | string; 
     notes?: string; 
     registeredAt?: string;
     boxName?: string;
     subSlot?: string;
   } | null>(null);
+  const [isSavingModalItem, setIsSavingModalItem] = useState<boolean>(false);
+  const [editModalError, setEditModalError] = useState<string | null>(null);
   const [showCellConfigModal, setShowCellConfigModal] = useState<boolean>(false);
   const [cellConfigModalTab, setCellConfigModalTab] = useState<'SUBDIVISIONS' | 'BOXES' | 'MERGE' | 'SHAPE'>('SUBDIVISIONS');
   const [isCompactInputMode, setIsCompactInputMode] = useState<boolean>(true);
@@ -175,6 +205,123 @@ export const RackFrontalView: React.FC = () => {
   const [sidebarArticleHoverCell, setSidebarArticleHoverCell] = useState<{ row: number; col: number } | null>(null);
   const [undoState, setUndoState] = useState<{ cells: any[]; message: string } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [shortageReportData, setShortageReportData] = useState<{
+    articleId: string;
+    articleDescription?: string;
+    physicalQuantity?: number;
+    theoreticalQuantity?: number;
+    branchId: string;
+    branchName?: string;
+    rackName?: string;
+    cellId?: string;
+    cellLabel?: string;
+    cellRow?: number;
+    cellCol?: number;
+  } | null>(null);
+
+  // Resizer interactivo para la barra lateral (arrastrar para ensanchar o angostar)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('wms-rack-sidebar-width');
+      if (saved) {
+        const parsed = Number(saved);
+        if (!isNaN(parsed) && parsed >= 260 && parsed <= 950) return parsed;
+      }
+    } catch {}
+    return 420;
+  });
+  const [isResizingSidebar, setIsResizingSidebar] = useState<boolean>(false);
+  const sidebarWidthRef = useRef<number>(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => 
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+
+  useEffect(() => {
+    const handleWindowResize = () => {
+      setIsDesktop(window.innerWidth >= 768);
+    };
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, []);
+
+  const handleResizerMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsResizingSidebar(true);
+    const startX = e.clientX;
+    const startWidth = sidebarWidthRef.current;
+
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const deltaX = startX - moveEvent.clientX;
+      const maxAllowed = Math.min(950, Math.max(300, window.innerWidth - 320));
+      const newWidth = Math.max(260, Math.min(maxAllowed, startWidth + deltaX));
+      sidebarWidthRef.current = newWidth;
+      setSidebarWidth(newWidth);
+    };
+
+    const onMouseUp = () => {
+      setIsResizingSidebar(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      try {
+        localStorage.setItem('wms-rack-sidebar-width', String(sidebarWidthRef.current));
+      } catch {}
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleResizerTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    setIsResizingSidebar(true);
+    const startX = e.touches[0].clientX;
+    const startWidth = sidebarWidthRef.current;
+
+    const onTouchMove = (touchMoveEvent: TouchEvent) => {
+      if (touchMoveEvent.touches.length !== 1) return;
+      const deltaX = startX - touchMoveEvent.touches[0].clientX;
+      const maxAllowed = Math.min(950, Math.max(300, window.innerWidth - 320));
+      const newWidth = Math.max(260, Math.min(maxAllowed, startWidth + deltaX));
+      sidebarWidthRef.current = newWidth;
+      setSidebarWidth(newWidth);
+    };
+
+    const onTouchEnd = () => {
+      setIsResizingSidebar(false);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      try {
+        localStorage.setItem('wms-rack-sidebar-width', String(sidebarWidthRef.current));
+      } catch {}
+    };
+
+    window.addEventListener('touchmove', onTouchMove);
+    window.addEventListener('touchend', onTouchEnd);
+  };
+
+  const handleResizerDoubleClick = () => {
+    setSidebarWidth(420);
+    sidebarWidthRef.current = 420;
+    try {
+      localStorage.setItem('wms-rack-sidebar-width', '420');
+    } catch {}
+    showToastNotification('Ancho de barra lateral restablecido a 420px.');
+  };
 
   // Hook de cierre para el modal principal de Vista Frontal de Rack (LIFO)
   const handleCloseRackView = React.useCallback(() => {
@@ -219,6 +366,7 @@ export const RackFrontalView: React.FC = () => {
   const isDraggingRef = React.useRef<boolean>(false);
   const startDragRef = React.useRef<any>(null);
   const executeMoveAndShiftRef = React.useRef<any>(null);
+  const lastCellTapRef = React.useRef<{ time: number; row: number; col: number } | null>(null);
 
   // Floating MiniMap Horizontal Movement & Docking State (permite mover de lado a lado horizontalmente)
   const [miniMapSide, setMiniMapSide] = useState<'right' | 'left' | 'custom'>('right');
@@ -596,11 +744,10 @@ export const RackFrontalView: React.FC = () => {
     }
   }, [currentRack?.id]);
 
-  // Cargar miniaturas de fotos de artículos para visualización rápida en celdas
-  React.useEffect(() => {
-    let isMounted = true;
-    fetchAllArticleMetadataSummaries().then(metaMap => {
-      if (!isMounted) return;
+  // Función reutilizable para cargar/refrescar miniaturas de fotos de artículos
+  const refreshArticlePhotos = useCallback(async () => {
+    try {
+      const metaMap = await fetchAllArticleMetadataSummaries();
       const photoMap = new Map<string, string>();
       metaMap.forEach((meta, sku) => {
         if (meta.images && meta.images.length > 0 && meta.images[0]?.url) {
@@ -608,11 +755,53 @@ export const RackFrontalView: React.FC = () => {
         }
       });
       setArticlePhotoMap(photoMap);
-    }).catch(err => {
+    } catch (err) {
       console.warn('[RackFrontalView] Advertencia al cargar galería de fotos:', err);
-    });
-    return () => { isMounted = false; };
-  }, [activeRackId]);
+    }
+  }, []);
+
+  // Cargar miniaturas al abrir o cambiar de rack
+  useEffect(() => {
+    refreshArticlePhotos();
+  }, [activeRackId, refreshArticlePhotos]);
+
+  // Actualizar miniatura al instante cuando cualquier celular/terminal suba o modifique una foto
+  useEffect(() => {
+    const handleMetaUpdated = async (e: any) => {
+      const cleanId = e?.detail?.articleId ? String(e.detail.articleId).trim().toUpperCase() : '';
+      if (!cleanId) return;
+
+      const directUrl = e?.detail?.metadata?.images?.[0]?.url;
+      if (directUrl) {
+        setArticlePhotoMap(prev => {
+          const next = new Map(prev);
+          next.set(cleanId, directUrl);
+          return next;
+        });
+        return;
+      }
+
+      try {
+        const freshMeta = await getArticleMetadata(cleanId);
+        if (freshMeta?.images && freshMeta.images.length > 0 && freshMeta.images[0]?.url) {
+          setArticlePhotoMap(prev => {
+            const next = new Map(prev);
+            next.set(cleanId, freshMeta.images[0].url);
+            return next;
+          });
+        } else if (freshMeta && (!freshMeta.images || freshMeta.images.length === 0)) {
+          setArticlePhotoMap(prev => {
+            const next = new Map(prev);
+            next.delete(cleanId);
+            return next;
+          });
+        }
+      } catch { /* ignore */ }
+    };
+
+    window.addEventListener('wms:article-metadata-updated', handleMetaUpdated);
+    return () => window.removeEventListener('wms:article-metadata-updated', handleMetaUpdated);
+  }, []);
 
   const branch = useMemo(() => {
     if (!activeBranchId) return null;
@@ -838,13 +1027,20 @@ export const RackFrontalView: React.FC = () => {
     
     const nowIso = new Date().toISOString();
     const newItems = [...selectedCell.items];
-    const subSlot = selectedCell.activeSubSlot;
+    const isDivided = Boolean(
+      (currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) ||
+      (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none') ||
+      currentSelectedCellRecord?.layoutTree
+    );
+    const subSlot = isDivided && selectedCell.activeSubSlot && selectedCell.activeSubSlot !== 'ALL'
+      ? (currentSelectedCellRecord?.layoutTree ? selectedCell.activeSubSlot : parseSubSlot(selectedCell.activeSubSlot).key)
+      : (isDivided ? (currentSelectedCellRecord?.layoutTree ? getLeafSlots(currentSelectedCellRecord.layoutTree)[0]?.id : '1') : undefined);
     const boxName = selectedBoxAssignment ? selectedBoxAssignment.trim() : undefined;
     const boxId = boxName ? boxName.toUpperCase().replace(/\s+/g, '-') : undefined;
 
     const existingIndex = newItems.findIndex(i => 
       i.articleId.trim().toUpperCase() === cleanCode &&
-      (!subSlot || i.subSlot === subSlot) &&
+      (!subSlot || matchesSubSlot(i.subSlot, subSlot)) &&
       (!boxName || (i.boxName || i.boxId) === boxName)
     );
     
@@ -924,7 +1120,15 @@ export const RackFrontalView: React.FC = () => {
     }
     const itemNote = rawNote.length > 0 ? rawNote : undefined;
 
-    const activeSubSlot = editingItem.subSlot || selectedCell.activeSubSlot;
+    const isDivided = Boolean(
+      (currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) ||
+      (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none') ||
+      currentSelectedCellRecord?.layoutTree
+    );
+    const rawSlot = editingItem.subSlot || selectedCell.activeSubSlot;
+    const activeSubSlot = isDivided && rawSlot && rawSlot !== 'ALL'
+      ? (currentSelectedCellRecord?.layoutTree ? rawSlot : parseSubSlot(rawSlot).key)
+      : (isDivided ? (currentSelectedCellRecord?.layoutTree ? getLeafSlots(currentSelectedCellRecord.layoutTree)[0]?.id : '1') : undefined);
     const boxName = editingItem.boxName || (selectedBoxAssignment ? selectedBoxAssignment.trim() : undefined);
     const boxId = boxName ? boxName.toUpperCase().replace(/\s+/g, '-') : undefined;
 
@@ -950,7 +1154,7 @@ export const RackFrontalView: React.FC = () => {
       const sameCodeIndex = newItems.findIndex(i => {
         const matchesCode = i.articleId.trim().toUpperCase() === cleanCode;
         if (!matchesCode) return false;
-        if (activeSubSlot && i.subSlot !== activeSubSlot) return false;
+        if (activeSubSlot && !matchesSubSlot(i.subSlot, activeSubSlot)) return false;
         if (boxName && (i.boxName || i.boxId) !== boxName) return false;
         if (isNoCode) {
           return (i.notes || '').trim().toLowerCase() === (itemNote || '').trim().toLowerCase();
@@ -993,24 +1197,35 @@ export const RackFrontalView: React.FC = () => {
   };
 
   const handleSaveModalItem = async () => {
-    if (!selectedCell || !rack || !editingModalItem) return;
-    const cleanCode = editingModalItem.articleId.trim().toUpperCase();
-    if (!cleanCode) return;
-
-    const qty = Number(editingModalItem.quantity);
-    const validQuantity = !isNaN(qty) && qty >= 0 ? qty : 0;
-    const isNoCode = cleanCode === 'SIN-CODIGO' || cleanCode.startsWith('SIN-COD');
-    let rawNote = editingModalItem.notes ? editingModalItem.notes.trim() : '';
-    if (isNoCode && !rawNote) {
-      rawNote = 'Artículo físico sin código identificador';
+    if (isSavingModalItem) return;
+    if (!editingModalItem) return;
+    if (!selectedCell || !rack) {
+      setEditModalError('No hay una celda o rack activo seleccionado para guardar.');
+      return;
     }
-    const itemNote = rawNote.length > 0 ? rawNote : undefined;
+    const cleanCode = editingModalItem.articleId.trim().toUpperCase();
+    if (!cleanCode) {
+      setEditModalError('Ingresa un código de artículo válido.');
+      return;
+    }
 
-    const nowIso = new Date().toISOString();
-    const newItems = selectedCell.items.map(item => {
-      if (item.id === editingModalItem.id) {
+    setEditModalError(null);
+    setIsSavingModalItem(true);
+    try {
+      const qty = Number(editingModalItem.quantity);
+      const validQuantity = !isNaN(qty) && qty >= 0 ? qty : 0;
+      const isNoCode = cleanCode === 'SIN-CODIGO' || cleanCode.startsWith('SIN-COD');
+      let rawNote = editingModalItem.notes ? editingModalItem.notes.trim() : '';
+      if (isNoCode && !rawNote) {
+        rawNote = 'Artículo físico sin código identificador';
+      }
+      const itemNote = rawNote.length > 0 ? rawNote : undefined;
+
+      const nowIso = new Date().toISOString();
+      const applyUpdates = (item: any) => {
         const updated: any = {
           ...item,
+          id: item.id || editingModalItem.id || `item-${Date.now()}`,
           articleId: cleanCode,
           quantity: validQuantity,
           registeredAt: nowIso
@@ -1021,7 +1236,7 @@ export const RackFrontalView: React.FC = () => {
           delete updated.notes;
         }
         if (editingModalItem.boxName !== undefined) {
-          if (editingModalItem.boxName.trim()) {
+          if (typeof editingModalItem.boxName === 'string' && editingModalItem.boxName.trim()) {
             updated.boxName = editingModalItem.boxName.trim();
             updated.boxId = updated.boxName.toLowerCase().replace(/\s+/g, '-');
           } else {
@@ -1033,13 +1248,87 @@ export const RackFrontalView: React.FC = () => {
           updated.subSlot = editingModalItem.subSlot;
         }
         return updated;
-      }
-      return item;
-    });
+      };
 
-    updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
-    setSelectedCell({ ...selectedCell, items: newItems });
-    setEditingModalItem(null);
+      const currentItems = Array.isArray(selectedCell.items) ? selectedCell.items : [];
+      let matched = false;
+      let newItems = currentItems.map(item => {
+        if (!matched && editingModalItem.id && item.id === editingModalItem.id) {
+          matched = true;
+          return applyUpdates(item);
+        }
+        return item;
+      });
+
+      // Fallback si el ID temporal fue regenerado por sincronización o celda legacy
+      if (!matched) {
+        const origUpper = (editingModalItem.originalArticleId || '').trim().toUpperCase();
+        newItems = currentItems.map((item, idx) => {
+          if (!matched && ((origUpper && item.articleId?.trim().toUpperCase() === origUpper) || (currentItems.length === 1 && idx === 0))) {
+            matched = true;
+            return applyUpdates(item);
+          }
+          return item;
+        });
+      }
+
+      if (!matched) {
+        newItems = [...currentItems, applyUpdates({ id: editingModalItem.id || `item-${Date.now()}` })];
+      }
+
+      // Transferir fotos del código anterior al nuevo si el usuario lo solicitó
+      const originalCode = (editingModalItem.originalArticleId || '').trim().toUpperCase();
+      if (editingModalItem.movePhotosOnSave && originalCode && originalCode !== cleanCode) {
+        try {
+          const [oldMeta, newMeta] = await Promise.all([
+            getArticleMetadata(originalCode),
+            getArticleMetadata(cleanCode)
+          ]);
+          if (oldMeta?.images && oldMeta.images.length > 0) {
+            const existingNewImages = newMeta?.images || [];
+            const seenUrls = new Set(existingNewImages.map(img => img.url));
+            const mergedImages = [
+              ...existingNewImages,
+              ...oldMeta.images.filter(img => !seenUrls.has(img.url))
+            ].slice(0, 5);
+
+            await saveArticleMetadata({
+              ...(newMeta || {}),
+              article_id: cleanCode,
+              images: mergedImages,
+              notes: newMeta?.notes || oldMeta.notes,
+              dimensions: newMeta?.dimensions || oldMeta.dimensions,
+              technical_details: newMeta?.technical_details || oldMeta.technical_details,
+              updated_at: nowIso
+            });
+
+            await saveArticleMetadata({
+              ...oldMeta,
+              article_id: originalCode,
+              images: [],
+              updated_at: nowIso
+            });
+
+            await refreshArticlePhotos();
+          }
+        } catch (photoErr) {
+          console.warn('[handleSaveModalItem] Error moviendo fotos entre códigos:', photoErr);
+        }
+      }
+
+      updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
+      setSelectedCell({ ...selectedCell, items: newItems });
+      useStore.getState().saveToCloud().catch(err => {
+        console.warn('[handleSaveModalItem] Advertencia al sincronizar con la nube:', err);
+      });
+      setEditingModalItem(null);
+      setEditModalError(null);
+    } catch (err: any) {
+      console.error('[handleSaveModalItem] Error al guardar artículo:', err);
+      setEditModalError(err?.message || 'Ocurrió un error inesperado al guardar.');
+    } finally {
+      setIsSavingModalItem(false);
+    }
   };
 
   const handleDeleteSubdivision = async (id: string) => {
@@ -1047,6 +1336,7 @@ export const RackFrontalView: React.FC = () => {
     const newItems = selectedCell.items.filter(i => i.id !== id);
     updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
     setSelectedCell({...selectedCell, items: newItems});
+    useStore.getState().saveToCloud();
     if (editingModalItem?.id === id) {
       setEditingModalItem(null);
     }
@@ -1070,6 +1360,19 @@ export const RackFrontalView: React.FC = () => {
     if (editingModalItem?.id === itemId) {
       setEditingModalItem({ ...editingModalItem, notes: '' });
     }
+  };
+
+  const handleSetItemQuantity = (itemId: string, absoluteQty: number) => {
+    if (!selectedCell || !rack) return;
+    let newItems = [...selectedCell.items];
+    const index = newItems.findIndex(i => i.id === itemId);
+    if (index === -1) return;
+
+    const nowIso = new Date().toISOString();
+    const newQty = Math.max(0, isNaN(absoluteQty) ? 0 : absoluteQty);
+    newItems[index] = { ...newItems[index], quantity: newQty, registeredAt: nowIso };
+    updateCellItems(rack.id, selectedCell.row, selectedCell.col, newItems);
+    setSelectedCell({ ...selectedCell, items: newItems });
   };
 
   const handleUpdateItemQuantity = async (itemId: string, delta: number) => {
@@ -1336,6 +1639,7 @@ export const RackFrontalView: React.FC = () => {
       items: newItems,
       activeSubSlot: undefined
     });
+    useStore.getState().saveToCloud();
     showToastNotification('División removida: celda unificada en 1 solo espacio.');
     if (navigator.vibrate) navigator.vibrate([30]);
   };
@@ -1358,7 +1662,7 @@ export const RackFrontalView: React.FC = () => {
 
     if (!destCell) {
       destCell = {
-        id: `${rack.id}-r${toRow}-c${toCol}`,
+        id: `${rack.id}-${toRow}-${toCol}`,
         row: toRow,
         col: toCol,
         articleId: null,
@@ -1425,14 +1729,16 @@ export const RackFrontalView: React.FC = () => {
       splitType: updatedCell.splitType,
       disabled: updatedCell.disabled,
       colSpan: updatedCell.colSpan,
-      rowSpan: updatedCell.rowSpan
+      rowSpan: updatedCell.rowSpan,
+      layoutTree: updatedCell.layoutTree
     });
     setSelectedCell({
       row: updatedCell.row,
       col: updatedCell.col,
       items: updatedCell.items || [],
-      activeSubSlot: updatedCell.subdivisions > 1 ? '1' : undefined
+      activeSubSlot: updatedCell.layoutTree ? 'ALL' : (updatedCell.subdivisions > 1 ? 'ALL' : undefined)
     });
+    useStore.getState().saveToCloud();
     showToastNotification('✅ Celda y divisiones actualizadas.');
     if (navigator.vibrate) navigator.vibrate([25]);
   };
@@ -1485,6 +1791,99 @@ export const RackFrontalView: React.FC = () => {
     showToastNotification('➕ Columna derecha agregada al rack.');
     useStore.getState().saveToCloud();
     if (navigator.vibrate) navigator.vibrate([25]);
+  };
+
+  const handleDeleteRow = (targetRowIndex: number) => {
+    if (!rack || isVentas) return;
+    if ((rack.rows || 1) <= 1) {
+      showToastNotification('⚠️ El rack debe tener al menos 1 fila.');
+      return;
+    }
+
+    // Comprobar si la fila contiene mercancía asignada
+    const rowCells = (rack.cells || []).filter((c: any) => c.row === targetRowIndex && !c.disabled);
+    const totalPieces = rowCells.reduce((sum: number, c: any) => {
+      const qty = c.items?.reduce((s: number, it: any) => s + (Number(it.quantity) || 0), 0) || Number(c.quantity) || 0;
+      return sum + qty;
+    }, 0);
+
+    if (totalPieces > 0) {
+      const confirmed = window.confirm(
+        `⚠️ ADVERTENCIA: La Fila ${targetRowIndex + 1} contiene ${totalPieces} pieza(s) de mercancía asignada.\n\n¿Estás seguro de que deseas ELIMINAR LA FILA COMPLETA del rack? Los artículos serán retirados del rack.`
+      );
+      if (!confirmed) return;
+    }
+
+    useStore.getState().pushHistorySnapshot();
+
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const remainingCells = currentCells.filter((c: any) => c.row !== targetRowIndex);
+    remainingCells.forEach((c: any) => {
+      if (c.row > targetRowIndex) {
+        c.row = c.row - 1;
+      }
+    });
+
+    const newRows = Math.max(1, (rack.rows || 1) - 1);
+    updateRackProperties(rack.id, { rows: newRows, cells: remainingCells });
+
+    if (selectedCell) {
+      if (selectedCell.row === targetRowIndex) {
+        setSelectedCell(null);
+      } else if (selectedCell.row > targetRowIndex) {
+        setSelectedCell(prev => prev ? { ...prev, row: prev.row - 1 } : null);
+      }
+    }
+
+    showToastNotification(`🗑️ Fila ${targetRowIndex + 1} eliminada del rack.`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
+  };
+
+  const handleDeleteCol = (targetColIndex: number) => {
+    if (!rack || isVentas) return;
+    if ((rack.cols || 1) <= 1) {
+      showToastNotification('⚠️ El rack debe tener al menos 1 columna.');
+      return;
+    }
+
+    const colCells = (rack.cells || []).filter((c: any) => c.col === targetColIndex && !c.disabled);
+    const totalPieces = colCells.reduce((sum: number, c: any) => {
+      const qty = c.items?.reduce((s: number, it: any) => s + (Number(it.quantity) || 0), 0) || Number(c.quantity) || 0;
+      return sum + qty;
+    }, 0);
+
+    if (totalPieces > 0) {
+      const confirmed = window.confirm(
+        `⚠️ ADVERTENCIA: La Columna ${targetColIndex + 1} contiene ${totalPieces} pieza(s) de mercancía asignada.\n\n¿Estás seguro de que deseas ELIMINAR LA COLUMNA COMPLETA del rack? Los artículos serán retirados del rack.`
+      );
+      if (!confirmed) return;
+    }
+
+    useStore.getState().pushHistorySnapshot();
+
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const remainingCells = currentCells.filter((c: any) => c.col !== targetColIndex);
+    remainingCells.forEach((c: any) => {
+      if (c.col > targetColIndex) {
+        c.col = c.col - 1;
+      }
+    });
+
+    const newCols = Math.max(1, (rack.cols || 1) - 1);
+    updateRackProperties(rack.id, { cols: newCols, cells: remainingCells });
+
+    if (selectedCell) {
+      if (selectedCell.col === targetColIndex) {
+        setSelectedCell(null);
+      } else if (selectedCell.col > targetColIndex) {
+        setSelectedCell(prev => prev ? { ...prev, col: prev.col - 1 } : null);
+      }
+    }
+
+    showToastNotification(`🗑️ Columna ${targetColIndex + 1} eliminada del rack.`);
+    useStore.getState().saveToCloud();
+    if (navigator.vibrate) navigator.vibrate([30]);
   };
 
   const handleOpenBoxModalForCell = (_boxName?: string) => {
@@ -1692,10 +2091,14 @@ export const RackFrontalView: React.FC = () => {
     const cell = currentCells.find((c: any) => c.row === row && c.col === col);
     if (!cell || !cell.items) return;
 
+    const numSubs = cell.subdivisions && cell.subdivisions > 1 ? cell.subdivisions : 2;
+
     cell.items = cell.items.map((i: any) => {
       if (i.id === itemId) {
-        const nextSlot = i.subSlot === 'B' ? 'A' : 'B';
-        return { ...i, subSlot: nextSlot };
+        const curNorm = parseSubSlot(i.subSlot);
+        const nextIndex = (curNorm.index + 1) % numSubs;
+        const nextKey = String(nextIndex + 1);
+        return { ...i, subSlot: nextKey };
       }
       return i;
     });
@@ -1707,7 +2110,38 @@ export const RackFrontalView: React.FC = () => {
       items: cell.items,
       activeSubSlot: selectedCell?.activeSubSlot
     });
-    showToastNotification(`Artículo movido de sub-celda.`);
+    useStore.getState().saveToCloud();
+    showToastNotification(`Artículo movido de sub-división.`);
+  };
+
+  const handleMoveItemSubSlot = (
+    itemId: string,
+    targetSubSlotKey: string,
+    row: number = selectedCell?.row ?? 0,
+    col: number = selectedCell?.col ?? 0
+  ) => {
+    if (!rack || isVentas) return;
+    const currentCells = JSON.parse(JSON.stringify(rack.cells || []));
+    const cell = currentCells.find((c: any) => c.row === row && c.col === col);
+    if (!cell || !cell.items) return;
+
+    cell.items = cell.items.map((i: any) => {
+      if (i.id === itemId) {
+        return { ...i, subSlot: targetSubSlotKey };
+      }
+      return i;
+    });
+
+    updateCellItems(rack.id, row, col, cell.items);
+    setSelectedCell({
+      row,
+      col,
+      items: cell.items,
+      activeSubSlot: selectedCell?.activeSubSlot
+    });
+    useStore.getState().saveToCloud();
+    const targetNorm = parseSubSlot(targetSubSlotKey);
+    showToastNotification(`Artículo movido a División ${targetNorm.letter} (#${targetNorm.key}).`);
   };
 
   const renderSlotContent = (
@@ -1826,31 +2260,56 @@ export const RackFrontalView: React.FC = () => {
                     </div>
                     {/* Artículos de esta caja en fila vertical */}
                     <div className="flex flex-col gap-0.5 max-h-20 md:max-h-28 overflow-y-auto no-scrollbar w-full flex-1">
-                      {bg.items.map(bi => {
-                        const isTargetItem = isTarget(bi.articleId);
-                        const biPhoto = articlePhotoMap.get(bi.articleId?.trim().toUpperCase());
-                        return (
-                          <div 
-                            key={bi.id} 
-                            className={`text-[7px] md:text-[8px] font-black px-1 py-0.5 rounded border shadow-2xs flex items-center justify-between gap-1 w-full ${
-                              isTargetItem
-                                ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500 font-black'
-                                : 'bg-white/95 border-amber-200/90 text-slate-800'
-                            }`}
-                            title={`${bi.articleId}: ${bi.quantity} pz`}
-                          >
-                            <div className="flex items-center gap-1 truncate min-w-0">
-                              {biPhoto && (
-                                <img src={biPhoto} alt="" className="w-5 h-5 md:w-6 md:h-6 rounded object-cover shrink-0 border border-amber-300/80 shadow-2xs" loading="lazy" />
+                      {bg.items.length === 1 ? (
+                        (() => {
+                          const bi = bg.items[0];
+                          const isTargetItem = isTarget(bi.articleId);
+                          const biPhoto = articlePhotoMap.get(bi.articleId?.trim().toUpperCase());
+                          return (
+                            <div className="flex flex-col items-center justify-center my-auto p-1 text-center w-full">
+                              {biPhoto ? (
+                                <img src={biPhoto} alt="" className="w-9 h-9 md:w-11 md:h-11 rounded-md object-cover border border-amber-300 shadow-2xs shrink-0" loading="lazy" />
+                              ) : (
+                                <Package size={16} className="text-amber-600" />
                               )}
-                              <span className="truncate mr-0.5 font-mono">{bi.articleId}</span>
+                              <span className={`text-[7.5px] md:text-[8.5px] font-mono font-black truncate max-w-full mt-0.5 ${
+                                isTargetItem ? 'bg-amber-300 text-slate-950 px-1 rounded font-black' : 'text-slate-900'
+                              }`}>
+                                {bi.articleId}
+                              </span>
+                              <span className="text-[6.5px] md:text-[7.5px] text-amber-900 font-bold bg-amber-200/80 px-1 rounded mt-0.5">
+                                {bi.quantity} pz
+                              </span>
                             </div>
-                            <span className="text-slate-600 font-bold shrink-0 text-[6.5px] md:text-[7px] bg-amber-50 px-0.5 py-0.1 rounded border border-amber-200/60">
-                              {bi.quantity}
-                            </span>
-                          </div>
-                        );
-                      })}
+                          );
+                        })()
+                      ) : (
+                        bg.items.map(bi => {
+                          const isTargetItem = isTarget(bi.articleId);
+                          const biPhoto = articlePhotoMap.get(bi.articleId?.trim().toUpperCase());
+                          return (
+                            <div 
+                              key={bi.id} 
+                              className={`text-[7px] md:text-[8px] font-black px-1 py-0.5 rounded border shadow-2xs flex items-center justify-between gap-1 w-full ${
+                                isTargetItem
+                                  ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500 font-black'
+                                  : 'bg-white/95 border-amber-200/90 text-slate-800'
+                              }`}
+                              title={`${bi.articleId}: ${bi.quantity} pz`}
+                            >
+                              <div className="flex items-center gap-1.5 truncate min-w-0">
+                                {biPhoto && (
+                                  <img src={biPhoto} alt="" className="w-6 h-6 md:w-7 md:h-7 rounded object-cover shrink-0 border border-amber-300/80 shadow-2xs" loading="lazy" />
+                                )}
+                                <span className="truncate mr-0.5 font-mono">{bi.articleId}</span>
+                              </div>
+                              <span className="text-slate-600 font-bold shrink-0 text-[6.5px] md:text-[7px] bg-amber-50 px-0.5 py-0.1 rounded border border-amber-200/60">
+                                {bi.quantity}
+                              </span>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 );
@@ -1874,11 +2333,13 @@ export const RackFrontalView: React.FC = () => {
                   const lit = looseItems[0];
                   const litPhoto = articlePhotoMap.get(lit.articleId?.trim().toUpperCase());
                   return (
-                    <div className="flex items-center justify-center gap-1.5 my-auto overflow-hidden flex-1">
-                      {litPhoto && (
-                        <img src={litPhoto} alt="" className="w-8 h-8 md:w-10 md:h-10 rounded-md object-cover border border-slate-300 shadow-2xs shrink-0" loading="lazy" />
+                    <div className="flex flex-col items-center justify-center gap-0.5 my-auto overflow-hidden flex-1 py-0.5 text-center">
+                      {litPhoto ? (
+                        <img src={litPhoto} alt="" className="w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover border border-slate-300 shadow-2xs shrink-0" loading="lazy" />
+                      ) : (
+                        <Package size={18} className="text-slate-400" />
                       )}
-                      <div className="flex flex-col items-start min-w-0 justify-center">
+                      <div className="flex flex-col items-center min-w-0 justify-center w-full">
                         <span className={`text-[8px] md:text-[9.5px] font-mono font-black truncate max-w-full ${
                           isTarget(lit.articleId) ? 'bg-amber-300 px-1 rounded ring-1 ring-amber-500 font-black' : 'text-slate-900'
                         }`}>
@@ -1906,9 +2367,9 @@ export const RackFrontalView: React.FC = () => {
                         }`}
                         title={`${lit.articleId}: ${lit.quantity} pz`}
                       >
-                        <div className="flex items-center gap-1 truncate min-w-0">
+                        <div className="flex items-center gap-1.5 truncate min-w-0">
                           {litPhoto && (
-                            <img src={litPhoto} alt="" className="w-4 h-4 md:w-5 md:h-5 rounded object-cover shrink-0 border border-slate-200 shadow-2xs" loading="lazy" />
+                            <img src={litPhoto} alt="" className="w-6 h-6 md:w-7 md:h-7 rounded object-cover shrink-0 border border-slate-200 shadow-2xs" loading="lazy" />
                           )}
                           <span className="truncate mr-0.5 font-mono">{lit.articleId}</span>
                         </div>
@@ -1949,31 +2410,56 @@ export const RackFrontalView: React.FC = () => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-0.5 max-h-24 md:max-h-36 overflow-y-auto no-scrollbar w-full flex-1">
-                    {bg.items.map(bi => {
-                      const isTargetItem = isTarget(bi.articleId);
-                      const biPhoto = articlePhotoMap.get(bi.articleId?.trim().toUpperCase());
-                      return (
-                        <div 
-                          key={bi.id} 
-                          className={`text-[7.5px] md:text-[8.5px] font-black px-1 py-0.5 rounded border shadow-2xs flex items-center justify-between gap-1 w-full ${
-                            isTargetItem
-                              ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500 font-black'
-                              : 'bg-white/95 border-amber-200/90 text-slate-800'
-                          }`}
-                          title={`${bi.articleId}: ${bi.quantity} pz`}
-                        >
-                          <div className="flex items-center gap-1.5 truncate min-w-0">
-                            {biPhoto && (
-                              <img src={biPhoto} alt="" className="w-7 h-7 md:w-8 md:h-8 rounded-md object-cover shrink-0 border border-amber-300/80 shadow-2xs" loading="lazy" />
+                    {bg.items.length === 1 ? (
+                      (() => {
+                        const bi = bg.items[0];
+                        const isTargetItem = isTarget(bi.articleId);
+                        const biPhoto = articlePhotoMap.get(bi.articleId?.trim().toUpperCase());
+                        return (
+                          <div className="flex flex-col items-center justify-center my-auto p-1 text-center w-full">
+                            {biPhoto ? (
+                              <img src={biPhoto} alt="" className="w-12 h-12 md:w-16 md:h-16 rounded-lg object-cover border border-amber-300 shadow-2xs shrink-0" loading="lazy" />
+                            ) : (
+                              <Package size={22} className="text-amber-600" />
                             )}
-                            <span className="truncate mr-0.5 font-mono">{bi.articleId}</span>
+                            <span className={`text-[8px] md:text-[9.5px] font-mono font-black truncate max-w-full mt-1 ${
+                              isTargetItem ? 'bg-amber-300 text-slate-950 px-1 rounded font-black' : 'text-slate-900'
+                            }`}>
+                              {bi.articleId}
+                            </span>
+                            <span className="text-[7px] md:text-[8px] text-amber-900 font-bold bg-amber-200/80 px-1.5 rounded mt-0.5">
+                              {bi.quantity} pz
+                            </span>
                           </div>
-                          <span className="text-slate-600 font-bold shrink-0 text-[7px] md:text-[7.5px] bg-amber-50 px-0.5 py-0.1 rounded border border-amber-200/60">
-                            {bi.quantity}
-                          </span>
-                        </div>
-                      );
-                    })}
+                        );
+                      })()
+                    ) : (
+                      bg.items.map(bi => {
+                        const isTargetItem = isTarget(bi.articleId);
+                        const biPhoto = articlePhotoMap.get(bi.articleId?.trim().toUpperCase());
+                        return (
+                          <div 
+                            key={bi.id} 
+                            className={`text-[7.5px] md:text-[8.5px] font-black px-1 py-0.5 rounded border shadow-2xs flex items-center justify-between gap-1 w-full ${
+                              isTargetItem
+                                ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500 font-black'
+                                : 'bg-white/95 border-amber-200/90 text-slate-800'
+                            }`}
+                            title={`${bi.articleId}: ${bi.quantity} pz`}
+                          >
+                            <div className="flex items-center gap-1.5 truncate min-w-0">
+                              {biPhoto && (
+                                <img src={biPhoto} alt="" className="w-8 h-8 md:w-9 md:h-9 rounded-md object-cover shrink-0 border border-amber-300/80 shadow-2xs" loading="lazy" />
+                              )}
+                              <span className="truncate mr-0.5 font-mono">{bi.articleId}</span>
+                            </div>
+                            <span className="text-slate-600 font-bold shrink-0 text-[7px] md:text-[7.5px] bg-amber-50 px-0.5 py-0.1 rounded border border-amber-200/60">
+                              {bi.quantity}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               );
@@ -1988,36 +2474,38 @@ export const RackFrontalView: React.FC = () => {
       const it = items[0];
       const photoUrl = articlePhotoMap.get(it.articleId?.trim().toUpperCase());
       const imgSizeClass = isSubSlot
-        ? (density === 'compact' ? 'w-5 h-5 rounded-xs' : 'w-8 h-8 md:w-10 md:h-10 rounded-md')
+        ? (density === 'compact' ? 'w-6 h-6 rounded-xs' : density === 'expanded' ? 'w-18 h-18 md:w-22 md:h-22 rounded-xl shadow-sm' : 'w-11 h-11 md:w-13 md:h-13 rounded-lg shadow-2xs')
         : (density === 'compact'
-            ? 'w-7 h-7 rounded-sm'
+            ? 'w-7 h-7 sm:w-8 sm:h-8 rounded-sm'
             : density === 'expanded'
-              ? 'w-20 h-20 md:w-24 md:h-24 rounded-2xl shadow-md'
-              : 'w-12 h-12 sm:w-14 sm:h-14 md:w-16 md:h-16 lg:w-20 lg:h-20 rounded-xl shadow-xs');
+              ? 'w-24 h-24 md:w-28 md:h-28 lg:w-32 lg:h-32 rounded-2xl shadow-md'
+              : 'w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 rounded-xl shadow-xs');
 
       return (
-        <div className="my-auto text-center px-1 truncate w-full pointer-events-none flex flex-col items-center justify-center min-w-0 overflow-hidden">
-          <div className="flex items-center justify-center gap-1.5 md:gap-2.5 w-full min-w-0 overflow-hidden">
+        <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none flex flex-col items-center justify-center min-w-0 overflow-hidden">
+          <div className="flex flex-col items-center justify-center w-full min-w-0 overflow-hidden py-0.5">
             {photoUrl && (
-              <img 
-                src={photoUrl} 
-                alt="" 
-                className={`${imgSizeClass} object-cover border border-slate-300/90 shadow-xs shrink-0`} 
-                loading="lazy"
-              />
+              <div className="relative flex items-center justify-center shrink-0 mb-0.5">
+                <img 
+                  src={photoUrl} 
+                  alt="" 
+                  className={`${imgSizeClass} object-cover border border-slate-300/90 shadow-xs shrink-0 transition-transform`} 
+                  loading="lazy"
+                />
+              </div>
             )}
-            <div className={`flex flex-col ${photoUrl ? 'items-start text-left' : 'items-center text-center'} min-w-0 justify-center`}>
-              <span className={`text-[9.5px] sm:text-xs md:text-sm lg:text-base font-mono font-black truncate max-w-full leading-tight text-slate-900 ${
+            <div className="flex flex-col items-center text-center min-w-0 justify-center w-full">
+              <span className={`text-[8.5px] sm:text-[9.5px] md:text-xs lg:text-sm font-mono font-black truncate max-w-full leading-tight text-slate-900 ${
                 isTarget(it.articleId) ? 'bg-amber-300 px-1 rounded ring-1 ring-amber-500 font-black' : ''
               }`}>
                 {it.articleId}
               </span>
               {it.quantity === 0 ? (
-                <span className="text-[8px] md:text-[9.5px] text-amber-800 font-extrabold bg-amber-100/90 border border-amber-300 px-1.5 py-0.2 rounded-md mt-0.5 shrink-0 shadow-2xs">
+                <span className="text-[7px] md:text-[8px] text-amber-800 font-extrabold bg-amber-100/90 border border-amber-300 px-1 py-0.1 rounded mt-0.5 shrink-0 shadow-2xs">
                   0 pzs
                 </span>
               ) : it.quantity > 1 ? (
-                <span className="text-[8px] md:text-[9.5px] text-slate-600 font-bold bg-white/80 border border-slate-200/80 px-1.5 py-0.2 rounded-md mt-0.5 shrink-0">
+                <span className="text-[7px] md:text-[8px] text-slate-600 font-bold bg-white/80 border border-slate-200/80 px-1.5 py-0.1 rounded mt-0.5 shrink-0">
                   {it.quantity} pzs
                 </span>
               ) : null}
@@ -2028,31 +2516,145 @@ export const RackFrontalView: React.FC = () => {
     }
 
     const text = items.length > 1 ? `+${items.length} art.` : 'Vacío';
+    const maxItemsToShow = density === 'compact' ? 3 : density === 'expanded' ? 6 : 4;
+    const multiImgSize = density === 'compact' 
+      ? 'w-5 h-5 rounded-xs' 
+      : density === 'expanded' 
+        ? 'w-12 h-12 md:w-14 md:h-14 rounded-lg' 
+        : 'w-8 h-8 md:w-9 md:h-9 rounded-md';
+
     return (
-      <div className="my-auto text-center px-0.5 truncate w-full pointer-events-none min-w-0 overflow-hidden">
-        <div className={`text-[9px] md:text-xs font-extrabold truncate w-full leading-tight text-slate-900`}>
+      <div className="my-auto text-center px-0.5 w-full pointer-events-none min-w-0 overflow-hidden flex flex-col items-center justify-center">
+        <div className="text-[8px] md:text-[9.5px] font-black text-slate-700 leading-none mb-1">
           {text}
         </div>
         {items.length > 1 && (
-          <div className="flex flex-wrap justify-center gap-0.5 mt-0.5 max-h-6 overflow-hidden">
-            {items.slice(0, 3).map((it, idx) => {
+          <div className="flex flex-wrap items-end justify-center gap-1 w-full overflow-hidden">
+            {items.slice(0, maxItemsToShow).map((it, idx) => {
               const itPhoto = articlePhotoMap.get(it.articleId?.trim().toUpperCase());
               return (
-                <span key={idx} className={`text-[7px] md:text-[8.5px] px-0.5 py-0.2 rounded border font-mono font-bold truncate max-w-full flex items-center gap-0.5 ${
-                  isTarget(it.articleId) ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500' : 'bg-white/80 border-slate-200 text-slate-700'
-                }`}>
-                  {itPhoto && (
-                    <img src={itPhoto} alt="" className="w-5 h-5 md:w-6 md:h-6 rounded-xs object-cover shrink-0 border border-slate-300/60" loading="lazy" />
+                <div 
+                  key={idx} 
+                  className={`flex flex-col items-center justify-center p-0.5 rounded-md border shadow-2xs transition-transform ${
+                    isTarget(it.articleId)
+                      ? 'bg-amber-300 text-slate-950 border-amber-600 ring-1 ring-amber-500 font-black'
+                      : 'bg-white/95 border-slate-200 text-slate-800'
+                  }`}
+                  style={{ maxWidth: density === 'compact' ? '48px' : density === 'expanded' ? '85px' : '65px' }}
+                >
+                  {itPhoto ? (
+                    <img 
+                      src={itPhoto} 
+                      alt="" 
+                      className={`${multiImgSize} object-cover border border-slate-300/80 shadow-2xs shrink-0 rounded`} 
+                      loading="lazy" 
+                    />
+                  ) : (
+                    <div className={`${multiImgSize} bg-slate-100 border border-slate-200 rounded flex items-center justify-center text-slate-400`}>
+                      <Package size={density === 'compact' ? 10 : 14} />
+                    </div>
                   )}
-                  <span className="truncate">{it.articleId}</span>
-                </span>
+                  <span className="font-mono text-[7px] md:text-[8px] font-black truncate max-w-full text-center leading-none mt-0.5 px-0.5">
+                    {it.articleId}
+                  </span>
+                  {it.quantity > 0 && (
+                    <span className="text-[6px] md:text-[7px] text-slate-500 font-bold leading-none mt-0.2">
+                      {it.quantity} pz
+                    </span>
+                  )}
+                </div>
               );
             })}
-            {items.length > 3 && (
-              <span className="text-[7px] text-slate-500 font-bold">+{items.length - 3}</span>
+            {items.length > maxItemsToShow && (
+              <span className="text-[7px] md:text-[8px] text-slate-500 font-extrabold bg-slate-100 border border-slate-300 rounded px-1 py-0.5 shrink-0 self-center">
+                +{items.length - maxItemsToShow}
+              </span>
             )}
           </div>
         )}
+      </div>
+    );
+  };
+
+  const renderCellLayoutNode = (
+    node: CellLayoutNode,
+    items: CellItem[],
+    rIndex: number,
+    cIndex: number
+  ): React.ReactNode => {
+    if (node.type === 'slot') {
+      const slotId = node.id;
+      const slotName = node.name || node.id;
+      const isSlotActive = selectedCell?.row === rIndex && selectedCell?.col === cIndex && (
+        selectedCell?.activeSubSlot === 'ALL' ||
+        matchesSubSlot(selectedCell?.activeSubSlot, slotId)
+      );
+
+      const slotItems = items.filter((i: any) => matchesSubSlot(i.subSlot, slotId));
+      const slotTotalQty = slotItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
+
+      return (
+        <div
+          key={slotId}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelectedCell({ row: rIndex, col: cIndex, items, activeSubSlot: slotId });
+            setEditingItem(null);
+          }}
+          className={`min-h-0 min-w-0 flex-1 flex flex-col justify-between p-0.5 md:p-1 transition-all cursor-pointer overflow-hidden ${
+            isSlotActive
+              ? 'bg-indigo-100/95 ring-2 ring-indigo-500 z-10'
+              : 'hover:bg-indigo-50/70'
+          }`}
+        >
+          <div className="flex items-center justify-between text-[7px] md:text-[8.5px] font-mono font-black text-slate-800 leading-none shrink-0 w-full overflow-hidden">
+            <span className="bg-white/90 px-0.5 py-0.2 rounded border border-slate-300 truncate" title={`${slotName}`}>
+              {slotName}
+            </span>
+            <span className="text-[6px] md:text-[7.5px] bg-indigo-200 text-indigo-900 px-0.5 rounded font-extrabold shrink-0">
+              {slotTotalQty > 0 ? `${slotTotalQty} pz` : '0'}
+            </span>
+          </div>
+          <div className="flex-1 w-full flex items-center justify-center min-w-0 overflow-hidden my-auto pointer-events-none">
+            {renderSlotContent(slotItems, rowDensity, targetInspectionArticleId, true)}
+          </div>
+          <div className="flex items-center justify-between text-[6.5px] md:text-[8px] text-slate-600 font-bold leading-none shrink-0 w-full overflow-hidden">
+            <span className="bg-white/70 px-0.5 rounded truncate">
+              {slotItems.length} art.
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    const isHorizontal = node.direction === 'horizontal';
+    const children = node.children || [];
+    const ratios = node.ratio || children.map(() => Math.round(100 / Math.max(1, children.length)));
+
+    return (
+      <div
+        key={node.id}
+        className={`flex h-full w-full overflow-hidden ${
+          isHorizontal
+            ? 'flex-col divide-y-2 divide-dashed divide-indigo-400'
+            : 'flex-row divide-x-2 divide-dashed divide-indigo-400'
+        }`}
+      >
+        {children.map((child, idx) => {
+          const r = ratios[idx] || (100 / Math.max(1, children.length));
+          const basisStyle = isHorizontal
+            ? { height: `${r}%`, flexBasis: `${r}%`, minHeight: 0 }
+            : { width: `${r}%`, flexBasis: `${r}%`, minWidth: 0 };
+          return (
+            <div
+              key={child.id || idx}
+              style={basisStyle}
+              className="flex-1 min-w-0 min-h-0 flex overflow-hidden"
+            >
+              {renderCellLayoutNode(child, items, rIndex, cIndex)}
+            </div>
+          );
+        })}
       </div>
     );
   };
@@ -2457,10 +3059,55 @@ export const RackFrontalView: React.FC = () => {
         {...rackContentProps}
       >
         {/* Header */}
-        <div className="p-3 md:p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl gap-2 flex-wrap shrink-0">
-          <div className="min-w-0">
+        <div className="p-3 md:p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl gap-2 flex-wrap shrink-0 relative">
+          {/* Controles de Esquina en Modo Móvil: Zoom y Cerrar */}
+          <div className="md:hidden absolute top-2 right-2 z-30 flex items-center gap-1.5">
+            {/* Zoom Controls Móvil */}
+            <div className="flex items-center bg-white/95 backdrop-blur-xs shadow-md border border-slate-300 rounded-xl p-0.5">
+              <button
+                type="button"
+                onClick={() => setGridZoom(z => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+                className="p-1.5 rounded-lg hover:bg-slate-100 active:bg-slate-200 text-slate-700 active:scale-95 transition-all"
+                title="Alejar (Zoom Out)"
+              >
+                <ZoomOut size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGridZoom(1.0)}
+                className="px-1 text-[11px] font-mono font-black text-slate-800 active:scale-95"
+                title="Restablecer 100%"
+              >
+                {Math.round(gridZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setGridZoom(z => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+                className="p-1.5 rounded-lg hover:bg-slate-100 active:bg-slate-200 text-slate-700 active:scale-95 transition-all"
+                title="Acercar (Zoom In)"
+              >
+                <ZoomIn size={15} />
+              </button>
+            </div>
+
+            {/* Botón Cerrar Móvil */}
+            <button 
+              type="button"
+              onClick={() => {
+                setActiveRack(null);
+                clearTargetInspection();
+              }}
+              className="p-2 bg-slate-800 text-white hover:bg-slate-900 active:scale-95 rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center border border-slate-700"
+              title="Cerrar vista frontal"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div className="min-w-0 pr-36 md:pr-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg md:text-xl font-bold text-slate-800 truncate">Vista Frontal: {rack.name}</h2>
+
               <button
                 type="button"
                 onClick={() => {
@@ -2555,7 +3202,112 @@ export const RackFrontalView: React.FC = () => {
               {branch?.name} &gt; {foundRoom?.name} &gt; {rack.width}x{rack.height}x{rack.depth} cm
             </p>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {/* Toggle Sincronización en Vivo / Modo Seguro */}
+            {!isVentas && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextState = !isRealtimePaused;
+                  setRealtimePaused(nextState);
+                  showToastNotification(
+                    nextState
+                      ? '🔒 Modo Seguro activado: Sincronización en vivo pausada para evitar interferencias.'
+                      : '⚡ Sincronización en vivo activada (WebSocket).'
+                  );
+                }}
+                className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                  isRealtimePaused
+                    ? 'bg-amber-100 text-amber-900 border-amber-300 ring-2 ring-amber-300'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                }`}
+                title={
+                  isRealtimePaused
+                    ? 'Modo Seguro activado: Pausado para proteger tus ediciones. Clic para reactivar tiempo real.'
+                    : 'Tiempo real activo: Recibiendo deltas por WebSocket. Clic para pausar.'
+                }
+              >
+                {isRealtimePaused ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                    <span className="hidden sm:inline">Modo Seguro</span>
+                    <span className="text-[10px] bg-amber-200/90 text-amber-900 px-1 rounded font-black">Pausado</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                    <span className="hidden sm:inline">Sync en Vivo</span>
+                    <span className="text-[10px] bg-emerald-200/90 text-emerald-900 px-1 rounded font-black">Activo</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {/* Botón Guardar en la Nube con indicador de estado claro */}
+            {!isVentas && (
+              <button
+                type="button"
+                onClick={() => {
+                  saveToCloud().then(res => {
+                    if (res?.success) {
+                      showToastNotification('💾 Cambios guardados en la nube con éxito.');
+                    } else {
+                      showToastNotification(`❌ Error al guardar: ${res?.error || 'Verifica conexión'}`);
+                    }
+                  });
+                }}
+                disabled={syncStatus === 'saving'}
+                className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                  syncStatus === 'saving'
+                    ? 'bg-blue-50 text-blue-800 border-blue-300 cursor-wait'
+                    : hasPendingLocalChanges
+                    ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 animate-pulse ring-2 ring-amber-300'
+                    : syncStatus === 'error'
+                    ? 'bg-red-500 hover:bg-red-600 text-white border-red-600'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                }`}
+                title="Guardar cambios actuales en PostgreSQL y la nube (Ctrl + S)"
+              >
+                {syncStatus === 'saving' ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin text-blue-600" />
+                    <span className="hidden sm:inline">Guardando...</span>
+                  </>
+                ) : hasPendingLocalChanges ? (
+                  <>
+                    <Save size={14} />
+                    <span>Guardar</span>
+                    <span className="text-[9px] bg-amber-700/60 text-white px-1 rounded font-black">!</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={14} className="text-emerald-600" />
+                    <span className="hidden sm:inline text-emerald-800">Guardado</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {/* Controles Deshacer (Undo) / Rehacer (Redo) */}
+            <UndoRedoControls variant="header" size="sm" showLabels={true} />
+
+            {/* Botón Recargar de la nube */}
+            <button
+              type="button"
+              onClick={() => {
+                if (hasPendingLocalChanges && !confirm('Tienes cambios sin guardar. ¿Deseas descartarlos y recargar de la nube?')) {
+                  return;
+                }
+                loadFromCloud({ force: true }).then(() => {
+                  showToastNotification('🔄 Datos recargados desde la nube.');
+                });
+              }}
+              className="p-1.5 hover:bg-slate-200 active:scale-95 rounded-xl text-slate-500 hover:text-slate-800 transition-colors cursor-pointer border border-slate-200 bg-white"
+              title="Recargar estantería desde la base de datos remota"
+            >
+              <RotateCcw size={15} />
+            </button>
+
             {/* Botón para alternar Mini-mapa 2D de la bodega */}
             <button
               type="button"
@@ -2585,13 +3337,14 @@ export const RackFrontalView: React.FC = () => {
                 setActiveRack(null);
                 clearTargetInspection();
               }}
-              className="p-2 hover:bg-slate-200 active:scale-95 rounded-full text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+              className="hidden md:flex p-2 hover:bg-slate-200 active:scale-95 rounded-full text-slate-500 hover:text-slate-800 transition-colors cursor-pointer items-center justify-center"
               title="Cerrar vista frontal"
             >
               <X size={22} />
             </button>
           </div>
         </div>
+
 
         {/* Visible Rack Note Banner if exists */}
         {rack.notes && (
@@ -2773,6 +3526,30 @@ export const RackFrontalView: React.FC = () => {
                         >
                           <Plus size={12} className="text-indigo-600 stroke-[3]" />
                           <span>Col</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rIdx = selectedCell ? selectedCell.row : (rack.rows - 1);
+                            handleDeleteRow(rIdx);
+                          }}
+                          className="text-[11px] font-bold px-2 py-1 bg-white hover:bg-rose-50 active:scale-95 text-rose-700 rounded-lg border border-rose-300 shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                          title={selectedCell ? `🗑️ Borrar Fila ${selectedCell.row + 1} seleccionada` : `🗑️ Quitar última fila (Fila ${rack.rows})`}
+                        >
+                          <Trash2 size={12} className="text-rose-600" />
+                          <span>- Fila{selectedCell ? ` ${selectedCell.row + 1}` : ''}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cIdx = selectedCell ? selectedCell.col : (rack.cols - 1);
+                            handleDeleteCol(cIdx);
+                          }}
+                          className="text-[11px] font-bold px-2 py-1 bg-white hover:bg-rose-50 active:scale-95 text-rose-700 rounded-lg border border-rose-300 shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                          title={selectedCell ? `🗑️ Borrar Columna ${selectedCell.col + 1} seleccionada` : `🗑️ Quitar última columna (Columna ${rack.cols})`}
+                        >
+                          <Trash2 size={12} className="text-rose-600" />
+                          <span>- Col{selectedCell ? ` ${selectedCell.col + 1}` : ''}</span>
                         </button>
                       </div>
                     )}
@@ -2998,7 +3775,56 @@ export const RackFrontalView: React.FC = () => {
               )}
 
               {/* Rack Body Grid */}
-              <div className="w-full flex items-start justify-center">
+              <div className="w-full flex items-start justify-center gap-2">
+                {/* Indicadores de Fila a la izquierda con botón para borrar la fila */}
+                <div 
+                  className="hidden sm:grid py-2 md:py-4 select-none shrink-0"
+                  style={{ 
+                    gridTemplateRows: `repeat(${rack.rows}, minmax(${
+                      Math.round((rowDensity === 'compact' ? 40 : rowDensity === 'expanded' ? 150 : 82) * gridZoom)
+                    }px, 1fr))`,
+                    gap: rowDensity === 'compact' ? '0.375rem' : rowDensity === 'expanded' ? '0.75rem' : '0.5rem'
+                  }}
+                >
+                  {Array.from({ length: rack.rows }).map((_, rIndex) => {
+                    const isSelected = selectedCell?.row === rIndex;
+                    const rowCells = (rack.cells || []).filter((c: any) => c.row === rIndex);
+                    const isAllDisabled = rowCells.length > 0 && rowCells.every((c: any) => c.disabled);
+                    return (
+                      <div 
+                        key={`row-indicator-${rIndex}`}
+                        className={`flex items-center justify-end gap-1 px-1.5 rounded-lg border transition-all group relative ${
+                          isSelected
+                            ? 'bg-blue-100 border-blue-400 shadow-2xs'
+                            : isAllDisabled
+                            ? 'bg-orange-100 border-orange-300'
+                            : 'bg-slate-100 hover:bg-slate-200 border-slate-300'
+                        }`}
+                        title={`Fila ${rIndex + 1}${isAllDisabled ? ' (Eliminada)' : ''}`}
+                      >
+                        <span className={`text-[10px] font-black font-mono ${
+                          isSelected ? 'text-blue-800' : isAllDisabled ? 'text-orange-800 line-through' : 'text-slate-600'
+                        }`}>
+                          F{rIndex + 1}
+                        </span>
+                        {!isVentas && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteRow(rIndex);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-1 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white rounded shadow-sm transition-all cursor-pointer"
+                            title={`🗑️ Borrar Fila ${rIndex + 1} completa`}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
                 {/* Grid */}
                 <div 
                   className={`grid p-2 md:p-4 bg-orange-600 rounded-lg shadow-lg border-4 md:border-8 border-orange-700 relative flex-1 overflow-x-auto ${
@@ -3027,7 +3853,7 @@ export const RackFrontalView: React.FC = () => {
                       const isHovered = hoveredCell?.row === rIndex && hoveredCell?.col === cIndex && !reorderMode && !isVentas;
                       return (
                         <div 
-                          key={`${rack?.id}-r${rIndex}-c${cIndex}`} 
+                          key={`${rack?.id}-${rIndex}-${cIndex}`} 
                           data-cell-row={rIndex}
                           data-cell-col={cIndex}
                           style={{ 
@@ -3201,7 +4027,7 @@ export const RackFrontalView: React.FC = () => {
                        }
                     }
                     
-                    const cellId = `${rack?.id}-r${rIndex}-c${cIndex}`;
+                    const cellId = `${rack?.id}-${rIndex}-${cIndex}`;
                     const isSource = draggedCell?.row === rIndex && draggedCell?.col === cIndex;
                     const isTarget = dropTarget?.row === rIndex && dropTarget?.col === cIndex && !isSource;
                     const isSelectedForMove = reorderSourceCell?.row === rIndex && reorderSourceCell?.col === cIndex;
@@ -3296,7 +4122,7 @@ export const RackFrontalView: React.FC = () => {
                             time: Date.now()
                           };
 
-                          if (cellItems.length > 0) {
+                          if (reorderMode && cellItems.length > 0) {
                             if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
                             holdTimerRef.current = setTimeout(() => {
                               if (pointerStartRef.current) {
@@ -3305,8 +4131,63 @@ export const RackFrontalView: React.FC = () => {
                             }, 350);
                           }
                         }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (isVentas) return;
+                          let existingItems = cell?.items || [];
+                          if (existingItems.length === 0 && cell?.articleId) {
+                            existingItems = [{ id: Date.now().toString(), articleId: cell.articleId, quantity: cell.quantity || 0 }];
+                          }
+                          const isDivided = Boolean(
+                            (cell?.subdivisions && cell.subdivisions > 1) ||
+                            (cell?.splitType && cell.splitType !== 'none') ||
+                            cell?.layoutTree
+                          );
+                          setSelectedCell({
+                            row: rIndex,
+                            col: cIndex,
+                            items: [...existingItems],
+                            activeSubSlot: isDivided ? 'ALL' : undefined
+                          });
+                          setCellConfigModalTab('SUBDIVISIONS');
+                          setShowCellConfigModal(true);
+                          if (navigator.vibrate) navigator.vibrate([30]);
+                        }}
                         onClick={(e: React.MouseEvent) => {
                           if (isDraggingRef.current) return;
+
+                          // Mobile double-tap detection (< 320ms on same row/col)
+                          const now = Date.now();
+                          if (
+                            lastCellTapRef.current && 
+                            lastCellTapRef.current.row === rIndex && 
+                            lastCellTapRef.current.col === cIndex && 
+                            (now - lastCellTapRef.current.time) < 320
+                          ) {
+                            lastCellTapRef.current = null;
+                            if (!isVentas) {
+                              let existingItems = cell?.items || [];
+                              if (existingItems.length === 0 && cell?.articleId) {
+                                existingItems = [{ id: Date.now().toString(), articleId: cell.articleId, quantity: cell.quantity || 0 }];
+                              }
+                              const isDivided = Boolean(
+                                (cell?.subdivisions && cell.subdivisions > 1) ||
+                                (cell?.splitType && cell.splitType !== 'none') ||
+                                cell?.layoutTree
+                              );
+                              setSelectedCell({
+                                row: rIndex,
+                                col: cIndex,
+                                items: [...existingItems],
+                                activeSubSlot: isDivided ? 'ALL' : undefined
+                              });
+                              setCellConfigModalTab('SUBDIVISIONS');
+                              setShowCellConfigModal(true);
+                              if (navigator.vibrate) navigator.vibrate([30]);
+                              return;
+                            }
+                          }
+                          lastCellTapRef.current = { time: now, row: rIndex, col: cIndex };
 
                           // Shift + Click or Range Selection Mode (Allows selecting above, below, left, right or rectangular)
                           const isShift = (e.shiftKey || rangeSelectMode) && !isVentas;
@@ -3349,10 +4230,16 @@ export const RackFrontalView: React.FC = () => {
                           if (existingItems.length === 0 && cell?.articleId) {
                              existingItems = [{ id: Date.now().toString(), articleId: cell.articleId, quantity: cell.quantity || 0 }];
                           }
+                          const isDivided = Boolean(
+                            (cell?.subdivisions && cell.subdivisions > 1) ||
+                            (cell?.splitType && cell.splitType !== 'none') ||
+                            cell?.layoutTree
+                          );
                           setSelectedCell({
                             row: rIndex,
                             col: cIndex,
-                            items: [...existingItems]
+                            items: [...existingItems],
+                            activeSubSlot: isDivided ? 'ALL' : undefined
                           });
                           setEditingItem(null);
                         }}
@@ -3496,8 +4383,12 @@ export const RackFrontalView: React.FC = () => {
                           </div>
                         )}
 
-                        {/* CELL SPLIT / SUBDIVIDED: HORIZONTAL (Niveles apilados Arriba / Abajo) */}
-                        {cell?.splitType === 'horizontal' ? (
+                        {/* CELL SPLIT / SUBDIVIDED: CUSTOM LAYOUT TREE */}
+                        {cell?.layoutTree ? (
+                          <div className="flex h-full w-full -m-1 md:-m-1.5 overflow-hidden rounded-lg">
+                            {renderCellLayoutNode(cell.layoutTree, cellItems, rIndex, cIndex)}
+                          </div>
+                        ) : cell?.splitType === 'horizontal' ? (
                           <div className="flex flex-col h-full w-full divide-y-2 divide-dashed divide-indigo-400 -m-1 md:-m-1.5 overflow-hidden rounded-lg">
                             {(() => {
                               const numSubs = cell.subdivisions && cell.subdivisions > 1 ? cell.subdivisions : 2;
@@ -3505,15 +4396,13 @@ export const RackFrontalView: React.FC = () => {
                               return Array.from({ length: numSubs }).map((_, slotIdx) => {
                                 const slotLetter = String.fromCharCode(65 + slotIdx);
                                 const slotNum = String(slotIdx + 1);
-                                const isFirst = slotIdx === 0;
                                 const isSlotActive = selectedCell?.row === rIndex && selectedCell?.col === cIndex && (
-                                  selectedCell?.activeSubSlot === slotLetter || 
-                                  selectedCell?.activeSubSlot === slotNum ||
-                                  (!selectedCell?.activeSubSlot && isFirst)
+                                  selectedCell?.activeSubSlot === 'ALL' ||
+                                  matchesSubSlot(selectedCell?.activeSubSlot, slotNum)
                                 );
 
                                 const slotItems = cellItems.filter((i: any) => 
-                                  i.subSlot === slotLetter || i.subSlot === slotNum || (!i.subSlot && isFirst)
+                                  matchesSubSlot(i.subSlot, slotNum)
                                 );
                                 const slotTotalQty = slotItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
 
@@ -3526,7 +4415,7 @@ export const RackFrontalView: React.FC = () => {
                                     key={slotLetter}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: slotLetter });
+                                      setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: slotNum });
                                       setEditingItem(null);
                                     }}
                                     style={{ height: heightPercent, flexBasis: heightPercent }}
@@ -3544,7 +4433,7 @@ export const RackFrontalView: React.FC = () => {
                                         {levelName}
                                       </span>
                                     </div>
-                                    <div className="flex-1 w-full flex items-center justify-center min-w-0 overflow-hidden my-auto">
+                                    <div className="flex-1 w-full flex items-center justify-center min-w-0 overflow-hidden my-auto pointer-events-none">
                                       {renderSlotContent(slotItems, rowDensity, targetInspectionArticleId, true)}
                                     </div>
                                     <div className="flex items-center justify-between text-[7px] md:text-[8.5px] text-slate-700 font-bold leading-none shrink-0 w-full overflow-hidden">
@@ -3565,15 +4454,13 @@ export const RackFrontalView: React.FC = () => {
                               return Array.from({ length: numSubs }).map((_, slotIdx) => {
                                 const slotLetter = String.fromCharCode(65 + slotIdx);
                                 const slotNum = String(slotIdx + 1);
-                                const isFirst = slotIdx === 0;
                                 const isSlotActive = selectedCell?.row === rIndex && selectedCell?.col === cIndex && (
-                                  selectedCell?.activeSubSlot === slotLetter || 
-                                  selectedCell?.activeSubSlot === slotNum ||
-                                  (!selectedCell?.activeSubSlot && isFirst)
+                                  selectedCell?.activeSubSlot === 'ALL' ||
+                                  matchesSubSlot(selectedCell?.activeSubSlot, slotNum)
                                 );
 
                                 const slotItems = cellItems.filter((i: any) => 
-                                  i.subSlot === slotLetter || i.subSlot === slotNum || (!i.subSlot && isFirst)
+                                  matchesSubSlot(i.subSlot, slotNum)
                                 );
                                 const slotTotalQty = slotItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
 
@@ -3582,7 +4469,7 @@ export const RackFrontalView: React.FC = () => {
                                     key={slotLetter}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: slotLetter });
+                                      setSelectedCell({ row: rIndex, col: cIndex, items: cellItems, activeSubSlot: slotNum });
                                       setEditingItem(null);
                                     }}
                                     style={{ width: widthPercent, flexBasis: widthPercent }}
@@ -3600,7 +4487,7 @@ export const RackFrontalView: React.FC = () => {
                                         #{slotNum}
                                       </span>
                                     </div>
-                                    <div className="flex-1 w-full flex items-center justify-center min-w-0 overflow-hidden my-auto">
+                                    <div className="flex-1 w-full flex items-center justify-center min-w-0 overflow-hidden my-auto pointer-events-none">
                                       {renderSlotContent(slotItems, rowDensity, targetInspectionArticleId, true)}
                                     </div>
                                     <div className="flex items-center justify-between text-[7px] md:text-[8.5px] text-slate-700 font-bold leading-none shrink-0 w-full overflow-hidden">
@@ -3640,8 +4527,8 @@ export const RackFrontalView: React.FC = () => {
                             {/* Footer */}
                             {cellItems.length > 0 ? (
                               <div className="flex items-center justify-between w-full text-[9px] md:text-[11px] text-slate-700 font-bold px-0.5 pointer-events-none leading-none mt-0.5">
-                                <span className="bg-white/70 px-1 py-0.2 rounded truncate">
-                                  Tot: {cellItems.reduce((acc: number, item: any) => acc + item.quantity, 0)}
+                                <span className="bg-white/80 px-1 py-0.2 rounded truncate font-mono text-[8.5px] md:text-[10px] text-slate-900 border border-slate-300/60 shadow-2xs" title="Total de piezas físicas en esta celda">
+                                  Fís: {cellItems.reduce((acc: number, item: any) => acc + item.quantity, 0)} pz
                                 </span>
                                 {cellItems.length > 1 && (
                                   <span className="text-[8px] bg-slate-200/90 px-1 rounded font-black text-slate-700">
@@ -3766,9 +4653,39 @@ export const RackFrontalView: React.FC = () => {
             )}
           </div>
 
+          {/* Divisor interactivo / Resizer con flechas de desplazamiento horizontal */}
+          {selectedCell && (
+            <div
+              onMouseDown={handleResizerMouseDown}
+              onTouchStart={handleResizerTouchStart}
+              onDoubleClick={handleResizerDoubleClick}
+              className={`hidden md:flex w-2.5 hover:w-3.5 bg-slate-200/90 hover:bg-indigo-500 active:bg-indigo-600 cursor-col-resize transition-all select-none items-center justify-center shrink-0 z-30 group relative shadow-2xs border-x border-slate-300/40 ${
+                isResizingSidebar ? 'bg-indigo-600 w-3.5 ring-2 ring-indigo-400' : ''
+              }`}
+              title="↔ Arrastra a la izquierda o derecha para cambiar el ancho de la barra lateral (Doble clic para restablecer a 420px)"
+            >
+              {/* Indicador visual de agarre tipo grip CAD con flechas */}
+              <div className="flex flex-col items-center justify-center text-slate-400 group-hover:text-white transition-colors pointer-events-none">
+                <GripVertical size={14} />
+              </div>
+
+              {/* Tooltip flotante mientras se arrastra */}
+              {isResizingSidebar && (
+                <div className="absolute top-4 -left-14 bg-slate-900 text-white font-mono text-[10px] font-bold px-2 py-0.5 rounded shadow-lg pointer-events-none whitespace-nowrap z-50 animate-in fade-in">
+                  {sidebarWidth}px
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Side Panel for Subdivisions */}
           {selectedCell && (
-            <div className="w-full md:w-96 border-t md:border-t-0 md:border-l border-slate-200 bg-white flex flex-col h-full overflow-hidden">
+            <div 
+              style={{
+                width: isDesktop ? `${sidebarWidth}px` : '100%'
+              }}
+              className="border-t md:border-t-0 border-slate-200 bg-white flex flex-col h-full overflow-hidden shrink-0"
+            >
               {/* Header */}
               <div className="p-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center shrink-0">
                 <div className="flex items-center gap-2">
@@ -3792,6 +4709,17 @@ export const RackFrontalView: React.FC = () => {
                         >
                           <Trash2 size={13} />
                           <span>Eliminar Celda</span>
+                        </button>
+                      )}
+                      {!isVentas && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRow(selectedCell.row)}
+                          className="flex items-center gap-1 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-600 hover:text-white active:scale-95 px-2 py-0.5 rounded-lg border border-rose-300 hover:border-rose-600 transition-all shadow-sm cursor-pointer"
+                          title={`Eliminar la Fila ${selectedCell.row + 1} completa de este rack`}
+                        >
+                          <Trash2 size={13} />
+                          <span>Borrar Fila {selectedCell.row + 1}</span>
                         </button>
                       )}
                       {currentSelectedCellRecord?.disabled && (
@@ -3853,8 +4781,8 @@ export const RackFrontalView: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] text-slate-500">
-                      {selectedCell.items.reduce((acc, i) => acc + i.quantity, 0)} piezas en total ({selectedCell.items.length} artículo{selectedCell.items.length === 1 ? '' : 's'})
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Físico en esta celda: <strong className="text-slate-900 font-bold">{selectedCell.items.reduce((acc, i) => acc + i.quantity, 0)} pzas</strong> ({selectedCell.items.length} artículo{selectedCell.items.length === 1 ? '' : 's'})
                     </span>
                   </div>
                 </div>
@@ -3882,14 +4810,25 @@ export const RackFrontalView: React.FC = () => {
                       </p>
                     </div>
                     {!isVentas && (
-                      <button
-                        type="button"
-                        onClick={() => handleRestoreCell(selectedCell.row, selectedCell.col)}
-                        className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black py-2.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-sm cursor-pointer"
-                      >
-                        <RotateCcw size={16} />
-                        <span>Restaurar / Habilitar Celda</span>
-                      </button>
+                      <div className="space-y-2 w-full">
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreCell(selectedCell.row, selectedCell.col)}
+                          className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black py-2.5 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 text-sm cursor-pointer"
+                        >
+                          <RotateCcw size={16} />
+                          <span>Restaurar / Habilitar Celda</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRow(selectedCell.row)}
+                          className="w-full bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 border-2 border-rose-300 hover:border-rose-600 font-bold py-2.5 px-4 rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 text-xs cursor-pointer active:scale-95"
+                          title={`Eliminar la Fila ${selectedCell.row + 1} completa del rack (quitar todas las celdas F${selectedCell.row + 1}-C*)`}
+                        >
+                          <Trash2 size={15} />
+                          <span>🗑️ Borrar Fila {selectedCell.row + 1} Completa del Rack</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -3963,7 +4902,7 @@ export const RackFrontalView: React.FC = () => {
                 )}
 
                 {/* Sub-slot Selector Pills if cell has divisions */}
-                {((currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) || (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none')) && (
+                {((currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) || (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none') || currentSelectedCellRecord?.layoutTree) && (
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 space-y-1.5 shadow-2xs">
                     <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 px-0.5">
                       <span className="flex items-center gap-1">
@@ -3971,44 +4910,108 @@ export const RackFrontalView: React.FC = () => {
                         <span>Sub-división activa:</span>
                       </span>
                       <span className="text-[10px] text-indigo-800 font-extrabold">
-                        Slot #{selectedCell.activeSubSlot || '1'}
+                        {selectedCell.activeSubSlot === 'ALL'
+                          ? 'Todas las divisiones'
+                          : `Ranura: ${selectedCell.activeSubSlot}`}
                       </span>
                     </div>
                     <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
-                      {Array.from({ length: currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1 ? currentSelectedCellRecord.subdivisions : 2 }).map((_, slotIdx) => {
-                        const totalSubs = currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1 ? currentSelectedCellRecord.subdivisions : 2;
-                        const isHorizontal = currentSelectedCellRecord?.splitType === 'horizontal';
-                        const slotKey = String(slotIdx + 1);
-                        const slotLetter = String.fromCharCode(65 + slotIdx);
-                        const isFirst = slotIdx === 0;
-                        const isActive = (selectedCell.activeSubSlot === slotKey || selectedCell.activeSubSlot === slotLetter || (!selectedCell.activeSubSlot && isFirst));
-                        const slotItems = selectedCell.items.filter((i: any) => i.subSlot === slotKey || i.subSlot === slotLetter || (!i.subSlot && isFirst));
-                        const slotQty = slotItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
-
-                        const slotLabel = isHorizontal
-                          ? (totalSubs === 2 ? (slotIdx === 0 ? 'Arriba (A)' : 'Abajo (B)') : (slotIdx === 0 ? 'Arriba' : slotIdx === totalSubs - 1 ? 'Abajo' : `Niv ${slotIdx + 1}`))
-                          : `${slotLetter} (#${slotKey})`;
-
+                      {/* "Todas" Pill */}
+                      {(() => {
+                        const isAllActive = selectedCell.activeSubSlot === 'ALL';
+                        const totalQty = selectedCell.items.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
                         return (
                           <button
-                            key={slotKey}
                             type="button"
                             onClick={() => {
-                              setSelectedCell({ ...selectedCell, activeSubSlot: slotKey });
-                              if (editingItem) setEditingItem({ ...editingItem, subSlot: slotKey });
+                              setSelectedCell({ ...selectedCell, activeSubSlot: 'ALL' });
+                              if (editingItem) setEditingItem({ ...editingItem, subSlot: undefined });
                             }}
-                            className={`flex-1 min-w-[65px] py-1.5 px-2 rounded-lg text-xs font-bold transition-all text-center border cursor-pointer ${
-                              isActive
+                            className={`min-w-[55px] py-1.5 px-2 rounded-lg text-xs font-bold transition-all text-center border cursor-pointer ${
+                              isAllActive
                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                                 : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
                             }`}
+                            title="Ver todos los artículos de la celda completa"
                           >
-                            <div className="truncate font-black">{slotLabel}</div>
-                            <div className="text-[9px] opacity-80">{slotQty} pzs</div>
+                            <div className="truncate font-black">Todas</div>
+                            <div className="text-[9px] opacity-80">{totalQty} pzs</div>
                           </button>
                         );
-                      })}
+                      })()}
+                      {currentSelectedCellRecord?.layoutTree ? (
+                        getLeafSlots(currentSelectedCellRecord.layoutTree).map(leaf => {
+                          const isActive = selectedCell.activeSubSlot !== 'ALL' && matchesSubSlot(selectedCell.activeSubSlot, leaf.id);
+                          const slotItems = selectedCell.items.filter((i: any) => matchesSubSlot(i.subSlot, leaf.id));
+                          const slotQty = slotItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
+
+                          return (
+                            <button
+                              key={leaf.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedCell({ ...selectedCell, activeSubSlot: leaf.id });
+                                if (editingItem) setEditingItem({ ...editingItem, subSlot: leaf.id });
+                              }}
+                              className={`flex-1 min-w-[65px] py-1.5 px-2 rounded-lg text-xs font-bold transition-all text-center border cursor-pointer ${
+                                isActive
+                                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              <div className="truncate font-black">{leaf.name}</div>
+                              <div className="text-[9px] opacity-80">{slotQty} pzs</div>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        Array.from({ length: currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1 ? currentSelectedCellRecord.subdivisions : 2 }).map((_, slotIdx) => {
+                          const totalSubs = currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1 ? currentSelectedCellRecord.subdivisions : 2;
+                          const isHorizontal = currentSelectedCellRecord?.splitType === 'horizontal';
+                          const slotKey = String(slotIdx + 1);
+                          const slotLetter = String.fromCharCode(65 + slotIdx);
+                          const isActive = selectedCell.activeSubSlot !== 'ALL' && matchesSubSlot(selectedCell.activeSubSlot, slotKey);
+                          const slotItems = selectedCell.items.filter((i: any) => matchesSubSlot(i.subSlot, slotKey));
+                          const slotQty = slotItems.reduce((s: number, i: any) => s + (Number(i.quantity) || 0), 0);
+
+                          const slotLabel = isHorizontal
+                            ? (totalSubs === 2 ? (slotIdx === 0 ? 'Arriba (A)' : 'Abajo (B)') : (slotIdx === 0 ? 'Arriba' : slotIdx === totalSubs - 1 ? 'Abajo' : `Niv ${slotIdx + 1}`))
+                            : `${slotLetter} (#${slotKey})`;
+
+                          return (
+                            <button
+                              key={slotKey}
+                              type="button"
+                              onClick={() => {
+                                setSelectedCell({ ...selectedCell, activeSubSlot: slotKey });
+                                if (editingItem) setEditingItem({ ...editingItem, subSlot: slotKey });
+                              }}
+                              className={`flex-1 min-w-[65px] py-1.5 px-2 rounded-lg text-xs font-bold transition-all text-center border cursor-pointer ${
+                                isActive
+                                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              <div className="truncate font-black">{slotLabel}</div>
+                              <div className="text-[9px] opacity-80">{slotQty} pzs</div>
+                            </button>
+                          );
+                        })
+                      )}
                     </div>
+                    {!isVentas && (
+                      <div className="pt-1.5 border-t border-slate-200/80">
+                        <button
+                          type="button"
+                          onClick={() => handleUnsplitCell(selectedCell.row, selectedCell.col)}
+                          className="w-full text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 py-1.5 px-2.5 rounded-lg flex items-center justify-center gap-1.5 transition-all active:scale-98 shadow-2xs cursor-pointer"
+                          title="Elimina las divisiones y deja todos los artículos en una sola celda unificada"
+                        >
+                          <RotateCcw size={13} className="text-amber-700" />
+                          <span>Quitar Divisiones (Unificar celda en 1)</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -4145,14 +5148,14 @@ export const RackFrontalView: React.FC = () => {
 
                         {/* Coincidencia de catálogo rápida en modo compacto */}
                         {editingItem?.articleId?.trim() && (
-                          <div className="text-[11px] truncate text-slate-600 px-1 font-medium">
+                          <div className="text-[11px] break-words text-slate-600 px-1 font-medium mt-0.5">
                             {(() => {
                               const clean = editingItem.articleId.trim().toUpperCase();
                               const matched = articleMap.get(clean);
                               return matched ? (
-                                <span className="text-emerald-700 font-bold truncate">✓ {matched.description}</span>
+                                <span className="text-emerald-700 font-bold break-words whitespace-normal">✓ {matched.description}</span>
                               ) : (
-                                <span className="text-amber-700 font-semibold truncate">⚠️ Código manual</span>
+                                <span className="text-amber-700 font-semibold">⚠️ Código manual</span>
                               );
                             })()}
                           </div>
@@ -4233,8 +5236,8 @@ export const RackFrontalView: React.FC = () => {
                                 return (
                                   <div className="mt-1.5 text-xs text-emerald-800 bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex items-start gap-1.5">
                                     <CheckCircle2 size={14} className="shrink-0 text-emerald-600 mt-0.5" />
-                                    <div className="min-w-0">
-                                      <span className="font-bold">En catálogo:</span> {matched.description}
+                                    <div className="min-w-0 flex-1 break-words">
+                                      <span className="font-bold">En catálogo:</span> <span className="font-medium whitespace-normal break-words">{matched.description}</span>
                                     </div>
                                   </div>
                                 );
@@ -4427,22 +5430,49 @@ export const RackFrontalView: React.FC = () => {
                 )}
 
                 {/* Articles list */}
-                <div>
-                  <h4 className="text-xs font-bold text-slate-600 uppercase tracking-wide mb-2">
-                    Artículos en esta división ({selectedCell.items.length})
-                  </h4>
+                {(() => {
+                  const isDividedCell = Boolean(
+                    (currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) ||
+                    (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none') ||
+                    currentSelectedCellRecord?.layoutTree
+                  );
+                  const isAll = selectedCell.activeSubSlot === 'ALL';
+                  const activeSlotId = selectedCell.activeSubSlot;
+                  const { key: activeSlotKey, letter: activeSlotLetter } = parseSubSlot(activeSlotId);
+                  const itemsForActiveView = isDividedCell && !isAll
+                    ? selectedCell.items.filter(i => matchesSubSlot(i.subSlot, activeSlotId))
+                    : selectedCell.items;
 
-                  {selectedCell.items.length === 0 ? (
-                    <div className="text-center p-6 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50/50">
-                      <Package size={32} className="mx-auto text-slate-300 mb-2" />
-                      <p className="text-xs font-semibold text-slate-500">División Vacía</p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Escanea con la cámara o ingresa un código arriba para asignar artículos.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {selectedCell.items.map((item) => {
+                  return (
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-600 uppercase tracking-wide mb-2 flex items-center justify-between">
+                        <span>
+                          {isDividedCell && !isAll
+                            ? `Artículos en División ${activeSlotLetter} (#${activeSlotKey}) (${itemsForActiveView.length})`
+                            : isDividedCell && isAll
+                            ? `Artículos en Celda Completa (${itemsForActiveView.length})`
+                            : `Artículos en Celda (${itemsForActiveView.length})`}
+                        </span>
+                        {isDividedCell && !isAll && selectedCell.items.length !== itemsForActiveView.length && (
+                          <span className="text-[10px] text-indigo-700 font-semibold lowercase">
+                            ({selectedCell.items.length} total en celda)
+                          </span>
+                        )}
+                      </h4>
+
+                      {itemsForActiveView.length === 0 ? (
+                        <div className="text-center p-6 border-2 border-dashed border-slate-200 rounded-xl bg-slate-50/50">
+                          <Package size={32} className="mx-auto text-slate-300 mb-2" />
+                          <p className="text-xs font-semibold text-slate-500">
+                            {isDividedCell && !isAll ? `División ${activeSlotLetter} (#${activeSlotKey}) Vacía` : 'Celda Vacía'}
+                          </p>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            Escanea con la cámara o ingresa un código arriba para asignar artículos a este espacio.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {itemsForActiveView.map((item) => {
                         const cleanId = item.articleId?.trim().toUpperCase() || '';
                         const art = articleMap.get(cleanId);
                         const isUnk = isArticleUnknown(item.articleId, art);
@@ -4597,35 +5627,154 @@ export const RackFrontalView: React.FC = () => {
                           <div 
                             key={item.id} 
                             className={`${cardStyle} ${draggedSidebarArticle?.item?.id === item.id ? 'opacity-40 border-dashed border-2 border-indigo-500 scale-95' : ''}`}
-                            draggable={!isVentas}
-                            onDragStart={(e) => {
-                              if (isVentas || !selectedCell) return;
-                              e.dataTransfer.setData('text/plain', JSON.stringify({
-                                type: 'SIDEBAR_ARTICLE_DRAG',
-                                sourceRow: selectedCell.row,
-                                sourceCol: selectedCell.col,
-                                item
-                              }));
-                              e.dataTransfer.effectAllowed = 'move';
-                              setDraggedSidebarArticle({
-                                sourceRow: selectedCell.row,
-                                sourceCol: selectedCell.col,
-                                item
-                              });
-                            }}
-                            onDragEnd={() => {
-                              setDraggedSidebarArticle(null);
-                              setSidebarArticleHoverCell(null);
-                            }}
                           >
-                            <div className="flex justify-between items-start gap-2.5">
+                            {/* Barra Superior: Código / Badges a la izquierda, Botones de acción a la derecha */}
+                            <div className="flex items-center justify-between gap-1.5 pb-2 mb-2 border-b border-slate-200/80">
+                              <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
+                                {item.articleId === 'SIN-CODIGO' || item.articleId.startsWith('SIN-COD') ? (
+                                  <>
+                                    <span className="bg-amber-100 text-amber-900 border border-amber-400 font-extrabold text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 shadow-2xs">
+                                      <Tag size={10} className="text-amber-700" /> FÍSICO SIN CÓDIGO
+                                    </span>
+                                    <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
+                                      {item.articleId}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openArticle360(item.articleId)}
+                                      className="font-mono font-bold text-sm text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                                      title="Abrir Ficha Conectada 360°"
+                                    >
+                                      <span>{item.articleId}</span>
+                                      <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200 shadow-2xs">
+                                        360°
+                                      </span>
+                                    </button>
+                                    {codeStatusDef && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${codeStatusDef.badgeBg} ${codeStatusDef.badgeBorder}`}
+                                        title={`${codeStatusDef.label}\nObservaciones: ${codeStatusDef.observations}`}
+                                      >
+                                        [{art.codeStatus}] {codeStatusDef.label.split(' ')[0]}
+                                      </span>
+                                    )}
+                                    {whMeta && (
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${whMeta.badgeClass}`}>
+                                        {whMeta.icon} {whMeta.label.split(' ')[0]}
+                                      </span>
+                                    )}
+                                    {badgeElement}
+                                  </>
+                                )}
+                              </div>
+
+                              {/* Botones de acción agrupados arriba a la derecha */}
+                              {!isVentas && (
+                                <div className="flex items-center gap-0.5 shrink-0 bg-slate-100/90 p-0.5 rounded-lg border border-slate-200/80">
+                                  <div 
+                                    draggable={!isVentas}
+                                    onDragStart={(e) => {
+                                      if (isVentas || !selectedCell) return;
+                                      e.dataTransfer.setData('text/plain', JSON.stringify({
+                                        type: 'SIDEBAR_ARTICLE_DRAG',
+                                        sourceRow: selectedCell.row,
+                                        sourceCol: selectedCell.col,
+                                        item
+                                      }));
+                                      e.dataTransfer.effectAllowed = 'move';
+                                      setDraggedSidebarArticle({
+                                        sourceRow: selectedCell.row,
+                                        sourceCol: selectedCell.col,
+                                        item
+                                      });
+                                    }}
+                                    onDragEnd={() => {
+                                      setDraggedSidebarArticle(null);
+                                      setSidebarArticleHoverCell(null);
+                                    }}
+                                    className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-white rounded cursor-grab active:cursor-grabbing transition-all"
+                                    title="Arrastra este artículo a cualquier celda del rack para moverlo"
+                                  >
+                                    <GripVertical size={13} />
+                                  </div>
+                                  <button 
+                                    type="button"
+                                    onClick={() => {
+                                      const cell = rack.cells?.find((c: any) => c.row === selectedCell.row && c.col === selectedCell.col);
+                                      const cellId = cell?.id || `${rack.id}-${selectedCell.row}-${selectedCell.col}`;
+                                      setTransferSourceData({
+                                        cellId,
+                                        articleId: item.articleId,
+                                        quantity: item.quantity
+                                      });
+                                      setShowTransferModal(true);
+                                    }}
+                                    className="p-1 text-indigo-600 hover:text-indigo-800 hover:bg-white rounded active:scale-95 transition-all"
+                                    title="Transferir / Reubicar a otra celda o rack"
+                                  >
+                                    <ArrowRightLeft size={13} />
+                                  </button>
+                                  <button 
+                                    type="button"
+                                    onClick={() => setEditingModalItem({
+                                      id: item.id,
+                                      articleId: item.articleId,
+                                      originalArticleId: item.articleId,
+                                      movePhotosOnSave: false,
+                                      quantity: item.quantity,
+                                      notes: item.notes || '',
+                                      boxName: item.boxName,
+                                      subSlot: item.subSlot
+                                    })}
+                                    className="p-1 text-blue-600 hover:text-blue-800 hover:bg-white rounded active:scale-95 transition-all"
+                                    title="Editar artículo en ventana emergente"
+                                  >
+                                    <Edit2 size={13} />
+                                  </button>
+                                  <button 
+                                    type="button"
+                                    onClick={() => {
+                                      if (!branch || !rack || !selectedCell) return;
+                                      const barcode = `LOC-${branch.id}-${rack.name}-R${selectedCell.row+1}-C${selectedCell.col+1}`;
+                                      printLocationLabels([{
+                                        barcodeLocation: barcode,
+                                        branchName: branch.name,
+                                        rackName: rack.name,
+                                        row: selectedCell.row + 1,
+                                        col: selectedCell.col + 1,
+                                        articleId: item.articleId,
+                                        articleDescription: item.notes || (art?.description || 'ARTÍCULO FÍSICO')
+                                      }]);
+                                    }}
+                                    className="p-1 text-slate-600 hover:text-indigo-700 hover:bg-white rounded active:scale-95 transition-all"
+                                    title="Imprimir etiqueta con formato Edison Maquinaria"
+                                  >
+                                    <Printer size={13} />
+                                  </button>
+                                  <button 
+                                    type="button"
+                                    onClick={() => handleDeleteSubdivision(item.id)}
+                                    className="p-1 text-red-600 hover:text-red-800 hover:bg-white rounded active:scale-95 transition-all"
+                                    title="Eliminar de la división"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Cuerpo: Foto (si existe) + Descripción completa sin compresión horizontal */}
+                            <div className="flex items-start gap-2.5">
                               {itemPhotoUrl && (
                                 <div className="shrink-0 pt-0.5">
                                   <img
                                     src={itemPhotoUrl}
                                     alt=""
                                     onClick={() => openArticle360(item.articleId)}
-                                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-slate-300 shadow-sm cursor-pointer hover:scale-105 active:scale-95 transition-all"
+                                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover border border-slate-300 shadow-xs cursor-pointer hover:scale-105 active:scale-95 transition-all"
                                     title="Toca para ver ficha completa 360°"
                                     loading="lazy"
                                   />
@@ -4633,16 +5782,8 @@ export const RackFrontalView: React.FC = () => {
                               )}
                               <div className="min-w-0 flex-1">
                                 {item.articleId === 'SIN-CODIGO' || item.articleId.startsWith('SIN-COD') ? (
-                                  <div className="mb-1">
-                                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                                      <span className="bg-amber-100 text-amber-900 border border-amber-400 font-extrabold text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
-                                        <Tag size={10} className="text-amber-700" /> FÍSICO SIN CÓDIGO
-                                      </span>
-                                      <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
-                                        {item.articleId}
-                                      </span>
-                                    </div>
-                                    <span className="text-xs font-bold text-slate-900 block leading-tight">
+                                  <div>
+                                    <span className="text-xs font-bold text-slate-900 block leading-tight break-words whitespace-normal">
                                       {item.notes || 'Artículo físico sin descripción anotada'}
                                     </span>
                                     <span className="text-[10px] text-amber-800 italic block mt-0.5">
@@ -4650,41 +5791,13 @@ export const RackFrontalView: React.FC = () => {
                                     </span>
                                   </div>
                                 ) : (
-                                  <>
-                                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => openArticle360(item.articleId)}
-                                        className="font-mono font-bold text-sm text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 cursor-pointer transition-colors"
-                                        title="Abrir Ficha Conectada 360°"
-                                      >
-                                        <span>{item.articleId}</span>
-                                        <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1 py-0.2 rounded border border-blue-200 shadow-2xs">
-                                          360°
-                                        </span>
-                                      </button>
-                                      {codeStatusDef && (
-                                        <span
-                                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${codeStatusDef.badgeBg} ${codeStatusDef.badgeBorder}`}
-                                          title={`${codeStatusDef.label}\nObservaciones: ${codeStatusDef.observations}`}
-                                        >
-                                          [{art.codeStatus}] {codeStatusDef.label.split(' ')[0]}
-                                        </span>
-                                      )}
-                                      {whMeta && (
-                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${whMeta.badgeClass}`}>
-                                          {whMeta.icon} {whMeta.label.split(' ')[0]}
-                                        </span>
-                                      )}
-                                      {badgeElement}
-                                    </div>
-                                    <span className={`text-xs line-clamp-2 leading-snug ${isUnk ? 'text-cyan-900 font-medium italic' : 'text-slate-500'}`}>
-                                      {art?.description && art.description !== art.id && art.description !== '-' 
-                                        ? art.description 
-                                        : (item.notes || art?.description || 'Artículo sin descripción en catálogo')}
-                                    </span>
-                                  </>
+                                  <p className={`text-xs sm:text-[13px] leading-snug font-medium break-words whitespace-normal select-text ${isUnk ? 'text-cyan-900 font-semibold italic' : 'text-slate-800'}`}>
+                                    {art?.description && art.description !== art.id && art.description !== '-' 
+                                      ? art.description 
+                                      : (item.notes || art?.description || 'Artículo sin descripción en catálogo')}
+                                  </p>
                                 )}
+
                                 {codeStatusDef?.observations && (
                                   <div className={`mt-1.5 text-[10px] px-2 py-1 rounded border flex items-center gap-1.5 ${
                                     art?.codeStatus === '@' ? 'bg-rose-50 text-rose-900 border-rose-300 font-bold' :
@@ -4695,16 +5808,21 @@ export const RackFrontalView: React.FC = () => {
                                     <span className="leading-tight">{codeStatusDef.observations}</span>
                                   </div>
                                 )}
-                                {item.notes ? (
+
+                                {item.notes && item.articleId !== 'SIN-CODIGO' && !item.articleId.startsWith('SIN-COD') ? (
                                   <div 
-                                    className="mt-1.5 flex items-start justify-between gap-1.5 bg-amber-50/95 border border-amber-300 text-amber-950 text-xs px-2.5 py-1.5 rounded-lg shadow-sm cursor-pointer hover:bg-amber-100/80 transition-colors"
+                                    className="mt-1.5 flex items-start justify-between gap-1.5 bg-amber-50/95 border border-amber-300 text-amber-950 text-xs px-2.5 py-1.5 rounded-lg shadow-2xs cursor-pointer hover:bg-amber-100/80 transition-colors"
                                     onClick={() => {
                                       if (!isVentas) {
                                         setEditingModalItem({
                                           id: item.id,
                                           articleId: item.articleId,
+                                          originalArticleId: item.articleId,
+                                          movePhotosOnSave: false,
                                           quantity: item.quantity,
-                                          notes: item.notes || ''
+                                          notes: item.notes || '',
+                                          boxName: item.boxName,
+                                          subSlot: item.subSlot
                                         });
                                       }
                                     }}
@@ -4712,7 +5830,7 @@ export const RackFrontalView: React.FC = () => {
                                   >
                                     <div className="flex items-start gap-1.5 min-w-0 flex-1">
                                       <StickyNote size={13} className="text-amber-600 shrink-0 mt-0.5" />
-                                      <span className="font-semibold leading-tight break-words flex-1">{item.notes}</span>
+                                      <span className="font-semibold leading-tight break-words flex-1 text-[11px]">{item.notes}</span>
                                     </div>
                                     {!isVentas && (
                                       <button
@@ -4721,22 +5839,26 @@ export const RackFrontalView: React.FC = () => {
                                           e.stopPropagation();
                                           handleRemoveItemNote(item.id);
                                         }}
-                                        className="p-1 -mr-1 -mt-0.5 text-amber-600 hover:text-red-600 hover:bg-amber-100/80 rounded transition-colors shrink-0"
+                                        className="p-0.5 -mr-0.5 -mt-0.5 text-amber-600 hover:text-red-600 rounded transition-colors shrink-0"
                                         title="Eliminar esta nota"
                                       >
-                                        <X size={14} />
+                                        <X size={13} />
                                       </button>
                                     )}
                                   </div>
                                 ) : (
-                                  !isVentas && (
+                                  !isVentas && item.articleId !== 'SIN-CODIGO' && !item.articleId.startsWith('SIN-COD') && (
                                     <button
                                       type="button"
                                       onClick={() => setEditingModalItem({
                                         id: item.id,
                                         articleId: item.articleId,
+                                        originalArticleId: item.articleId,
+                                        movePhotosOnSave: false,
                                         quantity: item.quantity,
-                                        notes: ''
+                                        notes: '',
+                                        boxName: item.boxName,
+                                        subSlot: item.subSlot
                                       })}
                                       className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-50/80 hover:bg-amber-100/90 border border-dashed border-amber-300 px-2 py-0.5 rounded-md active:scale-95 transition-all w-fit"
                                       title="Agregar nota a este artículo"
@@ -4794,162 +5916,255 @@ export const RackFrontalView: React.FC = () => {
                                     )
                                   )}
 
-                                  {currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none' && (
+                                  {((currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) || (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none')) && (
                                     <div className="flex items-center justify-between text-[10px] pt-0.5">
-                                      <span className="font-bold bg-indigo-100 text-indigo-900 px-1.5 py-0.2 rounded border border-indigo-200">
-                                        Sub-celda {item.subSlot || 'A'}
-                                      </span>
-                                      {!isVentas && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleToggleItemSubSlot(item.id)}
-                                          className="font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
-                                          title="Cambiar a la otra mitad de la celda"
-                                        >
-                                          Mover a Sub-celda {item.subSlot === 'B' ? 'A' : 'B'} ⇄
-                                        </button>
-                                      )}
+                                      {(() => {
+                                        const curNorm = parseSubSlot(item.subSlot);
+                                        const totalSubs = currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1 ? currentSelectedCellRecord.subdivisions : 2;
+                                        const nextIndex = (curNorm.index + 1) % totalSubs;
+                                        const nextLetter = String.fromCharCode(65 + nextIndex);
+                                        const nextKey = String(nextIndex + 1);
+                                        return (
+                                          <>
+                                            <span className="font-bold bg-indigo-100 text-indigo-900 px-1.5 py-0.2 rounded border border-indigo-200">
+                                              División {curNorm.letter} (#{curNorm.key})
+                                            </span>
+                                            {!isVentas && (
+                                              <div className="flex items-center gap-1">
+                                                {totalSubs <= 2 ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleToggleItemSubSlot(item.id)}
+                                                    className="font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"
+                                                    title="Cambiar a la otra mitad de la celda"
+                                                  >
+                                                    Mover a {nextLetter} (#{nextKey}) ⇄
+                                                  </button>
+                                                ) : (
+                                                  <select
+                                                    value={curNorm.key}
+                                                    onChange={(e) => handleMoveItemSubSlot(item.id, e.target.value)}
+                                                    className="text-[10px] bg-white border border-indigo-300 rounded px-1.5 py-0.5 text-indigo-900 font-bold cursor-pointer"
+                                                  >
+                                                    {Array.from({ length: totalSubs }).map((_, sIdx) => {
+                                                      const sKey = String(sIdx + 1);
+                                                      const sLetter = String.fromCharCode(65 + sIdx);
+                                                      return (
+                                                        <option key={sKey} value={sKey}>
+                                                          Mover a {sLetter} (#{sKey})
+                                                        </option>
+                                                      );
+                                                    })}
+                                                  </select>
+                                                )}
+                                              </div>
+                                            )}
+                                          </>
+                                        );
+                                      })()}
                                     </div>
                                   )}
                                 </div>
                               </div>
-                              {!isVentas && (
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <div 
-                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg cursor-grab active:cursor-grabbing border border-transparent hover:border-slate-200 transition-all"
-                                    title="Arrastra este artículo a cualquier celda del rack para moverlo"
-                                  >
-                                    <GripVertical size={14} />
-                                  </div>
-                                  <button 
-                                    type="button"
-                                    onClick={() => {
-                                      const cell = rack.cells?.find((c: any) => c.row === selectedCell.row && c.col === selectedCell.col);
-                                      const cellId = cell?.id || `${rack.id}-r${selectedCell.row}-c${selectedCell.col}`;
-                                      setTransferSourceData({
-                                        cellId,
-                                        articleId: item.articleId,
-                                        quantity: item.quantity
-                                      });
-                                      setShowTransferModal(true);
-                                    }}
-                                    className="p-1.5 text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
-                                    title="Transferir / Reubicar a otra celda o rack"
-                                  >
-                                    <ArrowRightLeft size={14} />
-                                  </button>
-                                  <button 
-                                    type="button"
-                                    onClick={() => setEditingModalItem({
-                                      id: item.id,
-                                      articleId: item.articleId,
-                                      quantity: item.quantity,
-                                      notes: item.notes || '',
-                                      boxName: item.boxName,
-                                      subSlot: item.subSlot
-                                    })}
-                                    className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
-                                    title="Editar artículo en ventana emergente"
-                                  >
-                                    <Edit2 size={14} />
-                                  </button>
-                                  <button 
-                                    type="button"
-                                    onClick={() => {
-                                      if (!branch || !rack || !selectedCell) return;
-                                      const barcode = `LOC-${branch.id}-${rack.name}-R${selectedCell.row+1}-C${selectedCell.col+1}`;
-                                      printLocationLabels([{
-                                        barcodeLocation: barcode,
-                                        branchName: branch.name,
-                                        rackName: rack.name,
-                                        row: selectedCell.row + 1,
-                                        col: selectedCell.col + 1,
-                                        articleId: item.articleId,
-                                        articleDescription: item.notes || (art?.description || 'ARTÍCULO FÍSICO')
-                                      }]);
-                                    }}
-                                    className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
-                                    title="Imprimir etiqueta con formato Edison Maquinaria"
-                                  >
-                                    <Printer size={14} />
-                                  </button>
-                                  <button 
-                                    type="button"
-                                    onClick={() => handleDeleteSubdivision(item.id)}
-                                    className="p-1.5 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg border border-slate-200 active:scale-95 transition-all"
-                                    title="Eliminar de la división"
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                </div>
-                              )}
                             </div>
 
-                            {/* Quick Quantity Counter on Card */}
-                            <div className="flex justify-between items-center pt-2 border-t border-slate-100/80">
-                              <div className="flex flex-col">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-xs font-semibold text-slate-500">Físico:</span>
-                                  {(() => {
-                                    const bName = branch?.name?.toUpperCase() || '';
-                                    let theo = 0;
-                                    if (art?.stock) {
-                                      if (bName.includes('CELAYA') && art.stock['CELAYA'] !== undefined) theo = art.stock['CELAYA'];
-                                      else if (bName.includes('LEON') && (art.stock['BODEGA LEON'] !== undefined || art.stock['LEON'] !== undefined)) theo = art.stock['BODEGA LEON'] ?? art.stock['LEON'];
-                                      else if ((bName.includes('QUERETARO') || bName.includes('QRO')) && (art.stock['BODEGA QRO'] !== undefined || art.stock['QRO'] !== undefined)) theo = art.stock['BODEGA QRO'] ?? art.stock['QRO'];
-                                      else if (branch && art.stock[branch.name] !== undefined) theo = art.stock[branch.name];
-                                      else if (art.stock['EXISTENCIA'] !== undefined) theo = art.stock['EXISTENCIA'];
-                                    }
-                                    return (
-                                      <span className="text-[10px] text-blue-600 font-mono font-semibold" title="Saldo teórico del sistema (Kardex/ERP)">
-                                        (Teórico: {theo})
+                            {/* Conteo Físico en Celda vs Saldo Teórico ERP (Diseño Compacto, botones cómodos e input directo) */}
+                            {(() => {
+                              const bName = branch?.name?.toUpperCase() || '';
+                              let theo = 0;
+                              if (art?.stock) {
+                                if (bName.includes('CELAYA') && art.stock['CELAYA'] !== undefined) theo = Number(art.stock['CELAYA']) || 0;
+                                else if (bName.includes('LEON')) theo = Number(art.stock['LEON'] ?? art.stock['BODEGA LEON'] ?? 0);
+                                else if (bName.includes('QUERETARO') || bName.includes('QRO')) theo = Number(art.stock['QRO'] ?? art.stock['BODEGA QRO'] ?? art.stock['QUERETARO'] ?? 0);
+                                else if (branch && art.stock[branch.name] !== undefined) theo = Number(art.stock[branch.name]) || 0;
+                                else if (art.stock['EXISTENCIA'] !== undefined) theo = Number(art.stock['EXISTENCIA']) || 0;
+                              }
+
+                              const isNegative = theo < 0;
+                              const isOutOfStock = theo === 0;
+
+                              // Detectar existencia disponible en otras sucursales para traspaso
+                              const otherBranchStocks: { name: string; qty: number }[] = [];
+                              if (art?.stock) {
+                                if (!bName.includes('CELAYA')) {
+                                  const cQty = Number(art.stock['CELAYA'] || 0);
+                                  if (cQty > 0) otherBranchStocks.push({ name: 'Celaya', qty: cQty });
+                                }
+                                if (!bName.includes('LEON')) {
+                                  const lQty = Number(art.stock['LEON'] ?? art.stock['BODEGA LEON'] ?? 0);
+                                  if (lQty > 0) otherBranchStocks.push({ name: 'León', qty: lQty });
+                                }
+                                if (!bName.includes('QUERETARO') && !bName.includes('QRO')) {
+                                  const qQty = Number(art.stock['QRO'] ?? art.stock['BODEGA QRO'] ?? art.stock['QUERETARO'] ?? 0);
+                                  if (qQty > 0) otherBranchStocks.push({ name: 'Querétaro', qty: qQty });
+                                }
+                              }
+
+                              return (
+                                <div className="pt-2 mt-2 border-t border-slate-200/90 space-y-1.5">
+                                  {/* Bloque Compacto: Conteo Físico en Celda vs Saldo Teórico ERP */}
+                                  <div className="grid grid-cols-[1.3fr_0.9fr] gap-1.5 bg-slate-50/90 p-1.5 rounded-xl border border-slate-200">
+                                    {/* 1. Conteo Físico con botones de buen tamaño e input editable */}
+                                    <div className="bg-emerald-50/90 border border-emerald-300 rounded-lg p-1.5 flex flex-col justify-between">
+                                      <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-emerald-800">
+                                        <span className="flex items-center gap-1">
+                                          <Package size={11} className="text-emerald-700 shrink-0" />
+                                          Físico Celda
+                                        </span>
+                                        <span className="text-[9px] text-emerald-700 font-bold lowercase">pz</span>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 mt-1">
+                                        {!isVentas && (
+                                          <button 
+                                            type="button"
+                                            onClick={() => handleUpdateItemQuantity(item.id, -1)}
+                                            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-emerald-300 bg-white flex items-center justify-center text-emerald-800 hover:bg-emerald-100 active:scale-90 transition-all shadow-2xs cursor-pointer shrink-0"
+                                            title="Restar 1 pieza"
+                                          >
+                                            <Minus size={14} strokeWidth={2.5} />
+                                          </button>
+                                        )}
+
+                                        {isVentas ? (
+                                          <div className="flex-1 text-center font-mono font-black text-sm sm:text-base text-emerald-950">
+                                            {item.quantity}
+                                          </div>
+                                        ) : (
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            value={item.quantity ?? 0}
+                                            onFocus={(e) => e.target.select()}
+                                            onChange={(e) => {
+                                              const raw = e.target.value;
+                                              if (raw === '') {
+                                                handleSetItemQuantity(item.id, 0);
+                                              } else {
+                                                const val = parseInt(raw, 10);
+                                                if (!isNaN(val) && val >= 0) {
+                                                  handleSetItemQuantity(item.id, val);
+                                                }
+                                              }
+                                            }}
+                                            className="w-full h-7 sm:h-8 font-mono font-black text-sm sm:text-base text-center text-emerald-950 bg-white border border-emerald-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-hidden px-1 shadow-2xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                            title="Toca para escribir directamente la cantidad física"
+                                          />
+                                        )}
+
+                                        {!isVentas && (
+                                          <button 
+                                            type="button"
+                                            onClick={() => handleUpdateItemQuantity(item.id, 1)}
+                                            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-emerald-300 bg-white flex items-center justify-center text-emerald-800 hover:bg-emerald-100 active:scale-90 transition-all shadow-2xs cursor-pointer shrink-0"
+                                            title="Sumar 1 pieza"
+                                          >
+                                            <Plus size={14} strokeWidth={2.5} />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {/* 2. Teórico ERP Compacto */}
+                                    <div className={`rounded-lg p-1.5 border flex flex-col justify-between ${
+                                      isNegative 
+                                        ? 'bg-rose-50 border-rose-300 text-rose-950' 
+                                        : isOutOfStock 
+                                        ? 'bg-amber-50 border-amber-300 text-amber-950' 
+                                        : 'bg-blue-50 border-blue-200 text-blue-950'
+                                    }`}>
+                                      <div className={`text-[10px] font-black uppercase tracking-wider truncate text-center ${
+                                        isNegative ? 'text-rose-800' : isOutOfStock ? 'text-amber-800' : 'text-blue-800'
+                                      }`}>
+                                        Teórico ERP
+                                      </div>
+                                      <div className="font-mono font-black text-sm sm:text-base leading-tight my-auto text-center">
+                                        <span className={isNegative ? 'text-rose-700' : isOutOfStock ? 'text-amber-800' : 'text-blue-950'}>
+                                          {theo}
+                                        </span>
+                                        <span className="text-[10px] font-bold ml-0.5 opacity-70">pz</span>
+                                      </div>
+                                      <div className="text-[9px] text-slate-500 font-medium truncate text-center leading-none">
+                                        {branch?.name ? (branch.name.toUpperCase().startsWith('BODEGA') ? branch.name.replace(/^BODEGA\s+/i, '') : branch.name) : 'ERP'}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Badges de alerta de stock */}
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    {isNegative && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1 shadow-2xs">
+                                        <AlertTriangle size={11} className="text-rose-700 shrink-0" />
+                                        <span>Quiebre Negativo ({theo} pz en ERP)</span>
                                       </span>
-                                    );
-                                  })()}
+                                    )}
+                                    {isOutOfStock && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1 shadow-2xs">
+                                        <AlertTriangle size={11} className="text-amber-700 shrink-0" />
+                                        <span>Desabasto ERP (0 pz registradas)</span>
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Alerta de Traspaso disponible en otras sucursales si esta sucursal está en quiebre/cero */}
+                                  {(isNegative || isOutOfStock) && otherBranchStocks.length > 0 && (
+                                    <div className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/90 rounded-md px-2 py-1 flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-emerald-700">💡 Disponible en:</span>
+                                      {otherBranchStocks.map(obs => (
+                                        <span key={obs.name} className="bg-white px-1.5 py-0.2 rounded border border-emerald-300 text-emerald-900 font-mono">
+                                          {obs.name}: <strong>{obs.qty} pz</strong>
+                                        </span>
+                                      ))}
+                                      <span className="text-slate-500 font-normal italic">
+                                        (¡Sugerir traspaso para venta!)
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  {item.registeredAt && (
+                                    <span className="text-[10px] text-slate-400 flex items-center gap-1" title={`Registrado: ${new Date(item.registeredAt).toLocaleString()}`}>
+                                      <Clock size={10} className="text-slate-400 shrink-0" />
+                                      {new Date(item.registeredAt).toLocaleDateString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                                    </span>
+                                  )}
+
+                                  {/* Botón de Aviso de Desabasto Físico: solo para Operadores de Almacén y Vendedores (oculto para ADMIN) */}
+                                  {currentUserRole !== 'ADMIN' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setShortageReportData({
+                                          articleId: item.articleId,
+                                          articleDescription: art?.description || item.notes || '',
+                                          physicalQuantity: item.quantity,
+                                          theoreticalQuantity: theo,
+                                          branchId: branch?.id || '',
+                                          branchName: branch?.name || '',
+                                          rackName: rack?.name || '',
+                                          cellId: `${rack.id}-${selectedCell.row}-${selectedCell.col}`,
+                                          cellLabel: `Fila ${selectedCell.row + 1}, Col ${selectedCell.col + 1}`,
+                                          cellRow: selectedCell.row,
+                                          cellCol: selectedCell.col,
+                                        });
+                                      }}
+                                      className="w-full mt-1.5 py-1.5 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer"
+                                      title="Avisar a Almacén y Administración que no hay material físico en esta celda"
+                                    >
+                                      <AlertTriangle size={13} className="text-amber-600 shrink-0" />
+                                      <span>Avisar que no hay material</span>
+                                    </button>
+                                  )}
                                 </div>
-                                {item.registeredAt && (
-                                  <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5" title={`Registrado: ${new Date(item.registeredAt).toLocaleString()}`}>
-                                    <Clock size={10} className="text-slate-400 shrink-0" />
-                                    {new Date(item.registeredAt).toLocaleDateString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                {!isVentas && (
-                                  <button 
-                                    type="button"
-                                    onClick={() => handleUpdateItemQuantity(item.id, -1)}
-                                    className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-100 active:scale-95 font-bold"
-                                    title="Restar 1"
-                                  >
-                                    <Minus size={13} />
-                                  </button>
-                                )}
-                                <span className={`font-mono font-bold text-sm min-w-8 text-center px-2 py-0.5 rounded border ${
-                                  item.quantity === 0
-                                    ? 'text-amber-800 bg-amber-50 border-amber-300'
-                                    : 'text-blue-700 bg-blue-50 border-blue-200'
-                                }`}>
-                                  {item.quantity}
-                                </span>
-                                {!isVentas && (
-                                  <button 
-                                    type="button"
-                                    onClick={() => handleUpdateItemQuantity(item.id, 1)}
-                                    className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-100 active:scale-95 font-bold"
-                                    title="Sumar 1"
-                                  >
-                                    <Plus size={13} />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
+                              );
+                            })()}
                           </div>
                         );
                       })}
                     </div>
                   )}
                 </div>
+              );
+            })()}
 
                 {/* Empty cell action - only if items exist */}
                 {!isVentas && selectedCell.items.length > 0 && (
@@ -4958,13 +6173,36 @@ export const RackFrontalView: React.FC = () => {
                       type="button"
                       className="w-full bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
                       onClick={() => {
-                        if (confirm('¿Vaciar toda la división? Se eliminarán todos los artículos asignados a esta celda.')) {
-                          updateCellItems(rack.id, selectedCell.row, selectedCell.col, []);
-                          setSelectedCell({...selectedCell, items: []});
+                        const isDivided = Boolean(
+                          (currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) ||
+                          (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none') ||
+                          currentSelectedCellRecord?.layoutTree
+                        );
+                        if (isDivided && selectedCell.activeSubSlot && selectedCell.activeSubSlot !== 'ALL') {
+                          const slotTarget = selectedCell.activeSubSlot;
+                          if (confirm(`¿Vaciar la sub-división ${slotTarget}? Los artículos de las demás divisiones se conservarán.`)) {
+                            const remainingItems = selectedCell.items.filter(i => !matchesSubSlot(i.subSlot, slotTarget));
+                            updateCellItems(rack.id, selectedCell.row, selectedCell.col, remainingItems);
+                            setSelectedCell({ ...selectedCell, items: remainingItems });
+                            useStore.getState().saveToCloud();
+                          }
+                        } else {
+                          if (confirm('¿Vaciar toda la celda? Se eliminarán todos los artículos asignados a esta casilla.')) {
+                            updateCellItems(rack.id, selectedCell.row, selectedCell.col, []);
+                            setSelectedCell({ ...selectedCell, items: [] });
+                            useStore.getState().saveToCloud();
+                          }
                         }
                       }}
                     >
-                      <Trash2 size={13} /> Vaciar toda la división
+                      <Trash2 size={13} />
+                      <span>
+                        {(currentSelectedCellRecord?.subdivisions && currentSelectedCellRecord.subdivisions > 1) || (currentSelectedCellRecord?.splitType && currentSelectedCellRecord.splitType !== 'none') || currentSelectedCellRecord?.layoutTree
+                          ? selectedCell.activeSubSlot === 'ALL'
+                            ? 'Vaciar toda la celda'
+                            : `Vaciar sub-división ${selectedCell.activeSubSlot}`
+                          : 'Vaciar toda la celda'}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -5058,7 +6296,7 @@ export const RackFrontalView: React.FC = () => {
                     className="w-full text-left p-2.5 hover:bg-blue-50 transition-colors flex flex-col gap-0.5 rounded active:bg-blue-100"
                   >
                     <span className="font-mono font-bold text-xs text-blue-700">{a.id}</span>
-                    <span className="text-xs text-slate-600 line-clamp-2">{a.description}</span>
+                    <span className="text-xs text-slate-700 break-words whitespace-normal leading-snug">{a.description}</span>
                   </button>
                 ));
               })()}
@@ -5364,8 +6602,8 @@ export const RackFrontalView: React.FC = () => {
                       return (
                         <div className="mt-1.5 text-xs text-emerald-800 bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex items-start gap-1.5">
                           <CheckCircle2 size={14} className="shrink-0 text-emerald-600 mt-0.5" />
-                          <div className="min-w-0">
-                            <span className="font-bold">En catálogo:</span> {matched.description}
+                          <div className="min-w-0 flex-1 break-words">
+                            <span className="font-bold">En catálogo:</span> <span className="font-medium whitespace-normal break-words">{matched.description}</span>
                           </div>
                         </div>
                       );
@@ -5378,6 +6616,33 @@ export const RackFrontalView: React.FC = () => {
                     );
                   })()
                 ) : null}
+
+                {(() => {
+                  const origCode = (editingModalItem.originalArticleId || '').trim().toUpperCase();
+                  const nextCode = editingModalItem.articleId.trim().toUpperCase();
+                  if (!origCode || !nextCode || origCode === nextCode || !articlePhotoMap.has(origCode)) return null;
+                  return (
+                    <label className="mt-2 p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-start gap-2.5 cursor-pointer hover:bg-indigo-100/70 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingModalItem.movePhotosOnSave)}
+                        onChange={(e) => setEditingModalItem({
+                          ...editingModalItem,
+                          movePhotosOnSave: e.target.checked
+                        })}
+                        className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <div className="min-w-0 flex-1 text-xs">
+                        <span className="font-bold text-indigo-900 block">
+                          Mover fotos de <span className="font-mono">{origCode}</span> a <span className="font-mono">{nextCode}</span>
+                        </span>
+                        <span className="text-[11px] text-indigo-700 leading-tight block mt-0.5">
+                          El código anterior tiene fotos registradas. Activa esta opción para transferirlas al nuevo código.
+                        </span>
+                      </div>
+                    </label>
+                  );
+                })()}
               </div>
 
               {/* Quantity */}
@@ -5565,6 +6830,13 @@ export const RackFrontalView: React.FC = () => {
               </div>
             </div>
 
+            {editModalError && (
+              <div className="mx-4 mb-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
+                <AlertTriangle size={14} className="shrink-0 text-rose-600" />
+                <span className="flex-1">{editModalError}</span>
+              </div>
+            )}
+
             {/* Modal Footer */}
             <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
               <button 
@@ -5592,11 +6864,11 @@ export const RackFrontalView: React.FC = () => {
                 <button 
                   type="button"
                   onClick={handleSaveModalItem}
-                  disabled={!editingModalItem.articleId.trim()}
+                  disabled={!editingModalItem.articleId.trim() || isSavingModalItem}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all flex items-center gap-1.5"
                 >
                   <Save size={15} />
-                  <span>Guardar Cambios</span>
+                  <span>{isSavingModalItem ? 'Guardando...' : 'Guardar Cambios'}</span>
                 </button>
               </div>
             </div>
@@ -5820,6 +7092,23 @@ export const RackFrontalView: React.FC = () => {
           onSplitCell={(splitType) => handleSplitCell(selectedCell.row, selectedCell.col, splitType)}
           onUnsplitCell={() => handleUnsplitCell(selectedCell.row, selectedCell.col)}
           onDeleteBox={(boxName) => handleDeleteBox(boxName, selectedCell.row, selectedCell.col)}
+        />
+      )}
+
+      {/* Modal de Aviso de Desabasto Físico para Vendedores */}
+      {shortageReportData && (
+        <ReportShortageModal
+          isOpen={Boolean(shortageReportData)}
+          onClose={() => setShortageReportData(null)}
+          initialData={shortageReportData}
+          currentUser={{
+            name: currentUserRole === 'VENTAS' ? 'Vendedor' : 'Operador',
+            role: currentUserRole || 'VENTAS'
+          }}
+          onSuccess={() => {
+            setToastMessage('⚠️ Aviso de desabasto enviado a Administración.');
+            setTimeout(() => setToastMessage(null), 3500);
+          }}
         />
       )}
     </div>

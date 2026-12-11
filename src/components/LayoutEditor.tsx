@@ -4,6 +4,7 @@ import { useStore } from '../store/useStore';
 import { useAnalyzerStore } from '../store/useAnalyzerStore';
 import { computeRackFillProps } from '../utils/rackColors';
 import { ZoomIn, ZoomOut } from 'lucide-react';
+import { UndoRedoControls } from './UndoRedoControls';
 
 
 export const LayoutEditor: React.FC = () => {
@@ -336,8 +337,42 @@ export const LayoutEditor: React.FC = () => {
   // Keyboard navigation
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't interfere with inputs
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      // No interferir con campos de texto, inputs, textareas, selects o elementos editables
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName?.toLowerCase();
+      if (
+        tagName === 'input' ||
+        tagName === 'textarea' ||
+        tagName === 'select' ||
+        tagName === 'button' ||
+        target?.isContentEditable ||
+        target?.getAttribute('contenteditable') === 'true' ||
+        Boolean(target?.closest('input, textarea, select, button, [contenteditable="true"], [contenteditable=""]'))
+      ) {
+        return;
+      }
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeTag = activeEl?.tagName?.toLowerCase();
+      if (
+        activeTag === 'input' ||
+        activeTag === 'textarea' ||
+        activeTag === 'select' ||
+        activeTag === 'button' ||
+        activeEl?.isContentEditable ||
+        activeEl?.getAttribute('contenteditable') === 'true' ||
+        Boolean(activeEl?.closest('input, textarea, select, button, [contenteditable="true"], [contenteditable=""]'))
+      ) {
+        return;
+      }
+
+      // No interferir si el usuario está interactuando con modales, ventanas emergentes o diálogos
+      if (
+        Boolean(target?.closest('[role="dialog"], .modal-backdrop, [data-modal], .fixed')) ||
+        Boolean(document.querySelector('[role="dialog"], .modal-backdrop, [data-modal]'))
+      ) {
+        return;
+      }
 
       const PAN_STEP = 50;
       if (e.code === 'Space') {
@@ -667,6 +702,7 @@ export const LayoutEditor: React.FC = () => {
   return (
     <div className="w-full h-full bg-slate-200 overflow-hidden outline-none relative touch-none select-none" ref={containerRef} tabIndex={0}>
       <div className="absolute bottom-20 left-4 md:bottom-4 flex flex-col gap-1.5 z-10 pointer-events-auto bg-white/95 backdrop-blur-sm shadow-xl rounded-2xl border border-slate-300/80 p-1">
+        <UndoRedoControls variant="floating" size="md" className="flex-col border-b border-slate-200 pb-1 mb-0.5" />
         <button 
           type="button"
           className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 hover:text-slate-900 active:scale-90 transition-all cursor-pointer" 

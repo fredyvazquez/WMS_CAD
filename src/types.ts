@@ -78,6 +78,9 @@ export interface ArticleMetadata {
   created_at?: string;
   updated_at?: string;
   updated_by?: string;
+  syncStatus?: 'SYNCED' | 'PENDING' | 'ERROR';
+  syncedAt?: string;
+  lastSyncError?: string;
 }
 
 export interface CellItem {
@@ -91,6 +94,16 @@ export interface CellItem {
   boxId?: string; // Clave o ID de la caja/gaveta (ej. 'CAJA-1', 'GAVETA-A')
   boxName?: string; // Nombre de la caja (ej. 'Caja 1', 'Caja Tornillos')
   subSlot?: 'A' | 'B' | string; // Para celdas divididas en dos ('A' = Izq/Arriba, 'B' = Der/Abajo)
+}
+
+export interface CellLayoutNode {
+  id: string; // ID único de la ranura o nodo (ej. 'A1.1', 'B', 'root')
+  name?: string; // Etiqueta descriptiva (ej. 'A1.1', 'Gaveta Sup Izq', 'Sueltos')
+  type: 'split' | 'slot'; // 'split' = divisor; 'slot' = ranura final para piezas/cajas
+  direction?: 'vertical' | 'horizontal'; // Dirección si type === 'split'
+  ratio?: number[]; // Proporciones relativas (ej. [3, 2] o [1, 1, 1])
+  children?: CellLayoutNode[]; // Nodos hijos si type === 'split'
+  color?: string; // Color opcional
 }
 
 export interface Cell {
@@ -108,10 +121,12 @@ export interface Cell {
   rowSpan?: number;
   isMergedChild?: boolean;
   mergedParentId?: string;
-  splitType?: 'none' | 'vertical' | 'horizontal'; // 'vertical' (Izq/Der) o 'horizontal' (Arriba/Abajo)
-  subdivisions?: number; // 2 si está dividida en dos
+  splitType?: 'none' | 'vertical' | 'horizontal' | 'custom'; // Soporta 'custom' para layouts compuestos
+  subdivisions?: number; // Cantidad de ranuras
+  layoutTree?: CellLayoutNode; // Árbol de divisiones compuestas/anidadas
   disabled?: boolean; // Indica si la celda ha sido eliminada o desactivada del rack
 }
+
 
 export interface Rack {
   id: string;
@@ -257,6 +272,9 @@ export interface InventoryRecord {
   initialStock: number;
   entries: number;
   exits: number;
+  salesExits?: number; // Salidas por Factura / Venta real (base para rotación y ABC)
+  transferExits?: number; // Salidas por Traspaso entre sucursales
+  otherExits?: number; // Otras salidas (fabricación, dev. compras, vales)
   theoreticalStock: number;
   physicalStock: number | null; // Current audited stock
   
@@ -314,6 +332,9 @@ export interface RawDataRow {
   Existencia?: number;
   Costo?: number;
   Precio?: number;
+  exitType?: 'SALE' | 'TRANSFER' | 'OTHER';
+  documentType?: string;
+  destination?: string;
 }
 
 export interface ProviderConstraint {

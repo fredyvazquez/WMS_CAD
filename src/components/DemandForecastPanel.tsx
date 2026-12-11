@@ -33,7 +33,7 @@ export const DemandForecastPanel: React.FC = () => {
 
   // Parámetros avanzados de análisis histórico y horizonte multianual
   const [historySpanMonths, setHistorySpanMonths] = useState<number>(24); // 12, 24, 36, 60 o 999 (todos)
-  const [demandType, setDemandType] = useState<'TOTAL' | 'LOCAL' | 'TRANSFERS'>('TOTAL');
+  const [demandType, setDemandType] = useState<'TOTAL' | 'LOCAL' | 'TRANSFERS'>('LOCAL');
   const [isAnnualTableExpanded, setIsAnnualTableExpanded] = useState<boolean>(true);
 
   // Carga de timeline de Kardex con persistencia IndexedDB y memoria

@@ -81,6 +81,8 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
   const [isSavingAudit, setIsSavingAudit] = useState(false);
   const [auditSuccessMessage, setAuditSuccessMessage] = useState<string | null>(null);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [saveCloudFeedback, setSaveCloudFeedback] = useState<{ type: 'cloud' | 'local' | 'error'; msg: string } | null>(null);
+
 
   // Tipos de cambio (USD / EUR / MXN)
   const [exchangeRates, setExchangeRates] = useState<ExchangeRates>(getStoredExchangeRates);
@@ -214,12 +216,21 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
       updated_at: new Date().toISOString()
     };
 
-    await saveArticleMetadata(updated);
+    const result = await saveArticleMetadata(updated);
     setMetadata(updated);
     window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', { 
       detail: { articleId: cleanSku, metadata: updated } 
     }));
+    if (result.syncedToCloud) {
+      setSaveCloudFeedback({ type: 'cloud', msg: '✅ Fotos guardadas en PostgreSQL' });
+    } else if (result.success) {
+      setSaveCloudFeedback({ type: 'local', msg: '📱 Guardado en este dispositivo · Pendiente de subir al servidor' });
+    } else {
+      setSaveCloudFeedback({ type: 'error', msg: `Error: ${result.cloudError || 'No se pudo guardar'}` });
+    }
+    setTimeout(() => setSaveCloudFeedback(null), 4000);
   };
+
 
   // 1. Maestro de Artículos
   const masterArticle = useMemo(() => {
@@ -283,8 +294,8 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
 
   // Stock Multi-bodega consolidado
   const stockCelaya = masterArticle?.stock?.CELAYA ?? record?.stockByBranch?.CELAYA ?? 0;
-  const stockLeon = masterArticle?.stock?.LEON ?? record?.stockByBranch?.LEON ?? 0;
-  const stockQro = masterArticle?.stock?.QUERETARO ?? record?.stockByBranch?.QUERETARO ?? 0;
+  const stockLeon = masterArticle?.stock?.LEON ?? masterArticle?.stock?.['BODEGA LEON'] ?? record?.stockByBranch?.LEON ?? record?.stockByBranch?.BODEGA_LEON ?? 0;
+  const stockQro = masterArticle?.stock?.QUERETARO ?? masterArticle?.stock?.QRO ?? masterArticle?.stock?.['BODEGA QRO'] ?? record?.stockByBranch?.QUERETARO ?? (record?.stockByBranch as any)?.QRO ?? record?.stockByBranch?.BODEGA_QRO ?? 0;
   const stockTotal = masterArticle?.stock?.EXISTENCIA ?? (stockCelaya + stockLeon + stockQro);
   const totalInPhysicalRacks = physicalLocations.reduce((sum, loc) => sum + loc.quantity, 0);
 
@@ -319,13 +330,20 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
       updated_at: new Date().toISOString()
     };
 
-    await saveArticleMetadata(updated);
+    const result = await saveArticleMetadata(updated);
     setMetadata(updated);
     window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', { 
       detail: { articleId: cleanSku, metadata: updated } 
     }));
     setShowEditMetadataModal(false);
+    if (result.syncedToCloud) {
+      setSaveCloudFeedback({ type: 'cloud', msg: '✅ Ficha técnica guardada en PostgreSQL' });
+    } else if (result.success) {
+      setSaveCloudFeedback({ type: 'local', msg: '📱 Guardado en este dispositivo · Pendiente de subir al servidor' });
+    }
+    setTimeout(() => setSaveCloudFeedback(null), 4000);
   };
+
 
   // Inicializar conteo físico cuando cambie metadata o stockTotal
   useEffect(() => {
@@ -404,9 +422,10 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
     };
 
     try {
-      await saveArticleMetadata(updatedMetadata);
+      const result = await saveArticleMetadata(updatedMetadata);
       setMetadata(updatedMetadata);
-      setAuditSuccessMessage('¡Conteo físico registrado con éxito! El stock teórico del sistema se mantuvo intacto.');
+      const cloudNote = result.syncedToCloud ? ' · Guardado en PostgreSQL ✅' : ' · Pendiente de subir al servidor 📱';
+      setAuditSuccessMessage(`¡Conteo físico registrado con éxito! El stock teórico del sistema se mantuvo intacto.${cloudNote}`);
       window.dispatchEvent(new CustomEvent('wms:article-metadata-updated', {
         detail: { articleId: cleanSku, metadata: updatedMetadata }
       }));
@@ -418,6 +437,7 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
       setIsSavingAudit(false);
     }
   };
+
 
   // Navegar al CAD
   const handleJumpToCAD = (location: ArticlePhysicalLocation) => {
@@ -621,7 +641,27 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
           </div>
         </div>
 
+        {saveCloudFeedback && (
+          <div className={`px-6 py-2 text-xs font-semibold flex items-center justify-between transition-all ${
+            saveCloudFeedback.type === 'cloud' 
+              ? 'bg-emerald-600 text-white' 
+              : saveCloudFeedback.type === 'local'
+                ? 'bg-amber-600 text-white'
+                : 'bg-rose-600 text-white'
+          }`}>
+            <span>{saveCloudFeedback.msg}</span>
+            <button 
+              type="button" 
+              onClick={() => setSaveCloudFeedback(null)} 
+              className="text-white/80 hover:text-white ml-2 text-sm leading-none"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         {/* Barra de Pestañas de Navegación 360° */}
+
         <div className="bg-slate-100 border-b border-slate-200 px-6 flex items-center gap-1 overflow-x-auto shrink-0">
           <button
             type="button"
@@ -717,104 +757,56 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
           {activeTab === 'SUMMARY' && (
             <div className="space-y-6">
               
-              {/* Tarjetas de Métricas Principales */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                
-                {/* Stock en Sistema vs Físico (Clic para abrir apartado de conteo físico) */}
-                <div 
-                  onClick={() => setActiveTab('PHYSICAL_COUNT')}
-                  className="bg-slate-50 hover:bg-emerald-50/60 border border-slate-200 hover:border-emerald-500 rounded-2xl p-4 cursor-pointer transition-all hover:shadow-md group relative"
-                  title="Clic para registrar conteo físico / miniauditoría sin alterar teórico"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-500 group-hover:text-emerald-700 uppercase tracking-wider block">
-                      Stock Total Existente
-                    </span>
-                    <span className="text-[9px] bg-emerald-100 group-hover:bg-emerald-600 text-emerald-800 group-hover:text-white px-2 py-0.5 rounded-full font-bold transition-colors">
-                      Contar Físico ➔
-                    </span>
-                  </div>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-slate-900 group-hover:text-emerald-950">{stockTotal.toLocaleString()}</span>
-                    <span className="text-xs text-slate-500">pzas teóricas</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1">
-                    <span>En racks: <strong className="text-slate-800">{totalInPhysicalRacks}</strong> pzas</span>
-                    {metadata?.physical_audit && (
-                      <span className={`font-mono font-bold ${
-                        metadata.physical_audit.difference === 0 ? 'text-emerald-600' :
-                        metadata.physical_audit.difference > 0 ? 'text-blue-600' : 'text-rose-600'
-                      }`}>
-                        Físico: {metadata.physical_audit.lastCountedQuantity} ({metadata.physical_audit.difference >= 0 ? `+${metadata.physical_audit.difference}` : metadata.physical_audit.difference})
+              {/* ============================================================ */}
+              {/* 1. LISTAS DE PRECIOS DE VENTA OFICIALES (HASTA ARRIBA)       */}
+              {/* ============================================================ */}
+              {masterArticle?.prices && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                    <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <DollarSign size={15} className="text-emerald-600" />
+                      Listas de Precios de Venta Oficiales
+                    </h3>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono font-semibold text-slate-500">
+                        Moneda: <strong className="text-slate-800">{currencies.sale === 'MN' ? 'MXN (Pesos)' : currencies.sale === 'US' ? 'USD (Dólares)' : 'EUR (Euros)'}</strong>
                       </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Estatus de Reorden */}
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Punto de Reorden</span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className={`text-2xl font-black ${
-                      stockTotal <= (record?.reorderPoint || 0) && (record?.reorderPoint || 0) > 0
-                        ? 'text-rose-600'
-                        : 'text-slate-900'
-                    }`}>
-                      {record?.reorderPoint || 0}
-                    </span>
-                    <span className="text-xs text-slate-500">mín. sugerido</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 mt-1 block">
-                    Stock seguridad: <strong className="text-slate-800">{record?.safetyStock || 0}</strong> pzas
-                  </span>
-                </div>
-
-                {/* Costo y Valor (Solo Almacén y Administrador, Oculto para Ventas) */}
-                {!isVentas && (
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Costo Unitario</span>
-                      {costConversion.isConverted && (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-blue-100 text-blue-700">
-                          {costConversion.label} → MXN
+                      {currencies.sale !== 'MN' && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          T.C. ${currencies.sale === 'US' ? exchangeRates.usdToMxn.toFixed(2) : exchangeRates.eurToMxn.toFixed(2)} MXN
                         </span>
                       )}
                     </div>
-                    <div className="flex items-baseline gap-2 mt-1">
-                      <span className={`text-2xl font-black ${unitCost <= 0 ? 'text-rose-600' : costConversion.isConverted ? 'text-emerald-700' : 'text-slate-900'}`}>
-                        ${unitCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
-                      </span>
-                      <span className="text-xs font-bold text-slate-500">MXN</span>
-                    </div>
-                    {costConversion.isConverted && (
-                      <span className="text-[11px] font-mono font-semibold text-slate-600 mt-0.5 block">
-                        Base: ${costConversion.originalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })} {costConversion.label} • T.C. ${costConversion.rate.toFixed(2)}
-                      </span>
-                    )}
-                    <span className="text-[11px] text-slate-500 mt-1 block">
-                      Valor total: <strong className="text-slate-800">${(stockTotal * unitCost).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</strong>
-                    </span>
                   </div>
-                )}
-
-                {/* Proveedor y Lead Time */}
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Tiempo Entrega (Lead Time)</span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-blue-700">
-                      {providerClause?.leadTimeDays || record?.leadTimeDays || 7}d
-                    </span>
-                    <span className="text-xs text-slate-500">promedio</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+                    {['a', 'b', 'c', 'd', 'e', 'f'].map((listLetter) => {
+                      const rawPrice = (masterArticle.prices as any)[listLetter] || 0;
+                      const pConv = convertToMxn(rawPrice, currencies.sale, exchangeRates);
+                      return (
+                        <div key={listLetter} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-center">
+                          <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase">
+                            <span>Lista {listLetter.toUpperCase()}</span>
+                            {pConv.isConverted && (
+                              <span className="text-[9px] font-mono text-blue-600 bg-blue-50 px-1 rounded">{pConv.label}</span>
+                            )}
+                          </div>
+                          <p className="font-mono font-black text-slate-900 mt-0.5 text-sm">
+                            ${pConv.amountMxn.toLocaleString('es-MX', { minimumFractionDigits: 2 })} <span className="text-[10px] font-normal text-slate-500">MXN</span>
+                          </p>
+                          {pConv.isConverted && rawPrice > 0 && (
+                            <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                              ${rawPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })} {pConv.label}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                  <span className="text-[11px] text-slate-500 mt-1 block truncate" title={providerClause?.name}>
-                    Prov: <strong className="text-slate-800">{providerClause?.name || providerId}</strong>
-                  </span>
                 </div>
-
-              </div>
+              )}
 
               {/* ============================================================ */}
-              {/* NOTAS TÉCNICAS & ESPECIFICACIONES FÍSICAS                     */}
+              {/* 2. NOTAS TÉCNICAS & ESPECIFICACIONES FÍSICAS (ENSEGUIDA)      */}
               {/* ============================================================ */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -913,7 +905,10 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
                 )}
               </div>
 
-              {/* Stock por Sucursal */}
+              {/* ============================================================ */}
+              {/* 3. EXISTENCIAS EN SUCURSALES & MÉTRICAS (DESPUÉS)            */}
+              {/* ============================================================ */}
+              {/* Distribución de Existencias Multi-Sucursal */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
                 <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3 flex items-center gap-1.5">
                   <Building2 size={15} className="text-blue-600" />
@@ -939,51 +934,101 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
                 </div>
               </div>
 
-              {/* Lista de Precios de Venta */}
-              {masterArticle?.prices && (
-                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                    <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                      <DollarSign size={15} className="text-emerald-600" />
-                      Listas de Precios de Venta Oficiales
-                    </h3>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono font-semibold text-slate-500">
-                        Moneda: <strong className="text-slate-800">{currencies.sale === 'MN' ? 'MXN (Pesos)' : currencies.sale === 'US' ? 'USD (Dólares)' : 'EUR (Euros)'}</strong>
+              {/* Tarjetas de Métricas Principales */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                
+                {/* Stock en Sistema vs Físico (Clic para abrir apartado de conteo físico) */}
+                <div 
+                  onClick={() => setActiveTab('PHYSICAL_COUNT')}
+                  className="bg-slate-50 hover:bg-emerald-50/60 border border-slate-200 hover:border-emerald-500 rounded-2xl p-4 cursor-pointer transition-all hover:shadow-md group relative"
+                  title="Clic para registrar conteo físico / miniauditoría sin alterar teórico"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-500 group-hover:text-emerald-700 uppercase tracking-wider block">
+                      Stock Total Existente
+                    </span>
+                    <span className="text-[9px] bg-emerald-100 group-hover:bg-emerald-600 text-emerald-800 group-hover:text-white px-2 py-0.5 rounded-full font-bold transition-colors">
+                      Contar Físico ➔
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-slate-900 group-hover:text-emerald-950">{stockTotal.toLocaleString()}</span>
+                    <span className="text-xs text-slate-500">pzas teóricas</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1">
+                    <span>En racks: <strong className="text-slate-800">{totalInPhysicalRacks}</strong> pzas</span>
+                    {metadata?.physical_audit && (
+                      <span className={`font-mono font-bold ${
+                        metadata.physical_audit.difference === 0 ? 'text-emerald-600' :
+                        metadata.physical_audit.difference > 0 ? 'text-blue-600' : 'text-rose-600'
+                      }`}>
+                        Físico: {metadata.physical_audit.lastCountedQuantity} ({metadata.physical_audit.difference >= 0 ? `+${metadata.physical_audit.difference}` : metadata.physical_audit.difference})
                       </span>
-                      {currencies.sale !== 'MN' && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          T.C. ${currencies.sale === 'US' ? exchangeRates.usdToMxn.toFixed(2) : exchangeRates.eurToMxn.toFixed(2)} MXN
+                    )}
+                  </div>
+                </div>
+
+                {/* Estatus de Reorden */}
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Punto de Reorden</span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className={`text-2xl font-black ${
+                      stockTotal <= (record?.reorderPoint || 0) && (record?.reorderPoint || 0) > 0
+                        ? 'text-rose-600'
+                        : 'text-slate-900'
+                    }`}>
+                      {record?.reorderPoint || 0}
+                    </span>
+                    <span className="text-xs text-slate-500">mín. sugerido</span>
+                  </div>
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    Stock seguridad: <strong className="text-slate-800">{record?.safetyStock || 0}</strong> pzas
+                  </span>
+                </div>
+
+                {/* Costo y Valor (Solo Almacén y Administrador, Oculto para Ventas) */}
+                {!isVentas && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Costo Unitario</span>
+                      {costConversion.isConverted && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-blue-100 text-blue-700">
+                          {costConversion.label} → MXN
                         </span>
                       )}
                     </div>
+                    <div className="flex items-baseline gap-2 mt-1">
+                      <span className={`text-2xl font-black ${unitCost <= 0 ? 'text-rose-600' : costConversion.isConverted ? 'text-emerald-700' : 'text-slate-900'}`}>
+                        ${unitCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                      </span>
+                      <span className="text-xs font-bold text-slate-500">MXN</span>
+                    </div>
+                    {costConversion.isConverted && (
+                      <span className="text-[11px] font-mono font-semibold text-slate-600 mt-0.5 block">
+                        Base: ${costConversion.originalAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })} {costConversion.label} • T.C. ${costConversion.rate.toFixed(2)}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-500 mt-1 block">
+                      Valor total: <strong className="text-slate-800">${(stockTotal * unitCost).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</strong>
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
-                    {['a', 'b', 'c', 'd', 'e', 'f'].map((listLetter) => {
-                      const rawPrice = (masterArticle.prices as any)[listLetter] || 0;
-                      const pConv = convertToMxn(rawPrice, currencies.sale, exchangeRates);
-                      return (
-                        <div key={listLetter} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-center">
-                          <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase">
-                            <span>Lista {listLetter.toUpperCase()}</span>
-                            {pConv.isConverted && (
-                              <span className="text-[9px] font-mono text-blue-600 bg-blue-50 px-1 rounded">{pConv.label}</span>
-                            )}
-                          </div>
-                          <p className="font-mono font-black text-slate-900 mt-0.5 text-sm">
-                            ${pConv.amountMxn.toLocaleString('es-MX', { minimumFractionDigits: 2 })} <span className="text-[10px] font-normal text-slate-500">MXN</span>
-                          </p>
-                          {pConv.isConverted && rawPrice > 0 && (
-                            <p className="text-[10px] font-mono text-slate-500 mt-0.5">
-                              ${rawPrice.toLocaleString('es-MX', { minimumFractionDigits: 2 })} {pConv.label}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
+                )}
+
+                {/* Proveedor y Lead Time */}
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Tiempo Entrega (Lead Time)</span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-blue-700">
+                      {providerClause?.leadTimeDays || record?.leadTimeDays || 7}d
+                    </span>
+                    <span className="text-xs text-slate-500">promedio</span>
                   </div>
+                  <span className="text-[11px] text-slate-500 mt-1 block truncate" title={providerClause?.name}>
+                    Prov: <strong className="text-slate-800">{providerClause?.name || providerId}</strong>
+                  </span>
                 </div>
-              )}
+
+              </div>
 
               {/* Resumen de Requisiciones Abiertas */}
               {skuRequisitions.length > 0 && (
@@ -1033,7 +1078,9 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
                 </div>
               )}
 
-              {/* Evidencia Fotográfica y Galería */}
+              {/* ============================================================ */}
+              {/* 4. EVIDENCIA FOTOGRÁFICA Y GALERÍA (HASTA EL FINAL)          */}
+              {/* ============================================================ */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
@@ -1227,7 +1274,12 @@ export const Article360Modal: React.FC<Article360ModalProps> = ({ onNavigateToCA
                     <span className="text-xs text-slate-500">pzas/día</span>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Salidas anuales: <strong className="text-slate-800">{record?.annualSalesUnits || record?.exits || 0}</strong> piezas
+                    Ventas anuales (Fact.): <strong className="text-slate-800">{record?.salesExits ?? record?.annualSalesUnits ?? record?.exits ?? 0}</strong> pzas
+                    {(record?.transferExits || 0) > 0 && (
+                      <span className="ml-2 text-indigo-600 font-semibold">
+                        | Traspasos: {record?.transferExits} pzas
+                      </span>
+                    )}
                   </p>
                 </div>
 

@@ -35,4 +35,5 @@ android/build/
 scratch/
 
 android/.gradle-home/
+android/.gradle_home/
 android/.android-home/

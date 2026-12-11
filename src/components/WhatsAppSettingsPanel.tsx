@@ -28,6 +28,7 @@ export const WhatsAppSettingsPanel: React.FC = () => {
   const [sendingTest, setSendingTest] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [serviceError, setServiceError] = useState<string | null>(null);
 
   // Consultar estado actual del servicio Notifier
   const fetchStatus = useCallback(async (isManualRefresh = false) => {
@@ -37,6 +38,7 @@ export const WhatsAppSettingsPanel: React.FC = () => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: WhatsAppStatus = await res.json();
       setStatus(data);
+      setServiceError(null);
       if (data.adminPhone && !phoneInput) {
         setPhoneInput(data.adminPhone);
       }
@@ -45,6 +47,7 @@ export const WhatsAppSettingsPanel: React.FC = () => {
       }
     } catch (err: any) {
       console.warn('Fallo consultando /whatsapp-notifier/api/status:', err.message);
+      setServiceError(err.message || 'Error de conexión con el servicio de WhatsApp');
     } finally {
       setLoading(false);
       if (isManualRefresh) setRefreshing(false);
@@ -298,6 +301,19 @@ export const WhatsAppSettingsPanel: React.FC = () => {
                       alt="Código QR de WhatsApp"
                       className="w-64 h-64 mx-auto rounded-xl shadow-xs border border-white"
                     />
+                  ) : serviceError ? (
+                    <div className="w-64 h-64 flex flex-col items-center justify-center p-4 text-center text-rose-500 bg-rose-50/50 rounded-xl border border-rose-200">
+                      <AlertCircle size={28} className="mb-2 text-rose-600" />
+                      <p className="text-xs font-bold text-rose-800">Servicio No Disponible</p>
+                      <p className="text-[11px] text-rose-600 mt-1">{serviceError}</p>
+                      <button
+                        type="button"
+                        onClick={() => fetchStatus(true)}
+                        className="mt-3 px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                      >
+                        Reintentar
+                      </button>
+                    </div>
                   ) : (
                     <div className="w-64 h-64 flex flex-col items-center justify-center gap-2 text-slate-400 bg-white rounded-xl border border-slate-200">
                       <RefreshCw className="animate-spin text-blue-500" size={24} />

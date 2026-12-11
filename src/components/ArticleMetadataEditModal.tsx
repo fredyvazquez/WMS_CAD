@@ -101,6 +101,8 @@ export const ArticleMetadataEditModal: React.FC<ArticleMetadataEditModalProps> =
       <div 
         className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
         {...contentProps}
+        role="dialog"
+        aria-modal="true"
       >
         
         {/* Encabezado */}

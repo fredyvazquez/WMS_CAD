@@ -299,7 +299,7 @@ export const DailyCycleCount: React.FC = () => {
           for (let cIdx = 0; cIdx < rk.cols; cIdx++) {
             const cell = rk.cells?.find(c => c.row === rIdx && c.col === cIdx);
             const barcodeLoc = (cell as any)?.barcode_location || `LOC-${currentBranch.id}-${rk.name}-R${rIdx + 1}-C${cIdx + 1}`;
-            const cellId = cell?.id || `${rk.id}-r${rIdx}-c${cIdx}`;
+            const cellId = cell?.id || `${rk.id}-${rIdx}-${cIdx}`;
 
             if (cell && cell.items && cell.items.length > 0) {
               cell.items.forEach((item, itemIdx) => {
@@ -1283,7 +1283,7 @@ export const DailyCycleCount: React.FC = () => {
 
     const key = `finding-${rk.id}-${findingRow}-${findingCol}-${Date.now()}`;
     const barcodeLoc = `LOC-${currentBranch.id}-${rk.name}-R${findingRow + 1}-C${findingCol + 1}`;
-    const cellId = `${rk.id}-r${findingRow}-c${findingCol}`;
+    const cellId = `${rk.id}-${findingRow}-${findingCol}`;
 
     const newFindingItem: AuditCountItem = {
       key,

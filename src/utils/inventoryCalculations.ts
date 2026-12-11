@@ -27,6 +27,23 @@ export const getEffectiveStock = (
   return record.initialStock || 0;
 };
 
+/**
+ * Obtiene las salidas correspondientes exclusivamente a Ventas Reales (Facturas),
+ * excluyendo traspasos entre sucursales y otros movimientos internos.
+ */
+export const getSalesExits = (
+  record: { salesExits?: number; annualSalesUnits?: number; exits?: number } | null | undefined
+): number => {
+  if (!record) return 0;
+  if (typeof record.salesExits === 'number' && !isNaN(record.salesExits)) {
+    return record.salesExits;
+  }
+  if (typeof record.annualSalesUnits === 'number' && !isNaN(record.annualSalesUnits)) {
+    return record.annualSalesUnits;
+  }
+  return record.exits || 0;
+};
+
 export const calculateInventoryMetrics = (
   exits: number,
   leadTimeDays: number,
@@ -67,7 +84,7 @@ export const performAbcAnalysis = (
   const usdRate = rates.usdToMxn || DEFAULT_EXCHANGE_RATES.usdToMxn;
   const eurRate = rates.eurToMxn || DEFAULT_EXCHANGE_RATES.eurToMxn;
 
-  // Sort by Economic Value in Base Currency (MXN): Exits * NormalizedCost
+  // Sort by Economic Value in Base Currency (MXN): Real Sales (Facturas) * NormalizedCost
   const evaluated = records.map(r => {
     const currency = getArticleCurrency(r.id, r);
     let fxFactor = 1.0;
@@ -80,7 +97,7 @@ export const performAbcAnalysis = (
     const baseUnitCost = (r.unitCost || 1) * fxFactor;
     return {
       ...r,
-      _abcValue: (r.exits || 0) * baseUnitCost
+      _abcValue: getSalesExits(r) * baseUnitCost
     };
   });
 

@@ -16,7 +16,7 @@ export interface CachedKardexData {
 }
 
 export async function getCachedAnalyzerData(scope: 'WAREHOUSE' | 'FULL_CATALOG' = 'WAREHOUSE'): Promise<CachedKardexData | null> {
-  const cacheKey = scope === 'WAREHOUSE' ? 'kardex_metrics_warehouse_v2' : 'kardex_metrics_full_v2';
+  const cacheKey = scope === 'WAREHOUSE' ? 'kardex_metrics_warehouse_v3' : 'kardex_metrics_full_v3';
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !window.indexedDB) {
       resolve(null);
@@ -54,7 +54,7 @@ export async function setCachedAnalyzerData(
   data: { records: any[]; providers: any[] },
   scope: 'WAREHOUSE' | 'FULL_CATALOG' = 'WAREHOUSE'
 ): Promise<void> {
-  const cacheKey = scope === 'WAREHOUSE' ? 'kardex_metrics_warehouse_v2' : 'kardex_metrics_full_v2';
+  const cacheKey = scope === 'WAREHOUSE' ? 'kardex_metrics_warehouse_v3' : 'kardex_metrics_full_v3';
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !window.indexedDB) {
       resolve();
@@ -180,7 +180,7 @@ export async function getCachedKardexTimeline(): Promise<Record<string, any[]> |
         try {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const store = tx.objectStore(STORE_NAME);
-          const req = store.get('kardex_timeline_cache_v1');
+          const req = store.get('kardex_timeline_cache_v2');
           req.onsuccess = () => resolve(req.result || null);
           req.onerror = () => resolve(null);
         } catch {
@@ -214,7 +214,7 @@ export async function setCachedKardexTimeline(data: Record<string, any[]>): Prom
         try {
           const tx = db.transaction(STORE_NAME, 'readwrite');
           const store = tx.objectStore(STORE_NAME);
-          store.put(data, 'kardex_timeline_cache_v1');
+          store.put(data, 'kardex_timeline_cache_v2');
           tx.oncomplete = () => resolve();
           tx.onerror = () => resolve();
         } catch {

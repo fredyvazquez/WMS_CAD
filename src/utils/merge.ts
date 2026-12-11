@@ -96,7 +96,7 @@ export const threeWayMerge = (baseline: any, cloud: any, local: any): any => {
       }
     }
 
-    // Deduplicación semántica para items de celda (evita que se dupliquen artículos por variaciones de ID o subSlot)
+    // Deduplicación semántica para items de celda (evita que se dupliquen artículos por variaciones de ID, caja o subSlot)
     const isCellItemArray = mergedArray.some(it => it && typeof it === 'object' && it.articleId);
     if (isCellItemArray) {
       const dedupMap = new Map<string, any>();
@@ -104,14 +104,18 @@ export const threeWayMerge = (baseline: any, cloud: any, local: any): any => {
         if (!it || !it.articleId) continue;
         const artId = String(it.articleId).trim().toUpperCase();
         const box = it.boxName ? String(it.boxName).trim() : (it.boxId ? String(it.boxId).trim() : '');
-        const k = `${artId}:::${box}`;
+        const subSlot = it.subSlot ? String(it.subSlot).trim().toUpperCase() : '';
+        const k = `${artId}:::${box}:::${subSlot}`;
         const existing = dedupMap.get(k);
+        const incomingQty = (it.quantity !== undefined && it.quantity !== null && !isNaN(Number(it.quantity))) ? Number(it.quantity) : 0;
         if (existing) {
-          existing.quantity = Math.max(Number(existing.quantity) || 0, Number(it.quantity) || 0);
+          existing.quantity = incomingQty;
           if (!existing.subSlot && it.subSlot) existing.subSlot = it.subSlot;
+          if (!existing.boxName && it.boxName) existing.boxName = it.boxName;
+          if (!existing.boxId && it.boxId) existing.boxId = it.boxId;
           if (!existing.notes && it.notes) existing.notes = it.notes;
         } else {
-          dedupMap.set(k, { ...it, articleId: artId, quantity: Number(it.quantity) || 0 });
+          dedupMap.set(k, { ...it, articleId: artId, quantity: incomingQty });
         }
       }
       return Array.from(dedupMap.values());
